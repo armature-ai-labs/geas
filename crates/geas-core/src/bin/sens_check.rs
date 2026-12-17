@@ -37,7 +37,12 @@ fn main() {
         .expect("env");
         // Body randomisation on, at the end of the curriculum (largest CoM ranges).
         env.freeze_curriculum_at(1 << 40);
-        env.enable_gpu().expect("gpu");
+        if let Err(e) = env.enable_gpu() {
+            // Same rule as the other GPU checks: no usable GPU physics here (for example a
+            // virtual GPU on a CI runner) is a skip, not a failure.
+            println!("SKIP: GPU physics unavailable: {e}");
+            return;
+        }
         let (rep, ok) = env.sensor_check(warm);
         ok_all &= ok;
         println!("{motor}: {rep}");

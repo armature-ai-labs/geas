@@ -971,6 +971,14 @@ fn validate(root: &Path) -> Result<u8> {
                 Ok(o) => {
                     let out = String::from_utf8_lossy(&o.stdout);
                     print!("{out}");
+                    if !o.status.success() {
+                        // Show why a check failed (panics and errors go to stderr).
+                        let err = String::from_utf8_lossy(&o.stderr);
+                        let tail: Vec<&str> = err.lines().rev().take(20).collect();
+                        for line in tail.iter().rev() {
+                            eprintln!("  {line}");
+                        }
+                    }
                     if out.contains("SKIP") && !out.contains("PASS") {
                         "SKIP"
                     } else if o.status.success() {
