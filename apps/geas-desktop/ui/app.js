@@ -710,3 +710,7 @@ window.addEventListener("hashchange", () => { poll(null); route(); });
 loadWs().then(() => { loadSys(); route(); });
 serveDot();
 setInterval(serveDot, 5000);
+// WKWebView can leave a window that opened behind others unpainted: force a repaint when it comes back.
+const repaint = () => { document.body.style.transform = "translateZ(0)"; requestAnimationFrame(() => { document.body.style.transform = ""; }); };
+window.addEventListener("focus", repaint);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) repaint(); });

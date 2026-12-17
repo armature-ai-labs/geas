@@ -24,6 +24,9 @@ button, input, select { font: inherit; color: inherit; }
 .sys b { color: var(--text); font-weight: 400; }
 .drag { position: fixed; top: 0; left: 0; right: 0; height: 32px; z-index: 5; }
 main { flex: 1; min-width: 0; overflow-y: auto; padding: 40px 32px 48px; display: flex; flex-direction: column; gap: 20px; }
+/* The page scrolls; its blocks keep their height (an overflow-clipped block, like .tiles, would
+   otherwise shrink to nothing once the page is taller than the window). */
+main > * { flex-shrink: 0; }
 .kicker { font-size: 11px; letter-spacing: .08em; color: var(--signal); text-transform: uppercase; }
 h1 { margin: 6px 0 0; font-family: "Instrument Serif", serif; font-style: italic; font-weight: 400; font-size: 42px; line-height: 1.05; }
 h2 { margin: 0 0 10px; font-size: 13px; font-weight: 700; }

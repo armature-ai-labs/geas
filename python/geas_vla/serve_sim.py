@@ -35,9 +35,9 @@ def main():
     for c in cams:
         feats[f"observation.images.{c}"] = {"dtype": "image", "shape": (480, 640, 3), "names": ["height", "width", "channels"]}
     stub = services_pb2_grpc.AsyncInferenceStub(grpc.insecure_channel(a.address))
-    stub.Ready(services_pb2.Empty())
+    stub.Ready(services_pb2.Empty(), timeout=10)
     stub.SendPolicyInstructions(services_pb2.PolicySetup(data=pickle.dumps(
-        RemotePolicyConfig("smolvla", a.model, feats, 50, "cpu"))))
+        RemotePolicyConfig("smolvla", a.model, feats, 50, "cpu"))), timeout=120)
     print(f"simulated SO-101 connected to {a.address}, cameras {cams}", flush=True)
     rng = np.random.default_rng(0)
     q = np.zeros(6)
@@ -50,8 +50,13 @@ def main():
         raw["task"] = a.task
         t0 = time.perf_counter()
         obs = TimedObservation(timestamp=time.time(), observation=raw, timestep=step, must_go=True)
-        stub.SendObservations(send_bytes_in_chunks(pickle.dumps(obs), services_pb2.Observation, log_prefix="", silent=True))
-        reply = stub.GetActions(services_pb2.Empty())
+        try:
+            stub.SendObservations(send_bytes_in_chunks(pickle.dumps(obs), services_pb2.Observation, log_prefix="", silent=True),
+                                  timeout=10)
+            reply = stub.GetActions(services_pb2.Empty(), timeout=10)
+        except grpc.RpcError as e:
+            print(f"server gone or not answering ({e.code().name}); stopping", flush=True)
+            return
         n = len(pickle.loads(reply.data)) if reply.data else 0
         print(f"step {step}: {n} actions in {(time.perf_counter() - t0) * 1e3:.0f} ms", flush=True)
         step += 25  # the next request comes when half the chunk has been played

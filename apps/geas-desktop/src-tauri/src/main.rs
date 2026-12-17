@@ -429,7 +429,7 @@ fn start_run(task: String, motor: String, physics: String, envs: u32, iters: u32
         .process_group(0)
         .spawn()
         .map_err(|e| e.to_string())?;
-    fs::write(dir.join("geas-app.pid"), child.id().to_string()).map_err(|e| e.to_string())?;
+    fs::write(dir.join("geas-app.pid"), reap(child).to_string()).map_err(|e| e.to_string())?;
     Ok(name)
 }
 
@@ -566,9 +566,26 @@ fn serve_current() -> Option<Value> {
 fn pid_running(pid: u64) -> bool {
     Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
 }
-/// Can a server listen on this port (on this Mac only, or on every address)?
+/// Is this port free? Nothing may answer on it over IPv4 or IPv6 (Docker, for one, listens on
+/// every address, and a client reaching it would wait for a reply forever), and we must be able to
+/// listen on it.
 fn port_free(port: u16, all: bool) -> bool {
-    std::net::TcpListener::bind((if all { "0.0.0.0" } else { "127.0.0.1" }, port)).is_ok()
+    use std::net::{SocketAddr, TcpListener, TcpStream};
+    let answers = |a: &str| a.parse::<SocketAddr>().ok()
+        .map(|sa| TcpStream::connect_timeout(&sa, Duration::from_millis(150)).is_ok()).unwrap_or(false);
+    if answers(&format!("127.0.0.1:{port}")) || answers(&format!("[::1]:{port}")) {
+        return false;
+    }
+    TcpListener::bind((if all { "0.0.0.0" } else { "127.0.0.1" }, port)).is_ok()
+}
+/// Wait for a child process on a thread of its own, so it is reaped when it exits (an unreaped child
+/// stays a zombie, and `kill -0` would still report it as running).
+fn reap(mut child: std::process::Child) -> u32 {
+    let id = child.id();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    id
 }
 fn safe_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
@@ -701,7 +718,8 @@ fn serve_start(model: String, dtype: String, port: u16, fps: u32, allow_remote: 
         cmd.args(["--host", "0.0.0.0", "--allow-remote"]);
     }
     let child = cmd.current_dir(workspace()).stdin(Stdio::null()).stdout(out).stderr(err).process_group(0).spawn().map_err(|e| e.to_string())?;
-    let cur = json!({ "pid": child.id(), "started": SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0),
+    let pid = reap(child);
+    let cur = json!({ "pid": pid, "started": SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0),
                       "log": log, "status": status, "latency": latency, "model": mp, "dtype": dtype, "port": port, "fps": fps,
                       "allow_remote": allow_remote, "rename": rename, "stopped": false });
     fs::write(dir.join("current.json"), serde_json::to_string_pretty(&cur).unwrap()).map_err(|e| e.to_string())?;
@@ -771,6 +789,13 @@ async fn serve_stop() -> Result<Value, String> {
                 }
             }
         }
+        // A simulated arm started from the app stops with the server.
+        if let Some(sp) = fs::read_to_string(serve_dir().join("sim.pid")).ok().and_then(|t| t.trim().parse::<u64>().ok()) {
+            if pid_running(sp) {
+                let _ = Command::new("kill").args(["-TERM", &format!("-{sp}")]).status();
+            }
+            let _ = fs::remove_file(serve_dir().join("sim.pid"));
+        }
         cur["stopped"] = json!(true);
         fs::write(serve_dir().join("current.json"), serde_json::to_string_pretty(&cur).unwrap()).map_err(|e| e.to_string())?;
         Ok(serve_status())
@@ -796,12 +821,13 @@ fn serve_sim(seconds: u32) -> Result<(), String> {
     let py = workspace().join(".venv-serve/bin/python");
     let log = fs::File::create(serve_dir().join("sim.log")).map_err(|e| e.to_string())?;
     let err = log.try_clone().map_err(|e| e.to_string())?;
-    Command::new(py)
+    let child = Command::new(py)
         .args(["-m", "geas_vla.serve_sim", "--address", &format!("127.0.0.1:{}", set["port"].as_u64().unwrap_or(8080))])
         .arg("--model").arg(set["model"].as_str().unwrap_or_default())
         .args(["--cameras", &cams.join(","), "--seconds", &seconds.clamp(5, 600).to_string(), "--fps", &set["fps"].as_u64().unwrap_or(30).to_string()])
         .current_dir(workspace().join("python")).stdin(Stdio::null()).stdout(log).stderr(err).process_group(0)
         .spawn().map_err(|e| e.to_string())?;
+    let _ = fs::write(serve_dir().join("sim.pid"), reap(child).to_string());
     Ok(())
 }
 
@@ -833,9 +859,22 @@ mod serve_tests {
         assert_eq!(s["status"]["cameras"]["front"].as_str(), Some("camera1"));
         assert!(s["latency"]["inference_median"].as_f64().unwrap() < 400.0);
         assert!(s["latency"]["series"].as_array().unwrap().len() >= 5);
+        let pid = s["settings"]["pid"].as_u64().unwrap();
         let s = tauri::async_runtime::block_on(serve_stop()).expect("stop");
         assert!(!s["running"].as_bool().unwrap());
         assert_eq!(s["status"]["state"].as_str(), Some("stopped"));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!pid_running(pid), "server process reaped, not a zombie");
+    }
+
+    /// A port something else holds on IPv6 only (as Docker does with 8080) is not offered.
+    #[test]
+    fn port_held_on_ipv6_is_busy() {
+        let l = std::net::TcpListener::bind("[::]:0").expect("ipv6 listener");
+        let port = l.local_addr().unwrap().port();
+        assert!(!port_free(port, false));
+        drop(l);
+        assert!(port_free(port, false));
     }
 }
 
