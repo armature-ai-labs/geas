@@ -25,7 +25,7 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   hanging; finished server, simulated-arm and training processes are reaped (they showed as still
   running); the latency tiles no longer collapse in short windows; the page repaints when the window
   comes back to the front.
-- `geas validate`: the reward-sensor check now skips, like the other GPU checks, when GPU physics
+- `geas validate`: the reward-sensor and GPU servo checks now skip, like the other GPU checks, when GPU physics
   cannot start (GitHub's Mac runners have a virtual GPU), and a failing check prints its error output.
 
 ## [0.1.0] - 2026-12-17

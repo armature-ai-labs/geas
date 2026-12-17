@@ -47,7 +47,7 @@ fn main() {
         const LAG: usize = 4;
         let src = servo_gpu::source(&p, &bcfg, lay, &cfg, nq, nv, nu, 3 * nv, Some((LAG, LAG)));
         let svl = ServoLayout::new(nj);
-        let st = GpuStepper::with_pre(
+        let st = match GpuStepper::with_pre(
             m,
             n,
             Some(PreKernel {
@@ -55,8 +55,14 @@ fn main() {
                 kernel: servo_gpu::KERNEL,
                 state_floats: svl.floats,
             }),
-        )
-        .expect("stepper");
+        ) {
+            Ok(st) => st,
+            Err(e) => {
+                // No usable GPU physics here (for example a CI runner's virtual GPU): skip.
+                println!("{motor}: SKIP: GPU physics unavailable: {e}");
+                return;
+            }
+        };
         let mut r = Rng::seeded(7);
         let (q, v, aux, s) = (st.qpos(), st.qvel(), st.aux_mut(), st.pre_state());
         let qpos0: Vec<f32> = q[..nq].to_vec();
