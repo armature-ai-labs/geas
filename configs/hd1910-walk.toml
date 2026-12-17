@@ -1,0 +1,12 @@
+name = "HD-1910 walking"
+notes = "Replica velocity task. 3000 iterations: 0 falls, 64 to 70% of target speed in the replica sim (90.9 min with MLX on the M2 Max)."
+
+[train]
+task = "velocity"
+motor = "hd1910"
+learner = "mlx"
+envs = 4096
+iters = 3000
+seed = 42
+lr = 0.001
+save_interval = 250

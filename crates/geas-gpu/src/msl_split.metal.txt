@@ -1,0 +1,568 @@
+// SPDX-License-Identifier: Apache-2.0
+// Portions of this file re-implement MuJoCo algorithms (https://github.com/google-deepmind/mujoco),
+// Copyright 2021 DeepMind Technologies Limited, Apache License 2.0. See NOTICE.
+
+// ---------------- phase 2: split step (pre kernel + solver/integration kernel) ----------------
+// geas_pre: kinematics through constraint rows (threadgroup state KS/DS/CS), hands M, its factor,
+// qacc_smooth, qfrc_smooth, the implicit diagonal and the rows to device memory.
+// geas_post: Newton solve and integration with the whole solver working set in threadgroup
+// memory (about 3.5 KB per world); only the Jacobian rows and M are read from device memory.
+// With TREE_H (every contact on one dof chain) the solver working set is in threadgroup memory;
+// otherwise (self contacts, dense Hessian) geas_post runs the device-memory Newton solver, so the
+// kinematics/collision code and the solver are still separate kernels with their own registers.
+
+#ifndef LS_REL
+#define LS_REL 1e-5f
+#endif
+
+kernel void geas_pre(device const float* qpos_in [[buffer(0)]],
+                     device const float* qvel_in [[buffer(1)]],
+                     device const float* ctrl_in [[buffer(2)]],
+                     device const float* dofp [[buffer(3)]],    // NV damping, NV armature, NV frictionloss
+                     device const float* pairf [[buffer(4)]],   // NPAIR1 friction
+                     device float* efc [[buffer(5)]],           // NEFCMAX * EFS
+                     device float* sol [[buffer(6)]],           // SOL_STRIDE
+                     device float* info [[buffer(7)]],          // per world: nefc
+                     device const int* MI [[buffer(8)]],
+                     device const float* MF [[buffer(9)]],
+                     constant uint& nworld [[buffer(10)]],
+                     uint w [[threadgroup_position_in_grid]],
+                     ushort lane [[thread_index_in_threadgroup]])
+{
+    if (w >= nworld) return;
+    threadgroup KS k;
+    threadgroup DS s;
+    threadgroup float fl[NV];
+    device const float* pf = pairf + w * NPAIR1;
+    for (ushort i = lane; i < NQ; i += LANES) k.qpos[i] = qpos_in[w * NQ + i];
+    for (ushort i = lane; i < NV; i += LANES) {
+        s.qvel[i] = qvel_in[w * NV + i];
+        s.damp[i] = dofp[w * 3 * NV + i];
+        k.arm[i] = dofp[w * 3 * NV + NV + i];
+        fl[i] = dofp[w * 3 * NV + 2 * NV + i];
+    }
+    for (ushort i = lane; i < NU; i += LANES) s.ctrl[i] = ctrl_in[w * NU + i];
+    BAR;
+    device float* S = sol + w * SOL_STRIDE;
+    st_kin(lane, k);
+    st_vel(lane, k, s);
+    st_rne(lane, k, s);
+    st_force(lane, k, s);
+    for (ushort i = lane; i < NV; i += LANES) S[SOL_V + V_HD * NV + i] = s.hdiag[i];
+    solve_prepare(lane, k, s, S);
+    device CS& c = *(device CS*)(efc + w * NEFCROWS * EFS + NEFCMAX * EFS);
+    st_cons(lane, k, c, s.qvel, fl, pf, efc + w * NEFCROWS * EFS, MI, MF);
+    if (lane == 0) info[w] = c.nefc;
+}
+
+#ifndef DENSE_DEV
+#define DENSE_DEV 1   // dense robots: device-memory solver with the factor in threadgroup memory (0: whole solver state in threadgroup memory, slower on the humanoid)
+#endif
+#if TREE_H || !DENSE_DEV
+#define NVEC2 10
+#define T_QACC 0
+#define T_MA 1
+#define T_GRAD 2
+#define T_MGRAD 3
+#define T_SEARCH 4
+#define T_MV 5
+#define T_QFRC 6
+#define T_QSM 7
+#define T_FSM 8
+#define T_TMP 9
+
+struct SB {
+    float v[NVEC2 * NV];
+    float jaref[NEFCMAX], jv[NEFCMAX], force[NEFCMAX];
+    float D[NEFCMAX], R[NEFCMAX], fl[NEFCMAX];
+    char state[NEFCMAX], ty[NEFCMAX];   // small codes as bytes: threadgroup memory sets worlds per core
+    float lsp[16];          // line-search bracket points p1, p2, p1next, p2next (alpha, cost, d0, d1)
+    char dof[NEFCMAX];      // single-dof rows (friction loss, joint limits): the dof, else -1
+    char sgn[NEFCMAX];      // and its Jacobian entry (+1 or -1)
+#if TREE_H
+    float H[NM];
+#else
+    float H[NV * NV];       // dense Hessian, then its Cholesky factor (lower)
+#endif
+};
+
+inline float t_dot(threadgroup const float* a, threadgroup const float* b) {
+    float s = 0;
+    for (int i = 0; i < NV; i++) s += a[i] * b[i];
+    return s;
+}
+inline void t_mul_md(ushort lane, device const float* Md, threadgroup const float* x, threadgroup float* y) {
+    for (ushort i = lane; i < NV; i += LANES) {
+        float s = 0;
+        for (int j = 0; j < NV; j++) s += Md[i*NV + j] * x[j];
+        y[i] = s;
+    }
+    BAR;
+}
+inline void t_mul_j(ushort lane, int nefc, device const float* efc, threadgroup const float* x, threadgroup float* y,
+                    threadgroup const char* dof, threadgroup const char* sgn) {
+    for (int r = lane; r < nefc; r += LANES) {
+        if (dof[r] >= 0) { y[r] = sgn[r] * x[dof[r]]; continue; }
+        device const float* row = efc + r * EFS;
+        float s = 0;
+        for (int j = 0; j < NV; j++) s += row[j] * x[j];
+        y[r] = s;
+    }
+    BAR;
+}
+// State, force, cost from jar; optional qfrc = J'force; ch = rows that entered or left the
+// quadratic zone (for the Hessian).
+inline float t_cons_update(ushort lane, int nefc, threadgroup SB& b, threadgroup const float* jar,
+                           device const float* efc, bool qfrc, thread int& ch) {
+    float c = 0; int nch = 0;
+    for (int r = lane; r < nefc; r += LANES) {
+        float D = b.D[r], R = b.R[r], fl = b.fl[r], x = jar[r];
+        float f = -D * x; int st;
+        if (b.ty[r] == T_FRIC) {
+            if (x <= -R * fl) { c += -0.5f * R * fl * fl - fl * x; f = fl; st = ST_LNEG; }
+            else if (x >= R * fl) { c += -0.5f * R * fl * fl + fl * x; f = -fl; st = ST_LPOS; }
+            else { c += 0.5f * D * x * x; st = ST_QUAD; }
+        } else {
+            if (x >= 0) { f = 0; st = ST_SAT; }
+            else { c += 0.5f * D * x * x; st = ST_QUAD; }
+        }
+        nch += (b.state[r] == ST_QUAD) != (st == ST_QUAD);
+        b.force[r] = f; b.state[r] = (char)st;
+    }
+    BAR;
+    if (qfrc) {
+        for (ushort i = lane; i < NV; i += LANES) {
+            float s = 0;
+            for (int r = 0; r < nefc; r++) {
+                int d = b.dof[r];
+                if (d >= 0) { if (d == i) s += b.sgn[r] * b.force[r]; }
+                else s += efc[r * EFS + i] * b.force[r];
+            }
+            b.v[T_QFRC * NV + i] = s;
+        }
+        BAR;
+    }
+    ch = team_sum(nch);
+    return team_sum(c);
+}
+
+inline Pnt t_peval(ushort lane, float alpha, int nefc, threadgroup SB& b, float g1, float g2, thread int& lsiter) {
+    float cost = 0, d0 = 0, d1 = 0, q0 = 0, q1 = 0, q2 = 0;
+    for (int r = lane; r < nefc; r += LANES) {
+        float start = b.jaref[r], dir = b.jv[r], D = b.D[r];
+        float x = start + alpha * dir;
+        if (b.ty[r] == T_FRIC) {
+            float f = b.fl[r], Rf = b.R[r] * f;
+            cost += fric_cost_dif(start, x, f, Rf, D);
+            if (-Rf < x && x < Rf) { d0 += D * x * dir; d1 += D * dir * dir; }
+            else if (x <= -Rf) d0 += -f * dir;
+            else d0 += f * dir;
+        } else {
+            float a0 = 0.5f * start * D * start;
+            float c0 = start < 0 ? a0 : 0;
+            if (x < 0) { q0 += a0 - c0; q1 += dir * D * start; q2 += 0.5f * dir * D * dir; }
+            else cost -= c0;
+        }
+    }
+    cost = team_sum(cost); d0 = team_sum(d0); d1 = team_sum(d1);
+    q0 = team_sum(q0); q1 = team_sum(q1) + g1; q2 = team_sum(q2) + g2;
+    Pnt p;
+    p.alpha = alpha;
+    p.cost = cost + alpha * alpha * q2 + alpha * q1 + q0;
+    p.d0 = d0 + 2 * alpha * q2 + q1;
+    p.d1 = d1 + 2 * q2;
+    if (p.d1 <= 0) p.d1 = 1e-15f;
+    lsiter++;
+    return p;
+}
+inline int t_bracket(ushort lane, thread Pnt& p, thread const Pnt* cand, thread Pnt& pnext, int nefc,
+                     threadgroup SB& b, float g1, float g2, thread int& lsiter) {
+    int flag = 0;
+    for (int i = 0; i < 3; i++) {
+        if (p.d0 < 0 && cand[i].d0 < 0 && p.d0 < cand[i].d0) { p = cand[i]; flag = 1; }
+        else if (p.d0 > 0 && cand[i].d0 > 0 && p.d0 > cand[i].d0) { p = cand[i]; flag = 2; }
+    }
+    if (flag) pnext = t_peval(lane, p.alpha - p.d0 / p.d1, nefc, b, g1, g2, lsiter);
+    return flag;
+}
+// Bracket points live in threadgroup memory (they are the same in every lane), so they do not
+// add to the per-thread register count that limits how many worlds run per GPU core.
+#define LP1 0
+#define LP2 4
+#define LP1N 8
+#define LP2N 12
+inline void pput(threadgroup SB& b, int k, Pnt p, ushort lane) {
+    if (lane == 0) { b.lsp[k] = p.alpha; b.lsp[k + 1] = p.cost; b.lsp[k + 2] = p.d0; b.lsp[k + 3] = p.d1; }
+    BAR;
+}
+inline Pnt pget(threadgroup SB& b, int k) {
+    Pnt p; p.alpha = b.lsp[k]; p.cost = b.lsp[k + 1]; p.d0 = b.lsp[k + 2]; p.d1 = b.lsp[k + 3];
+    return p;
+}
+inline float t_psearch(ushort lane, int nefc, device const float* efc, device const float* Md, threadgroup SB& b,
+                       float scale, thread float& improvement) {
+    threadgroup float* search = b.v + T_SEARCH * NV;
+    improvement = 0;
+    float snorm = sqrt(t_dot(search, search));
+    if (snorm < 1e-15f) return 0;
+    float gtol = TOL * LS_TOL * snorm / scale;
+    t_mul_md(lane, Md, search, b.v + T_MV * NV);
+    t_mul_j(lane, nefc, efc, search, b.jv, b.dof, b.sgn);
+    float g1 = t_dot(search, b.v + T_MA * NV) - t_dot(b.v + T_FSM * NV, search);
+    float g2 = 0.5f * t_dot(search, b.v + T_MV * NV);
+    int lsiter = 0;
+    Pnt p0 = t_peval(lane, 0, nefc, b, g1, g2, lsiter);
+    // float32: MuJoCo's absolute slope tolerance (1e-10 scaled) is below float resolution, which
+    // makes the search use its whole budget; stop once the slope is resolved to LS_REL of the start.
+    gtol = max(gtol, LS_REL * fabs(p0.d0));
+    pput(b, LP2, p0, lane);
+    {
+        Pnt p1 = t_peval(lane, p0.alpha - p0.d0 / p0.d1, nefc, b, g1, g2, lsiter);
+        if (fabs(p1.d0) < gtol && (p1.alpha == 0 || p1.cost < 0)) { improvement = -p1.cost; return p1.alpha; }
+        pput(b, LP1, p1, lane);
+    }
+    int dir = b.lsp[LP1 + 2] < 0 ? 1 : -1;
+    while (b.lsp[LP1 + 2] * dir <= -gtol && lsiter < LS_ITER) {
+        Pnt p1 = pget(b, LP1);
+        pput(b, LP2, p1, lane);
+        p1 = t_peval(lane, p1.alpha - p1.d0 / p1.d1, nefc, b, g1, g2, lsiter);
+        if (fabs(p1.d0) < gtol && p1.cost < 0) { improvement = -p1.cost; return p1.alpha; }
+        pput(b, LP1, p1, lane);
+    }
+    if (lsiter >= LS_ITER) { improvement = -b.lsp[LP1 + 1]; return b.lsp[LP1]; }
+    {
+        Pnt p1 = pget(b, LP1);
+        pput(b, LP2N, p1, lane);
+        pput(b, LP1N, t_peval(lane, p1.alpha - p1.d0 / p1.d1, nefc, b, g1, g2, lsiter), lane);
+    }
+    while (lsiter < LS_ITER) {
+        Pnt pmid = t_peval(lane, 0.5f * (b.lsp[LP1] + b.lsp[LP2]), nefc, b, g1, g2, lsiter);
+        // Candidates in MuJoCo's order (p1next, p2next, pmid); both bracket updates are decided
+        // before either new point is evaluated, which gives MuJoCo's result.
+        float bestcost = 0; int best = -1;
+        for (int i = 0; i < 3; i++) {
+            float cd0 = i == 2 ? pmid.d0 : b.lsp[(i == 0 ? LP1N : LP2N) + 2];
+            float cc = i == 2 ? pmid.cost : b.lsp[(i == 0 ? LP1N : LP2N) + 1];
+            if (fabs(cd0) < gtol && (best == -1 || cc < bestcost)) { bestcost = cc; best = i; }
+        }
+        if (best >= 0) {
+            if (best == 2) { improvement = -pmid.cost; return pmid.alpha; }
+            int k = best == 0 ? LP1N : LP2N;
+            improvement = -b.lsp[k + 1]; return b.lsp[k];
+        }
+        int fl[2] = {0, 0};
+        Pnt nw[2];
+        for (int s2 = 0; s2 < 2; s2++) {
+            Pnt P = pget(b, s2 == 0 ? LP1 : LP2);
+            for (int i = 0; i < 3; i++) {
+                Pnt C = i == 2 ? pmid : pget(b, i == 0 ? LP1N : LP2N);
+                if (P.d0 < 0 && C.d0 < 0 && P.d0 < C.d0) { P = C; fl[s2] = 1; }
+                else if (P.d0 > 0 && C.d0 > 0 && P.d0 > C.d0) { P = C; fl[s2] = 2; }
+            }
+            nw[s2] = P;
+        }
+        pput(b, LP1, nw[0], lane);
+        pput(b, LP2, nw[1], lane);
+        if (fl[0]) pput(b, LP1N, t_peval(lane, nw[0].alpha - nw[0].d0 / nw[0].d1, nefc, b, g1, g2, lsiter), lane);
+        if (fl[1]) pput(b, LP2N, t_peval(lane, nw[1].alpha - nw[1].d0 / nw[1].d1, nefc, b, g1, g2, lsiter), lane);
+        if (!fl[0] && !fl[1]) { improvement = -pmid.cost; return pmid.alpha; }
+    }
+    Pnt p1 = pget(b, LP1), p2 = pget(b, LP2);
+    if (p1.cost <= p2.cost && p1.cost < 0) { improvement = -p1.cost; return p1.alpha; }
+    if (p2.cost <= p1.cost && p2.cost < 0) { improvement = -p2.cost; return p2.alpha; }
+    return 0;
+}
+// Hessian H = M + J'DJ (quadratic rows) in b.H, factored in place: tree-sparse rows (TREE_H) or
+// dense lower triangle with Cholesky.
+inline void t_make_hessian(ushort lane, int nefc, device const float* efc, device const float* Ms, threadgroup SB& b,
+                           device const float* Md) {
+#if !TREE_H
+    for (int e = lane; e < NV * NV; e += LANES) b.H[e] = (e % NV) <= (e / NV) ? Md[e] : 0.0f;
+    BAR;
+    for (int r = 0; r < nefc; r++) {
+        if (b.state[r] != ST_QUAD) continue;
+        float D = b.D[r];
+        int d = b.dof[r];
+        if (d >= 0) {
+            if (lane == 0) b.H[d * NV + d] += D * b.sgn[r] * b.sgn[r];
+            BAR;
+            continue;
+        }
+        device const float* row = efc + r * EFS;
+#if LANES == 32
+        float jl = lane < NV ? row[lane] : 0;
+        for (int e0 = 0; e0 < NV * NV; e0 += LANES) {
+            int e = e0 + lane;
+            int i = e / NV, j = e % NV;
+            float ji = simd_shuffle(jl, (ushort)min(i, NV - 1)), jj = simd_shuffle(jl, (ushort)j);
+            if (e < NV * NV && j <= i) b.H[e] += D * ji * jj;
+        }
+#else
+        for (int e = lane; e < NV * NV; e += LANES) { int i = e / NV, j = e % NV; if (j <= i) b.H[e] += D * row[i] * row[j]; }
+#endif
+    }
+    BAR;
+    chol_factor(lane, b.H);
+    return;
+#endif
+    // Each lane owns entries e = lane + 32*t and accumulates them in threadgroup memory (no
+    // per-lane register array: register pressure limits how many worlds run per GPU core).
+    for (int e = lane; e < NM; e += LANES) b.H[e] = Ms[e];
+    for (int r = 0; r < nefc; r++) {
+        if (b.state[r] != ST_QUAD) continue;
+        float D = b.D[r];
+        int d = b.dof[r];
+        if (d >= 0) {
+            if (lane == 0) b.H[MADR[d]] += D * b.sgn[r] * b.sgn[r];
+            continue;
+        }
+#if LANES == 32
+        float jl = lane < NV ? efc[r * EFS + lane] : 0;
+        for (int e0 = 0; e0 < NM; e0 += LANES) {
+            int e = e0 + lane;
+            int i = e < NM ? ENT_I[e] : 0, j = e < NM ? ENT_J[e] : 0;
+            float ji = simd_shuffle(jl, (ushort)i), jj = simd_shuffle(jl, (ushort)j);
+            if (e < NM) b.H[e] += D * ji * jj;
+        }
+#else
+        device const float* row = efc + r * EFS;
+        for (int e = lane; e < NM; e += LANES) b.H[e] += D * row[ENT_I[e]] * row[ENT_J[e]];
+#endif
+    }
+    BAR;
+    ld_factor(lane, b.H);
+}
+// x = (factor in device LD) \ x, x in threadgroup memory.
+inline void ld_solve_dev(ushort lane, device const float* M, threadgroup float* x) {
+    for (int i = NV - 1; i >= 0; i--) {
+        float xi = x[i];
+        for (int a = lane; a < NANC[i]; a += LANES) x[ANC[i * MAXANC + a]] -= M[MADR[i] + 1 + a] * xi;
+        BAR;
+    }
+    for (ushort i = lane; i < NV; i += LANES) x[i] /= M[MADR[i]];
+    BAR;
+    for (int i = 0; i < NV; i++) {
+        float v = 0;
+        for (int a = lane; a < NANC[i]; a += LANES) v += M[MADR[i] + 1 + a] * x[ANC[i * MAXANC + a]];
+        float tot = team_sum(v);
+        if (lane == 0) x[i] -= tot;
+        BAR;
+    }
+}
+inline void t_h_solve(ushort lane, threadgroup SB& b, threadgroup const float* g, threadgroup float* x) {
+#if TREE_H
+    for (ushort i = lane; i < NV; i += LANES) x[i] = g[i];
+    BAR;
+    ld_solve(lane, b.H, x);
+#else
+    chol_solve(lane, b.H, g, x);
+#endif
+}
+
+// Newton (mj_solPrimal) on threadgroup state; returns iterations.
+inline int t_newton(ushort lane, int nefc, device const float* efc, device const float* S, threadgroup SB& b) {
+    threadgroup float* V = b.v;
+    threadgroup float* qacc = V + T_QACC * NV;
+    threadgroup float* Ma = V + T_MA * NV;
+    threadgroup float* grad = V + T_GRAD * NV;
+    threadgroup float* Mgrad = V + T_MGRAD * NV;
+    threadgroup float* search = V + T_SEARCH * NV;
+    threadgroup float* qfrc = V + T_QFRC * NV;
+    threadgroup float* qsm = V + T_QSM * NV;
+    threadgroup float* fsm = V + T_FSM * NV;
+    threadgroup float* tmp = V + T_TMP * NV;
+    device const float* Md = S + SOL_MD;
+    int ch;
+    if (nefc == 0) {
+        for (ushort i = lane; i < NV; i += LANES) { qacc[i] = qsm[i]; qfrc[i] = 0; }
+        BAR;
+        return 0;
+    }
+    for (int r = lane; r < nefc; r += LANES) {
+        device const float* row = efc + r * EFS;
+        b.D[r] = row[NV + 4]; b.R[r] = row[NV + 3]; b.fl[r] = row[NV + 2]; b.ty[r] = (char)row[NV + 7];
+        b.state[r] = -1;
+        short d = -1; float sg = 0;
+        if (row[NV + 7] != T_CON) for (int j = 0; j < NV; j++) if (row[j] != 0) { d = j; sg = row[j]; }
+        b.dof[r] = (char)d; b.sgn[r] = (char)sg;
+    }
+    BAR;
+    // Warmstart: best of qacc_warmstart and qacc_smooth.
+    t_mul_j(lane, nefc, efc, qacc, b.jaref, b.dof, b.sgn);
+    for (int r = lane; r < nefc; r += LANES) b.jaref[r] -= efc[r * EFS + NV + 5];
+    BAR;
+    float cws = t_cons_update(lane, nefc, b, b.jaref, efc, false, ch);
+    for (ushort i = lane; i < NV; i += LANES) tmp[i] = qacc[i] - qsm[i];
+    BAR;
+    t_mul_md(lane, Md, tmp, Ma);
+    cws += 0.5f * t_dot(tmp, Ma);
+    t_mul_j(lane, nefc, efc, qsm, b.jv, b.dof, b.sgn);
+    for (int r = lane; r < nefc; r += LANES) b.jv[r] -= efc[r * EFS + NV + 5];
+    BAR;
+    float csm = t_cons_update(lane, nefc, b, b.jv, efc, false, ch);
+    if (cws > csm) { for (ushort i = lane; i < NV; i += LANES) qacc[i] = qsm[i]; }
+    BAR;
+    // mj_solPrimal
+    t_mul_md(lane, Md, qacc, Ma);
+    t_mul_j(lane, nefc, efc, qacc, b.jaref, b.dof, b.sgn);
+    for (int r = lane; r < nefc; r += LANES) b.jaref[r] -= efc[r * EFS + NV + 5];
+    BAR;
+    t_cons_update(lane, nefc, b, b.jaref, efc, true, ch);
+    for (ushort i = lane; i < NV; i += LANES) grad[i] = Ma[i] - fsm[i] - qfrc[i];
+    BAR;
+    float tr = 0;
+    for (int i = 0; i < NV; i++) tr += Md[i * NV + i];
+    float scale = 1 / max(1e-15f, tr);
+    for (ushort i = lane; i < NV; i += LANES) Mgrad[i] = grad[i];
+    BAR;
+    ld_solve_dev(lane, S + SOL_LD, Mgrad);
+    bool gap = max(0.0f, 0.5f * scale * t_dot(grad, Mgrad)) < TOL;
+    bool gradient = scale * sqrt(t_dot(grad, grad)) < TOL;
+    bool done = gap && gradient;
+    if (!done) {
+        t_make_hessian(lane, nefc, efc, S + SOL_MS, b, Md);
+        t_h_solve(lane, b, grad, Mgrad);
+        done = gradient && max(0.0f, 0.5f * scale * t_dot(grad, Mgrad)) < TOL;
+    }
+    if (!done) { for (ushort i = lane; i < NV; i += LANES) search[i] = -Mgrad[i]; }
+    BAR;
+    int iter = 0;
+    while (!done && iter < ITER) {
+        float impv;
+        float alpha = t_psearch(lane, nefc, efc, Md, b, scale, impv);
+        if (alpha == 0) break;
+        for (ushort i = lane; i < NV; i += LANES) { qacc[i] += alpha * search[i]; Ma[i] += alpha * V[T_MV * NV + i]; }
+        for (int r = lane; r < nefc; r += LANES) b.jaref[r] += alpha * b.jv[r];
+        BAR;
+        t_cons_update(lane, nefc, b, b.jaref, efc, true, ch);
+        if (ch > 0) t_make_hessian(lane, nefc, efc, S + SOL_MS, b, Md);
+        for (ushort i = lane; i < NV; i += LANES) grad[i] = Ma[i] - fsm[i] - qfrc[i];
+        BAR;
+        t_h_solve(lane, b, grad, Mgrad);
+        float improvement = scale * impv;
+        float gn = scale * sqrt(t_dot(grad, grad));
+        float dec = max(0.0f, 0.5f * scale * t_dot(grad, Mgrad));
+        iter++;
+        if ((improvement > 0 && improvement < TOL) || gn < TOL || dec < TOL) break;
+        for (ushort i = lane; i < NV; i += LANES) search[i] = -Mgrad[i];
+        BAR;
+    }
+    return iter;
+}
+
+kernel void geas_post(device float* qpos_io [[buffer(0)]],
+                      device float* qvel_io [[buffer(1)]],
+                      device float* qacc_ws [[buffer(2)]],
+                      device const float* efc [[buffer(3)]],
+                      device const float* sol [[buffer(4)]],
+                      device const float* info [[buffer(5)]],
+                      device float* out [[buffer(6)]],          // per world: nefc, iterations
+                      constant uint& nworld [[buffer(7)]],
+                      uint w [[threadgroup_position_in_grid]],
+                      ushort lane [[thread_index_in_threadgroup]])
+{
+    if (w >= nworld) return;
+    threadgroup SB b;
+    device const float* S = sol + w * SOL_STRIDE;
+    device const float* E = efc + w * NEFCROWS * EFS;
+    int nefc = (int)info[w];
+    for (ushort i = lane; i < NV; i += LANES) {
+        b.v[T_QACC * NV + i] = qacc_ws[w * NV + i];
+        b.v[T_QSM * NV + i] = S[SOL_V + V_QSM * NV + i];
+        b.v[T_FSM * NV + i] = S[SOL_V + V_FSM * NV + i];
+    }
+    BAR;
+    int it = t_newton(lane, nefc, E, S, b);
+    // Integration: (M + diag(hd)) \ (qfrc_smooth + qfrc_constraint), then mj_advance.
+    threadgroup float* x = b.v + T_TMP * NV;
+    for (int e = lane; e < NM; e += LANES) b.H[e] = S[SOL_MS + e];
+    BAR;
+    for (ushort i = lane; i < NV; i += LANES) {
+        b.H[MADR[i]] += S[SOL_V + V_HD * NV + i];
+        x[i] = b.v[T_FSM * NV + i] + b.v[T_QFRC * NV + i];
+    }
+    BAR;
+    ld_factor(lane, b.H);
+    ld_solve(lane, b.H, x);
+    device float* qp = qpos_io + w * NQ;
+    device float* qv = qvel_io + w * NV;
+    for (ushort i = lane; i < NV; i += LANES) { qv[i] += DT * x[i]; qacc_ws[w * NV + i] = b.v[T_QACC * NV + i]; }
+    BARD;
+    for (ushort j = lane; j < NJ; j += LANES) {
+        int a = JNT_QADR[j], d = JNT_DADR[j];
+        if (JNT_TYPE[j] == 0) {
+            for (int t = 0; t < 3; t++) qp[a + t] += DT * qv[d + t];
+            float4 q = float4(qp[a+3], qp[a+4], qp[a+5], qp[a+6]);
+            float3 wv = float3(qv[d+3], qv[d+4], qv[d+5]);
+            float n = length(wv);
+            if (n > 1e-15f) {
+                float ha = 0.5f * DT * n;
+                q = qmul(q, float4(cos(ha), (wv / n) * sin(ha)));
+            }
+            q = normalize(q);
+            qp[a+3] = q.x; qp[a+4] = q.y; qp[a+5] = q.z; qp[a+6] = q.w;
+        } else {
+            qp[a] += DT * qv[d];
+        }
+    }
+    if (lane == 0) { out[2 * w] = nefc; out[2 * w + 1] = it; }
+}
+#else
+kernel void geas_post(device float* qpos_io [[buffer(0)]],
+                      device float* qvel_io [[buffer(1)]],
+                      device float* qacc_ws [[buffer(2)]],
+                      device const float* efc [[buffer(3)]],
+                      device float* sol [[buffer(4)]],
+                      device const float* info [[buffer(5)]],
+                      device float* out [[buffer(6)]],          // per world: nefc, iterations
+                      constant uint& nworld [[buffer(7)]],
+                      uint w [[threadgroup_position_in_grid]],
+                      ushort lane [[thread_index_in_threadgroup]])
+{
+    if (w >= nworld) return;
+    device float* S = sol + w * SOL_STRIDE;
+    device const float* E = efc + w * NEFCROWS * EFS;
+    device float* V = S + SOL_V;
+    int nefc = (int)info[w];
+    // The Hessian and its Cholesky factor live in threadgroup memory (NV*NV floats per world):
+    // the factor is a long chain of dependent steps, and threadgroup latency is much shorter.
+    threadgroup float HL[NV * NV];
+    threadgroup float xv[NV];
+    for (ushort i = lane; i < NV; i += LANES) V[V_QACC * NV + i] = qacc_ws[w * NV + i];
+    BARD;
+    int it = newton(lane, nefc, E, S, HL);
+    // Integration: (M + diag(hd)) \ (qfrc_smooth + qfrc_constraint) with the tree factor, then mj_advance.
+    threadgroup float* x = xv;
+    for (int e = lane; e < NM; e += LANES) HL[e] = S[SOL_MS + e];
+    BARD;
+    for (ushort i = lane; i < NV; i += LANES) {
+        HL[MADR[i]] += V[V_HD * NV + i];
+        x[i] = V[V_FSM * NV + i] + V[V_QFRC * NV + i];
+    }
+    BARD;
+    ld_factor(lane, HL);
+    ld_solve(lane, HL, x);
+    device float* qp = qpos_io + w * NQ;
+    device float* qv = qvel_io + w * NV;
+    for (ushort i = lane; i < NV; i += LANES) { qv[i] += DT * x[i]; qacc_ws[w * NV + i] = V[V_QACC * NV + i]; }
+    BARD;
+    for (ushort j = lane; j < NJ; j += LANES) {
+        int a = JNT_QADR[j], d = JNT_DADR[j];
+        if (JNT_TYPE[j] == 0) {
+            for (int t = 0; t < 3; t++) qp[a + t] += DT * qv[d + t];
+            float4 q = float4(qp[a+3], qp[a+4], qp[a+5], qp[a+6]);
+            float3 wv = float3(qv[d+3], qv[d+4], qv[d+5]);
+            float n = length(wv);
+            if (n > 1e-15f) {
+                float ha = 0.5f * DT * n;
+                q = qmul(q, float4(cos(ha), (wv / n) * sin(ha)));
+            }
+            q = normalize(q);
+            qp[a+3] = q.x; qp[a+4] = q.y; qp[a+5] = q.z; qp[a+6] = q.w;
+        } else {
+            qp[a] += DT * qv[d];
+        }
+    }
+    if (lane == 0) { out[2 * w] = nefc; out[2 * w + 1] = it; }
+}
+#endif

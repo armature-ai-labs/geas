@@ -1,0 +1,29 @@
+[package]
+name = "geas-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "Apache-2.0"
+repository = "https://github.com/armature-ai-labs/geas"
+readme = "../../README.md"
+keywords = ["robotics", "reinforcement-learning", "mujoco", "simulation"]
+categories = ["simulation", "science::robotics"]
+description = "Geas core: batched CPU MuJoCo envs, BAM M6 servo models, microDuck walking and stand-up tasks, C ABI"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+mujoco-rs = { version = "=7.2.0", default-features = false }
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+geas-gpu = { path = "../geas-gpu", version = "=0.1.0", default-features = false, optional = true }
+
+[features]
+default = ["download-mujoco", "gpu"]
+download-mujoco = ["mujoco-rs/download-static-mujoco"]
+# Geas GPU physics backend for the env (macOS): BatchEnv::enable_gpu, ae_enable_gpu.
+gpu = ["dep:geas-gpu"]

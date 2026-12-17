@@ -1,0 +1,64 @@
+# geas serve: SmolVLA for LeRobot robots, on the Apple GPU
+
+`geas serve` runs a SmolVLA policy with Geas's MLX port (`python/geas_vla/smolvla.py`) behind
+LeRobot's async-inference gRPC service, so an unchanged LeRobot robot client (for example
+`lerobot.async_inference.robot_client` driving an SO-101 follower arm) can use a Mac as its policy
+server.
+
+```
+geas serve --model smolvla_base            # checkpoint folder, or a name in ../models, or a HF id
+geas serve --model ~/models/my_so101_policy --port 8080 --fps 30 --latency-log serve.jsonl
+```
+
+Setup (once): a Python environment with MLX and LeRobot's protocol classes.
+
+```
+uv venv .venv-serve --python 3.12
+uv pip install --python .venv-serve/bin/python "lerobot[async]==0.6.1" "mlx==0.32.5" tokenizers huggingface_hub safetensors
+```
+
+## Security
+
+LeRobot's protocol is unauthenticated gRPC carrying Python pickles: anyone who can connect can run
+code in the server process. `geas serve` binds 127.0.0.1 and refuses any other address unless
+`--allow-remote` is given. Use that only on a network you trust (a direct cable or a private LAN
+to the robot's computer). Checkpoints are not downloaded unless `--allow-download` is given.
+
+## Protocol behaviour
+
+Follows LeRobot 0.6.1's PolicyServer (Apache-2.0), checked against mlx-smolvla's server:
+`Ready` clears the session; `SendPolicyInstructions` takes a `RemotePolicyConfig` (policy type
+`smolvla`, `actions_per_chunk` up to the checkpoint's chunk size, `rename_map` for camera names);
+`SendObservations` keeps only the newest observation and skips ones similar to the last one used
+unless `must_go`; `GetActions` returns `actions_per_chunk` `TimedAction`s, 1/fps apart.
+
+## Checks and latency (M2 Max, 17 Dec 2026)
+
+`python -m geas_vla.serve_check --model <ckpt>` plays an SO-101 client with two 640x480 cameras
+through the real gRPC service: 50 x 6 actions per chunk, timestamps 1/fps apart, and the served
+chunk equals the model called directly (max difference 0). PASS.
+
+`python -m geas_vla.bench_latency --model <ckpt>` (idle GPU, two cameras, median of 20):
+
+| Variant | Total | Preprocess | Vision | Decoder | Denoise (10 steps) | vs fp32, mean / max |
+|---|---:|---:|---:|---:|---:|---|
+| fp32, NumPy preprocessing (reference) | 176 ms | 14.7 | 70.8 | 19.6 | 74.5 | 0 |
+| fp32, fast path | 154 ms | 2.9 | 66.4 | 23.6 | 77.4 | 9e-7 / 4e-6 |
+| bf16, fast path | 146 ms | 2.6 | 64.6 | 22.7 | 76.6 | 0.55% / 3.3% |
+| **fp16, fast path (default)** | **128 ms** | 2.8 | 54.2 | 19.5 | 67.8 | **0.09% / 0.44%** |
+
+Errors are relative to the spread of the reference action chunk. Fast path: images resized on the
+GPU (same arithmetic as NumPy), vision tower, decoder and all 10 Euler steps compiled with
+`mx.compile`, q/k/v and gate/up weights concatenated (fewer, larger matmuls). fp16 is both the
+fastest and the closest to fp32: Apple GPUs run fp16 natively, and its 10-bit mantissa beats bf16's
+7 bits; SmolVLA's activations stay well inside fp16's range.
+
+End to end through gRPC (serve_check, 30 chunks): **134 ms median, 141 ms p90** round trip, of which
+127 ms is inference. Target was under 150 ms with two cameras.
+
+Earlier (16 Dec): mlx-smolvla 0.1.2 reference 210 ms fp32 / 220 ms bf16; our first port 179 / 168 ms.
+
+## Next
+
+- Fine-tune on SO-101 recordings from the lab arms (LeRobot datasets; about 50 episodes per task).
+- A Rust front end for `geas serve` once the Python server has run on the arms.

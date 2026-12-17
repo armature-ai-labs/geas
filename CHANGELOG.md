@@ -1,0 +1,56 @@
+# Changelog
+
+All notable changes to Geas (the `geas` CLI, the crates and the Geas desktop app). One version
+covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions:
+[SemVer](https://semver.org/). Releases: https://github.com/armature-ai-labs/geas/releases
+(how to cut one: docs/releasing.md).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-17
+
+First public release. Everything below is new.
+
+### Training (CLI)
+- `geas train | eval | export | validate | runs | doctor` over TOML run configs (`configs/`), with
+  the resolved config, command and commit written to each run folder.
+- microDuck skills on HD-1910 and XL330 servos: walking (velocity commands), get-up variants.
+- MLX PPO learner on the Apple GPU (default on macOS); PyTorch (rsl_rl) on MPS or CUDA.
+- `geas export --duck`: single-file ONNX package for the Armature Duck 2.0 Studio.
+
+### Geas GPU physics (Apple silicon)
+- MuJoCo 3.17-compatible step as Metal kernels generated per robot: free and hinge joints, joint
+  actuators, primitive and convex-mesh contacts incl. mesh-mesh self collisions (nativeccd), pyramidal
+  friction, joint limits, dof friction, Newton solver, Euler and implicitfast.
+- Within 2% of the fastest MuJoCo port for Apple silicon on MuJoCo's humanoid; checked against
+  MuJoCo C on random states by `geas validate` (22 GPU checks).
+- `geas train --physics gpu`: duck env with physics, BAM servo model, reward sensors and per-robot
+  body randomisation on the GPU; HD-1910 walking trains in 45 min vs 86 on CPU MuJoCo.
+
+### Cloud GPUs
+- `geas train --cloud jarvislabs` on your own JarvisLabs account (token stays with JarvisLabs' CLI):
+  create, upload, train on CUDA, stream progress, download, destroy.
+- `--spot` (about a third cheaper) with checkpoints copied back as they are written and automatic
+  resume on a new instance if a spot instance is taken back; `--resume` with `--cloud`.
+- `geas cloud login | status | gpus | destroy`.
+
+### Serving
+- `geas serve`: SmolVLA on MLX behind LeRobot 0.6.1's async-inference gRPC service, so LeRobot robot
+  clients (SO-101) connect unchanged. Localhost only unless `--allow-remote`. Two-camera inference
+  128 ms (134 ms round trip) on an M2 Max in fp16.
+
+### Desktop app (Geas for Mac)
+- Runs, run detail with live reward curve and replay video, new run (this Mac or JarvisLabs,
+  on-demand or spot), evaluate, deploy to the duck.
+- Choose the workspace in the app (Setup); the version is shown in the sidebar.
+
+### Known limits
+- The desktop app is macOS (Apple silicon) only and ad-hoc signed unless the release was built with
+  a Developer ID: allow it once in System Settings > Privacy & Security.
+- Walking trained on Geas GPU physics walks with zero falls in the replica's simulator but falls
+  3-5x more than the best CPU-trained seed in MuJoCo; the duck's hardware policy is still the
+  CPU-trained one.
+- Linux has the CLI and CPU physics only; no Windows builds yet.
+
+[Unreleased]: https://github.com/armature-ai-labs/geas/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/armature-ai-labs/geas/releases/tag/v0.1.0

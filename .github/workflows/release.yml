@@ -1,0 +1,197 @@
+# SPDX-License-Identifier: Apache-2.0
+# Releases. Push a tag vX.Y.Z (or vX.Y.Z-pre) whose version matches the crates, the desktop app and
+# a CHANGELOG.md section, and this builds and publishes a GitHub release with:
+#   geas-<version>-macos-arm64.tar.gz    workspace at the tag + prebuilt geas and libgeas_core
+#   geas-<version>-linux-x86_64.tar.gz   the same for Linux (CPU physics; cloud and CUDA boxes)
+#   Geas-<version>-macos-arm64.dmg       the desktop app (also as .app.zip)
+#   SHA256SUMS.txt
+# Run it by hand (Actions > release > Run workflow) to build the same files without releasing.
+# Steps and versioning: docs/releasing.md.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  REPLICA_REPO: fanhao375/microduck-replica
+  REPLICA_SHA: 034bb0c9a12cd82867e8a00a6d3684e001b37814
+
+jobs:
+  meta:
+    name: version check
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+      publish: ${{ steps.v.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: v
+        name: Version from the tag, checked against the sources
+        run: |
+          crate=$(awk -F'"' '/^version = "/ {print $2; exit}' crates/geas-cli/Cargo.toml)
+          app=$(awk -F'"' '/"version":/ {print $4; exit}' apps/geas-desktop/src-tauri/tauri.conf.json)
+          for f in crates/*/Cargo.toml apps/geas-desktop/src-tauri/Cargo.toml; do
+            v=$(awk -F'"' '/^version = "/ {print $2; exit}' "$f")
+            [ "$v" = "$crate" ] || { echo "::error file=$f::version $v differs from geas-cli's $crate (run scripts/set-version.sh)"; exit 1; }
+          done
+          [ "$app" = "$crate" ] || { echo "::error::tauri.conf.json version $app differs from $crate"; exit 1; }
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            tag="${GITHUB_REF_NAME#v}"
+            [ "$tag" = "$crate" ] || { echo "::error::tag v$tag does not match the sources' version $crate"; exit 1; }
+            grep -q "^## \[$crate\]" CHANGELOG.md || { echo "::error file=CHANGELOG.md::no '## [$crate]' section"; exit 1; }
+            echo "version=$crate" >> "$GITHUB_OUTPUT"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$crate-dev.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+          case "$crate" in *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;; *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;; esac
+
+  cli:
+    name: cli (${{ matrix.platform }})
+    needs: meta
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, platform: macos-arm64, lib: libgeas_core.dylib }
+          - { os: ubuntu-24.04, platform: linux-x86_64, lib: libgeas_core.so }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Fetch the microDuck replica (pinned; for the checks only, not shipped)
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.REPLICA_REPO }}
+          ref: ${{ env.REPLICA_SHA }}
+          path: third_party/microduck-replica
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - name: Build (release)
+        run: cargo build --release --workspace --locked
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Check the binaries
+        run: |
+          python -m pip install --quiet numpy
+          ./target/release/geas --version
+          ./target/release/geas validate
+      - name: Package
+        run: |
+          name="geas-${{ needs.meta.outputs.version }}-${{ matrix.platform }}"
+          mkdir -p "dist/$name/target/release"
+          git archive --format=tar HEAD | tar -x -C "dist/$name"
+          cp target/release/geas "target/release/${{ matrix.lib }}" "dist/$name/target/release/"
+          echo "${{ needs.meta.outputs.version }} ${GITHUB_SHA}" > "dist/$name/VERSION"
+          tar -czf "dist/$name.tar.gz" -C dist "$name"
+          ls -l dist/*.tar.gz
+      - uses: actions/upload-artifact@v5
+        with:
+          name: cli-${{ matrix.platform }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  desktop:
+    name: desktop app (macos-arm64)
+    needs: meta
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/geas-desktop/src-tauri
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Developer ID signing and notarization (only if the secrets exist)
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            for k in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+              [ -n "${!k}" ] && printf '%s<<EOF_%s\n%s\nEOF_%s\n' "$k" "$k" "${!k}" "$k" >> "$GITHUB_ENV"
+            done
+            echo "Signing with a Developer ID"
+          else
+            echo "No Apple signing secrets: the app is ad-hoc signed (users allow it once in System Settings)"
+          fi
+      - name: Build Geas.app and the .dmg
+        working-directory: apps/geas-desktop
+        run: |
+          npm ci --include=dev
+          npx tauri build --bundles app,dmg
+      - name: Package
+        run: |
+          v="${{ needs.meta.outputs.version }}"
+          b=apps/geas-desktop/src-tauri/target/release/bundle
+          mkdir -p dist
+          ditto -c -k --keepParent "$b/macos/Geas.app" "dist/Geas-$v-macos-arm64.app.zip"
+          cp "$b"/dmg/*.dmg "dist/Geas-$v-macos-arm64.dmg"
+          codesign -dv "$b/macos/Geas.app" 2>&1 | grep -E "Authority|Signature" || true
+          ls -l dist
+      - uses: actions/upload-artifact@v5
+        with:
+          name: desktop-macos-arm64
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: publish the GitHub release
+    needs: [meta, cli, desktop]
+    if: needs.meta.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums and notes
+        run: |
+          v="${{ needs.meta.outputs.version }}"
+          (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          awk -v v="$v" '$0 ~ "^## \\[" v "\\]" {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > notes.md
+          cat >> notes.md <<NOTES
+
+          ### Downloads
+
+          | File | What it is |
+          |---|---|
+          | \`Geas-$v-macos-arm64.dmg\` | Desktop app for Apple silicon Macs (also as \`.app.zip\`) |
+          | \`geas-$v-macos-arm64.tar.gz\` | Geas workspace with the \`geas\` CLI and \`libgeas_core\` prebuilt for Apple silicon |
+          | \`geas-$v-linux-x86_64.tar.gz\` | The same for Linux x86-64 (CPU physics; for cloud and CUDA boxes) |
+          | \`SHA256SUMS.txt\` | Checksums |
+
+          Get started: unpack the workspace, run \`scripts/setup.sh\` in it once, then \`target/release/geas doctor\`. Open the app and choose that folder as its workspace. Details: docs/install.md.
+          NOTES
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${{ needs.meta.outputs.version }}"
+          pre=""; [ "${{ needs.meta.outputs.prerelease }}" = true ] && pre="--prerelease"
+          gh release create "v$v" dist/* --verify-tag --title "Geas $v" --notes-file notes.md $pre

@@ -1,0 +1,612 @@
+// SPDX-License-Identifier: Apache-2.0
+// Portions of this file re-implement MuJoCo algorithms (https://github.com/google-deepmind/mujoco),
+// Copyright 2021 DeepMind Technologies Limited, Apache License 2.0. See NOTICE.
+
+// ---------------- phase 1c: Newton constraint solver (MuJoCo mj_solPrimal, flg_Newton) ----------------
+// Pyramidal cones, dof friction loss, limits; no equality constraints. Solver state lives in a
+// per-world device scratch area (SOL_* offsets) so threadgroup memory stays small.
+
+#ifndef BARD
+#define BARD simdgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup)
+#endif
+#define ST_SAT 0
+#define ST_QUAD 1
+#define ST_LNEG 2
+#define ST_LPOS 3
+
+#define SOL_MD 0                              // dense M (NV*NV)
+#define SOL_L (SOL_MD + NV * NV)              // Cholesky factor of the Hessian (lower, NV*NV)
+#define SOL_LD (SOL_L + NV * NV)              // tree L'DL factor of M (NM)
+#define SOL_MS (SOL_LD + NM)                  // M in sparse rows (NM)
+#define SOL_V (SOL_MS + NM)                   // NV-vectors
+#define V_QACC 0
+#define V_MA 1
+#define V_GRAD 2
+#define V_MGRAD 3
+#define V_SEARCH 4
+#define V_MV 5
+#define V_QFRC 6
+#define V_QSM 7
+#define V_FSM 8
+#define V_TMP 9
+#define V_HD 10                               // implicit diagonal, handed from geas_pre to geas_post
+#define NVEC 11
+#define SOL_R (SOL_V + NVEC * NV)             // row vectors
+#define R_JAREF 0
+#define R_JV 1
+#define R_FORCE 2
+#define R_STATE 3
+#define R_OLD 4
+#define R_Q0 5
+#define R_Q1 6
+#define R_Q2 7
+#define NRVEC 8
+#define SOL_STRIDE (SOL_R + NRVEC * NEFCMAX)
+
+#define TOL {tol:.9e}f
+#define LS_TOL {ls_tol:.9e}f
+#define LS_ITER {ls_iter}
+#define ITER {iter}
+
+inline float dot_nv(device const float* a, device const float* b) {
+    float s = 0;
+    for (int i = 0; i < NV; i++) s += a[i] * b[i];
+    return s;
+}
+
+// Tree L'DL on device memory (same as ld_factor / ld_solve).
+template <typename P> inline void dld_factor(ushort lane, P M) {
+    for (int k = NV - 1; k >= 0; k--) {
+        int n = NANC[k];
+        if (n == 0) continue;
+        int rk = MADR[k];
+        for (int a = lane; a < n; a += LANES) {
+            int i = ANC[k * MAXANC + a];
+            float tmp = M[rk + 1 + a] / M[rk];
+            int ri = MADR[i];
+            for (int p = 0; p <= NANC[i]; p++) M[ri + p] -= tmp * M[rk + 1 + a + p];
+        }
+        BARD;
+        for (int a = lane; a < n; a += LANES) M[rk + 1 + a] = M[rk + 1 + a] / M[rk];
+        BARD;
+    }
+}
+template <typename P> inline void dld_solve(ushort lane, P M, device float* x) {
+    for (int i = NV - 1; i >= 0; i--) {
+        float xi = x[i];
+        for (int a = lane; a < NANC[i]; a += LANES) x[ANC[i * MAXANC + a]] -= M[MADR[i] + 1 + a] * xi;
+        BARD;
+    }
+    for (ushort i = lane; i < NV; i += LANES) x[i] /= M[MADR[i]];
+    BARD;
+    for (int i = 0; i < NV; i++) {
+        float v = 0;
+        for (int a = lane; a < NANC[i]; a += LANES) v += M[MADR[i] + 1 + a] * x[ANC[i * MAXANC + a]];
+        float tot = team_sum(v);
+        if (lane == 0) x[i] -= tot;
+        BARD;
+    }
+}
+
+// Dense Cholesky (MuJoCo mju_cholFactor, lower, in place) and solve.
+template <typename P> inline void chol_factor(ushort lane, P L) {
+    for (int j = 0; j < NV; j++) {
+        float v = 0;
+        for (int t = lane; t < j; t += LANES) v += L[j*NV + t] * L[j*NV + t];
+        float tmp = L[j*NV + j] - team_sum(v);
+        bool def = tmp < 1e-15f;
+        float dj = sqrt(def ? 1e-15f : tmp);
+        BARD;
+        if (lane == 0) L[j*NV + j] = dj;
+        for (int i = j + 1 + lane; i < NV; i += LANES) {
+            if (def) { L[i*NV + j] = 0; continue; }
+            float s = L[i*NV + j];
+            for (int t = 0; t < j; t++) s -= L[i*NV + t] * L[j*NV + t];
+            L[i*NV + j] = s / dj;
+        }
+        BARD;
+    }
+}
+template <typename P, typename B, typename X> inline void chol_solve(ushort lane, P L, B b, X x) {
+    for (ushort i = lane; i < NV; i += LANES) x[i] = b[i];
+    BARD;
+    for (int i = 0; i < NV; i++) {
+        float v = 0;
+        for (int t = lane; t < i; t += LANES) v += L[i*NV + t] * x[t];
+        float tot = team_sum(v);
+        if (lane == 0) x[i] = (x[i] - tot) / L[i*NV + i];
+        BARD;
+    }
+    for (int i = NV - 1; i >= 0; i--) {
+        float v = 0;
+        for (int t = i + 1 + lane; t < NV; t += LANES) v += L[t*NV + i] * x[t];
+        float tot = team_sum(v);
+        if (lane == 0) x[i] = (x[i] - tot) / L[i*NV + i];
+        BARD;
+    }
+}
+
+// y = Md x (dense, lane per row).
+inline void mul_md(ushort lane, device const float* Md, device const float* x, device float* y) {
+    for (ushort i = lane; i < NV; i += LANES) {
+        float s = 0;
+        for (int j = 0; j < NV; j++) s += Md[i*NV + j] * x[j];
+        y[i] = s;
+    }
+    BARD;
+}
+// y = J x (lane per row).
+inline void mul_j(ushort lane, int nefc, device const float* efc, device const float* x, device float* y) {
+    for (int r = lane; r < nefc; r += LANES) {
+        device const float* row = efc + r * EFS;
+        float s = 0;
+        for (int j = 0; j < NV; j++) s += row[j] * x[j];
+        y[r] = s;
+    }
+    BARD;
+}
+
+// mj_constraintUpdate: state, force, cost (returned) from jar; qfrc = J' force.
+inline float cons_update(ushort lane, int nefc, device const float* efc, device const float* jar,
+                         device float* force, device float* state, device float* qfrc) {
+    float c = 0;
+    for (int r = lane; r < nefc; r += LANES) {
+        device const float* row = efc + r * EFS;
+        float D = row[NV + 4], R = row[NV + 3], fl = row[NV + 2], x = jar[r];
+        float f = -D * x; int st;
+        if (row[NV + 7] == T_FRIC) {
+            if (x <= -R * fl) { c += -0.5f * R * fl * fl - fl * x; f = fl; st = ST_LNEG; }
+            else if (x >= R * fl) { c += -0.5f * R * fl * fl + fl * x; f = -fl; st = ST_LPOS; }
+            else { c += 0.5f * D * x * x; st = ST_QUAD; }
+        } else {
+            if (x >= 0) { f = 0; st = ST_SAT; }
+            else { c += 0.5f * D * x * x; st = ST_QUAD; }
+        }
+        force[r] = f; state[r] = st;
+    }
+    BARD;
+    if (qfrc) {
+        for (ushort i = lane; i < NV; i += LANES) {
+            float s = 0;
+            for (int r = 0; r < nefc; r++) s += efc[r * EFS + i] * force[r];
+            qfrc[i] = s;
+        }
+        BARD;
+    }
+    return team_sum(c);
+}
+
+inline float fric_cost(float x, float f, float Rf, float D) {
+    if (-Rf < x && x < Rf) return 0.5f * D * x * x;
+    else if (x <= -Rf) return f * (-0.5f * Rf - x);
+    else return f * (-0.5f * Rf + x);
+}
+inline float fric_cost_dif(float s, float x, float f, float Rf, float D) {
+    int a = (-Rf < s && s < Rf) ? 0 : (s <= -Rf ? -1 : 1);
+    int b = (-Rf < x && x < Rf) ? 0 : (x <= -Rf ? -1 : 1);
+    if (a == 0 && b == 0) return 0.5f * D * (x - s) * (x + s);
+    if (a == -1 && b == -1) return f * (s - x);
+    if (a == 1 && b == 1) return f * (x - s);
+    return fric_cost(x, f, Rf, D) - fric_cost(s, f, Rf, D);
+}
+
+struct Pnt { float alpha, cost, d0, d1; };
+
+// PrimalEval: cost(alpha) - cost(0) and its first two derivatives along the search direction.
+inline Pnt peval(ushort lane, float alpha, int nefc, device const float* efc, device const float* R,
+                 float g1, float g2, thread int& lsiter) {
+    float cost = 0, d0 = 0, d1 = 0, q0 = 0, q1 = 0, q2 = 0;
+    for (int r = lane; r < nefc; r += LANES) {
+        device const float* row = efc + r * EFS;
+        float start = R[R_JAREF * NEFCMAX + r], dir = R[R_JV * NEFCMAX + r];
+        float x = start + alpha * dir;
+        if (row[NV + 7] == T_FRIC) {
+            float f = row[NV + 2], D = row[NV + 4], Rf = row[NV + 3] * f;
+            cost += fric_cost_dif(start, x, f, Rf, D);
+            if (-Rf < x && x < Rf) { d0 += D * x * dir; d1 += D * dir * dir; }
+            else if (x <= -Rf) d0 += -f * dir;
+            else d0 += f * dir;
+        } else {
+            float c0 = start < 0 ? R[R_Q0 * NEFCMAX + r] : 0;
+            if (x < 0) { q0 += R[R_Q0 * NEFCMAX + r] - c0; q1 += R[R_Q1 * NEFCMAX + r]; q2 += R[R_Q2 * NEFCMAX + r]; }
+            else cost -= c0;
+        }
+    }
+    cost = team_sum(cost); d0 = team_sum(d0); d1 = team_sum(d1);
+    q0 = team_sum(q0); q1 = team_sum(q1) + g1; q2 = team_sum(q2) + g2;
+    Pnt p;
+    p.alpha = alpha;
+    p.cost = cost + alpha * alpha * q2 + alpha * q1 + q0;
+    p.d0 = d0 + 2 * alpha * q2 + q1;
+    p.d1 = d1 + 2 * q2;
+    if (p.d1 <= 0) p.d1 = 1e-15f;
+    lsiter++;
+    return p;
+}
+
+inline int update_bracket(ushort lane, thread Pnt& p, thread const Pnt* cand, thread Pnt& pnext, int nefc,
+                          device const float* efc, device const float* R, float g1, float g2, thread int& lsiter) {
+    int flag = 0;
+    for (int i = 0; i < 3; i++) {
+        if (p.d0 < 0 && cand[i].d0 < 0 && p.d0 < cand[i].d0) { p = cand[i]; flag = 1; }
+        else if (p.d0 > 0 && cand[i].d0 > 0 && p.d0 > cand[i].d0) { p = cand[i]; flag = 2; }
+    }
+    if (flag) pnext = peval(lane, p.alpha - p.d0 / p.d1, nefc, efc, R, g1, g2, lsiter);
+    return flag;
+}
+
+// PrimalSearch: exact line search on the piecewise-quadratic cost. Returns alpha; improvement out.
+inline float psearch(ushort lane, int nefc, device const float* efc, device float* S, float scale,
+                     thread float& improvement) {
+    device float* V = S + SOL_V;
+    device float* R = S + SOL_R;
+    device float* search = V + V_SEARCH * NV;
+    improvement = 0;
+    float snorm = sqrt(dot_nv(search, search));
+    if (snorm < 1e-15f) return 0;
+    float gtol = TOL * LS_TOL * snorm / scale;
+    mul_md(lane, S + SOL_MD, search, V + V_MV * NV);
+    mul_j(lane, nefc, efc, search, R + R_JV * NEFCMAX);
+    // PrimalPrepare
+    float g1 = dot_nv(search, V + V_MA * NV) - dot_nv(V + V_FSM * NV, search);
+    float g2 = 0.5f * dot_nv(search, V + V_MV * NV);
+    for (int r = lane; r < nefc; r += LANES) {
+        float D = efc[r * EFS + NV + 4], ja = R[R_JAREF * NEFCMAX + r], jv = R[R_JV * NEFCMAX + r];
+        float DJ0 = D * ja;
+        R[R_Q0 * NEFCMAX + r] = 0.5f * ja * DJ0;
+        R[R_Q1 * NEFCMAX + r] = jv * DJ0;
+        R[R_Q2 * NEFCMAX + r] = 0.5f * jv * D * jv;
+    }
+    BARD;
+    int lsiter = 0;
+    Pnt p0 = peval(lane, 0, nefc, efc, R, g1, g2, lsiter);
+    Pnt p1 = peval(lane, p0.alpha - p0.d0 / p0.d1, nefc, efc, R, g1, g2, lsiter);
+    if (fabs(p1.d0) < gtol && (p1.alpha == 0 || p1.cost < 0)) { improvement = -p1.cost; return p1.alpha; }
+    int dir = p1.d0 < 0 ? 1 : -1;
+    Pnt p2 = p0;
+    while (p1.d0 * dir <= -gtol && lsiter < LS_ITER) {
+        p2 = p1;
+        p1 = peval(lane, p1.alpha - p1.d0 / p1.d1, nefc, efc, R, g1, g2, lsiter);
+        if (fabs(p1.d0) < gtol && p1.cost < 0) { improvement = -p1.cost; return p1.alpha; }
+    }
+    if (lsiter >= LS_ITER) { improvement = -p1.cost; return p1.alpha; }
+    Pnt p2next = p1;
+    Pnt p1next = peval(lane, p1.alpha - p1.d0 / p1.d1, nefc, efc, R, g1, g2, lsiter);
+    while (lsiter < LS_ITER) {
+        Pnt pmid = peval(lane, 0.5f * (p1.alpha + p2.alpha), nefc, efc, R, g1, g2, lsiter);
+        Pnt cand[3] = {p1next, p2next, pmid};
+        float bestcost = 0; int best = -1;
+        for (int i = 0; i < 3; i++)
+            if (fabs(cand[i].d0) < gtol && (best == -1 || cand[i].cost < bestcost)) { bestcost = cand[i].cost; best = i; }
+        if (best >= 0) { improvement = -cand[best].cost; return cand[best].alpha; }
+        int b1 = update_bracket(lane, p1, cand, p1next, nefc, efc, R, g1, g2, lsiter);
+        int b2 = update_bracket(lane, p2, cand, p2next, nefc, efc, R, g1, g2, lsiter);
+        if (!b1 && !b2) { improvement = -pmid.cost; return pmid.alpha; }
+    }
+    if (p1.cost <= p2.cost && p1.cost < 0) { improvement = -p1.cost; return p1.alpha; }
+    if (p2.cost <= p1.cost && p2.cost < 0) { improvement = -p2.cost; return p2.alpha; }
+    return 0;
+}
+
+// H = M + J' diag(D_quadratic) J, then factor. TREE_H: every contact row lives on one dof chain,
+// so H has M's tree sparsity: build it in M's sparse rows (one lane per entry, friction and limit
+// rows only touch the diagonal) and factor it with the parallel tree L'DL. Otherwise dense Cholesky.
+// L: the Hessian factor, in device memory (SOL_L) or threadgroup memory (geas_post).
+template <typename P> inline void make_hessian(ushort lane, int nefc, device const float* efc, device float* S, P L) {
+    device const float* st = S + SOL_R + R_STATE * NEFCMAX;
+#if TREE_H
+#if LANES == 32
+    // Rows in sequence; per row each lane reads one Jacobian entry (its dof) and gets the two it
+    // needs per Hessian entry by SIMD shuffle; entries accumulate in registers.
+    device const float* Ms = S + SOL_MS;
+    float acc[(NM + LANES - 1) / LANES];
+    for (int t = 0; t < (NM + LANES - 1) / LANES; t++) { int e = lane + LANES * t; acc[t] = e < NM ? Ms[e] : 0; }
+    for (int r = 0; r < nefc; r++) {
+        if (st[r] != ST_QUAD) continue;
+        device const float* row = efc + r * EFS;
+        float D = row[NV + 4];
+        bool con = row[NV + 7] == T_CON;
+        float jl = lane < NV ? row[lane] : 0;
+        for (int t = 0; t < (NM + LANES - 1) / LANES; t++) {
+            int e = lane + LANES * t;
+            int i = e < NM ? ENT_I[e] : 0, j = e < NM ? ENT_J[e] : 0;
+            float ji = simd_shuffle(jl, (ushort)i), jj = simd_shuffle(jl, (ushort)j);
+            if (e < NM && (con || i == j)) acc[t] += D * ji * jj;
+        }
+    }
+    for (int t = 0; t < (NM + LANES - 1) / LANES; t++) { int e = lane + LANES * t; if (e < NM) L[e] = acc[t]; }
+    BARD;
+#else
+    // Small teams: one lane per entry, rows read from memory.
+    device const float* Ms = S + SOL_MS;
+    for (int e = lane; e < NM; e += LANES) {
+        int i = ENT_I[e], j = ENT_J[e];
+        float acc = Ms[e];
+        for (int r = 0; r < nefc; r++) {
+            if (st[r] != ST_QUAD) continue;
+            device const float* row = efc + r * EFS;
+            if (row[NV + 7] == T_CON || i == j) acc += row[NV + 4] * row[i] * row[j];
+        }
+        L[e] = acc;
+    }
+    BARD;
+#endif
+    dld_factor(lane, L);
+#else
+#if LANES == 32
+    // Dense: each lane owns lower-triangle entries (in registers); rows in sequence, one
+    // coalesced Jacobian read per lane per row, the two factors per entry by SIMD shuffle.
+    device const float* Md = S + SOL_MD;
+#define NLT (NV * (NV + 1) / 2)
+#define NLTL ((NLT + LANES - 1) / LANES)
+    float acc[NLTL];
+    short ei[NLTL], ej[NLTL];
+    for (int t = 0; t < NLTL; t++) {
+        int e = lane + LANES * t, i = 0;
+        while ((i + 1) * (i + 2) / 2 <= e) i++;
+        int j = e - i * (i + 1) / 2;
+        ei[t] = e < NLT ? i : 0; ej[t] = e < NLT ? j : 0;
+        acc[t] = e < NLT ? Md[i * NV + j] : 0;
+    }
+    for (int r = 0; r < nefc; r++) {
+        if (st[r] != ST_QUAD) continue;
+        device const float* row = efc + r * EFS;
+        float jl = lane < NV ? row[lane] : 0;
+        float dj = row[NV + 4] * jl;
+        for (int t = 0; t < NLTL; t++) acc[t] += simd_shuffle(dj, (ushort)ei[t]) * simd_shuffle(jl, (ushort)ej[t]);
+    }
+    for (int t = 0; t < NLTL; t++) {
+        int e = lane + LANES * t;
+        if (e < NLT) { L[ei[t] * NV + ej[t]] = acc[t]; if (ei[t] != ej[t]) L[ej[t] * NV + ei[t]] = 0; }
+    }
+    BARD;
+#else
+    device const float* Md = S + SOL_MD;
+    for (int e = lane; e < NV * NV; e += LANES) {
+        int i = e / NV, j = e % NV;
+        if (j > i) { L[e] = 0; continue; }
+        float acc = Md[e];
+        for (int r = 0; r < nefc; r++)
+            if (st[r] == ST_QUAD) { device const float* row = efc + r * EFS; acc += row[NV + 4] * row[i] * row[j]; }
+        L[e] = acc;
+    }
+    BARD;
+#endif
+    chol_factor(lane, L);
+#endif
+}
+// x = H \ b with the factor from make_hessian.
+template <typename P> inline void h_solve(ushort lane, device float* S, P L, device const float* b, device float* x) {
+#if TREE_H
+    for (ushort i = lane; i < NV; i += LANES) x[i] = b[i];
+    BARD;
+    dld_solve(lane, L, x);
+#else
+    chol_solve(lane, L, b, x);
+#endif
+}
+
+// Newton solve. Inputs in S: Md, LD (factor of M), QSM, FSM, and qacc warmstart in QACC.
+// Returns iterations; qacc in V_QACC, qfrc_constraint in V_QFRC.
+template <typename P> inline int newton(ushort lane, int nefc, device const float* efc, device float* S, P L) {
+    device float* V = S + SOL_V;
+    device float* R = S + SOL_R;
+    device float* qacc = V + V_QACC * NV;
+    device float* Ma = V + V_MA * NV;
+    device float* grad = V + V_GRAD * NV;
+    device float* Mgrad = V + V_MGRAD * NV;
+    device float* search = V + V_SEARCH * NV;
+    device float* qfrc = V + V_QFRC * NV;
+    device float* qsm = V + V_QSM * NV;
+    device float* fsm = V + V_FSM * NV;
+    device float* tmp = V + V_TMP * NV;
+    device float* jaref = R + R_JAREF * NEFCMAX;
+    device float* force = R + R_FORCE * NEFCMAX;
+    device float* state = R + R_STATE * NEFCMAX;
+    device float* old = R + R_OLD * NEFCMAX;
+    device float* aux = R + R_JV * NEFCMAX;
+
+    if (nefc == 0) {
+        for (ushort i = lane; i < NV; i += LANES) { qacc[i] = qsm[i]; qfrc[i] = 0; }
+        BARD;
+        return 0;
+    }
+    // Warmstart: best of qacc_warmstart and qacc_smooth (constraint cost + Gauss).
+    mul_j(lane, nefc, efc, qacc, jaref);
+    for (int r = lane; r < nefc; r += LANES) jaref[r] -= efc[r * EFS + NV + 5];
+    BARD;
+    float cws = cons_update(lane, nefc, efc, jaref, force, state, nullptr);
+    for (ushort i = lane; i < NV; i += LANES) tmp[i] = qacc[i] - qsm[i];
+    BARD;
+    mul_md(lane, S + SOL_MD, tmp, Ma);
+    cws += 0.5f * dot_nv(tmp, Ma);
+    mul_j(lane, nefc, efc, qsm, aux);
+    for (int r = lane; r < nefc; r += LANES) aux[r] -= efc[r * EFS + NV + 5];
+    BARD;
+    float csm = cons_update(lane, nefc, efc, aux, force, state, nullptr);
+    if (cws > csm) { for (ushort i = lane; i < NV; i += LANES) qacc[i] = qsm[i]; }
+    BARD;
+
+    // mj_solPrimal
+    mul_md(lane, S + SOL_MD, qacc, Ma);
+    mul_j(lane, nefc, efc, qacc, jaref);
+    for (int r = lane; r < nefc; r += LANES) jaref[r] -= efc[r * EFS + NV + 5];
+    BARD;
+    cons_update(lane, nefc, efc, jaref, force, state, qfrc);
+    for (ushort i = lane; i < NV; i += LANES) grad[i] = Ma[i] - fsm[i] - qfrc[i];
+    BARD;
+    float tr = 0;
+    for (int i = 0; i < NV; i++) tr += S[SOL_MD + i * NV + i];
+    float scale = 1 / max(1e-15f, tr);
+    for (ushort i = lane; i < NV; i += LANES) Mgrad[i] = grad[i];
+    BARD;
+    dld_solve(lane, S + SOL_LD, Mgrad);
+    bool gap = max(0.0f, 0.5f * scale * dot_nv(grad, Mgrad)) < TOL;
+    bool gradient = scale * sqrt(dot_nv(grad, grad)) < TOL;
+    bool done = gap && gradient;
+    if (!done) {
+        make_hessian(lane, nefc, efc, S, L);
+        h_solve(lane, S, L, grad, Mgrad);
+        done = gradient && max(0.0f, 0.5f * scale * dot_nv(grad, Mgrad)) < TOL;
+    }
+    if (!done) { for (ushort i = lane; i < NV; i += LANES) search[i] = -Mgrad[i]; }
+    BARD;
+    int iter = 0;
+    while (!done && iter < ITER) {
+        float impv;
+        float alpha = psearch(lane, nefc, efc, S, scale, impv);
+        if (alpha == 0) break;
+        for (ushort i = lane; i < NV; i += LANES) { qacc[i] += alpha * search[i]; Ma[i] += alpha * V[V_MV * NV + i]; }
+        for (int r = lane; r < nefc; r += LANES) { jaref[r] += alpha * R[R_JV * NEFCMAX + r]; old[r] = state[r]; }
+        BARD;
+        cons_update(lane, nefc, efc, jaref, force, state, qfrc);
+        // Hessian: refactor when any row entered or left the quadratic zone (MuJoCo applies the
+        // same change as rank-one updates of the factor; the result is the same matrix).
+        int ch = 0;
+        for (int r = lane; r < nefc; r += LANES) ch += ((old[r] == ST_QUAD) != (state[r] == ST_QUAD));
+        if (team_sum(ch) > 0) make_hessian(lane, nefc, efc, S, L);
+        for (ushort i = lane; i < NV; i += LANES) grad[i] = Ma[i] - fsm[i] - qfrc[i];
+        BARD;
+        h_solve(lane, S, L, grad, Mgrad);
+        float improvement = scale * impv;
+        float gn = scale * sqrt(dot_nv(grad, grad));
+        float dec = max(0.0f, 0.5f * scale * dot_nv(grad, Mgrad));
+        iter++;
+        if ((improvement > 0 && improvement < TOL) || gn < TOL || dec < TOL) break;
+        for (ushort i = lane; i < NV; i += LANES) search[i] = -Mgrad[i];
+        BARD;
+    }
+    return iter;
+}
+
+// Prepare solver inputs in S from the step state: dense M, its tree factor, qacc_smooth, fsm.
+// The factor and qacc_smooth are computed in threadgroup memory (much shorter latency per step of
+// the serial L'DL) and copied out; k.M is left factorised (callers that need M again read SOL_MS).
+inline void solve_prepare(ushort lane, threadgroup KS& k, threadgroup DS& s, device float* S) {
+    // Dense M from the sparse rows: zero, then scatter each stored entry to (i, j) and (j, i).
+    for (int e = lane; e < NV * NV; e += LANES) S[SOL_MD + e] = 0;
+    BARD;
+    for (int e = lane; e < NM; e += LANES) {
+        float v = k.M[e];
+        int i = ENT_I[e], j = ENT_J[e];
+        S[SOL_MD + i * NV + j] = v;
+        S[SOL_MD + j * NV + i] = v;
+        S[SOL_MS + e] = v;
+    }
+    for (ushort i = lane; i < NV; i += LANES) { S[SOL_V + V_FSM * NV + i] = s.fsm[i]; s.qacc[i] = s.fsm[i]; }
+    BARD;
+    ld_factor(lane, k.M);
+    ld_solve(lane, k.M, s.qacc);
+    for (int e = lane; e < NM; e += LANES) S[SOL_LD + e] = k.M[e];
+    for (ushort i = lane; i < NV; i += LANES) S[SOL_V + V_QSM * NV + i] = s.qacc[i];
+    BARD;
+}
+
+// Check kernel: forward dynamics with constraints for given states; outputs qacc, qfrc_constraint.
+kernel void geas_solve(device const float* qpos_in [[buffer(0)]],
+                       device const float* qvel_in [[buffer(1)]],
+                       device const float* ctrl_in [[buffer(2)]],
+                       device const float* dofp [[buffer(3)]],    // NV damping, NV armature, NV frictionloss
+                       device const float* pairf [[buffer(4)]],   // NPAIR1 friction
+                       device const float* qacc_ws [[buffer(5)]], // NV warmstart
+                       device float* efc [[buffer(6)]],           // NEFCMAX * EFS scratch
+                       device float* sol [[buffer(7)]],           // SOL_STRIDE scratch
+                       device float* out [[buffer(8)]],           // NV qacc, NV qfrc_constraint, nefc, iterations
+                       device const int* MI [[buffer(9)]],
+                       device const float* MF [[buffer(10)]],
+                       constant uint& nworld [[buffer(11)]],
+                       uint w [[threadgroup_position_in_grid]],
+                       ushort lane [[thread_index_in_threadgroup]])
+{
+    if (w >= nworld) return;
+    threadgroup KS k;
+    threadgroup DS s;
+    threadgroup float fl[NV];
+    device const float* pf = pairf + w * NPAIR1;
+    for (ushort i = lane; i < NQ; i += LANES) k.qpos[i] = qpos_in[w * NQ + i];
+    for (ushort i = lane; i < NV; i += LANES) {
+        s.qvel[i] = qvel_in[w * NV + i];
+        s.damp[i] = dofp[w * 3 * NV + i];
+        k.arm[i] = dofp[w * 3 * NV + NV + i];
+        fl[i] = dofp[w * 3 * NV + 2 * NV + i];
+    }
+    for (ushort i = lane; i < NU; i += LANES) s.ctrl[i] = ctrl_in[w * NU + i];
+    BAR;
+    device float* S = sol + w * SOL_STRIDE;
+    device float* E = efc + w * NEFCROWS * EFS;
+    device CS& c = *(device CS*)(E + NEFCMAX * EFS);
+    st_kin(lane, k);
+    st_vel(lane, k, s);
+    st_rne(lane, k, s);
+    st_force(lane, k, s);
+    solve_prepare(lane, k, s, S);
+    st_cons(lane, k, c, s.qvel, fl, pf, E, MI, MF);
+    for (ushort i = lane; i < NV; i += LANES) S[SOL_V + V_QACC * NV + i] = qacc_ws[w * NV + i];
+    BARD;
+    int it = newton(lane, c.nefc, E, S, S + SOL_L);
+    for (ushort i = lane; i < NV; i += LANES) {
+        out[w * (2 * NV + 2) + i] = S[SOL_V + V_QACC * NV + i];
+        out[w * (2 * NV + 2) + NV + i] = S[SOL_V + V_QFRC * NV + i];
+    }
+    if (lane == 0) { out[w * (2 * NV + 2) + 2 * NV] = c.nefc; out[w * (2 * NV + 2) + 2 * NV + 1] = it; }
+}
+
+// Full physics step with contacts, limits, dof friction and the Newton solver (phase 1c).
+// nsub sub-steps per launch; qpos, qvel and the solver warmstart are read and written in place.
+kernel void geas_step_c(device float* qpos_io [[buffer(0)]],
+                        device float* qvel_io [[buffer(1)]],
+                        device const float* ctrl_in [[buffer(2)]],
+                        device const float* dofp [[buffer(3)]],    // NV damping, NV armature, NV frictionloss
+                        device const float* pairf [[buffer(4)]],   // NPAIR1 friction
+                        device float* qacc_ws [[buffer(5)]],       // NV warmstart (in/out)
+                        device float* efc [[buffer(6)]],           // NEFCMAX * EFS scratch
+                        device float* sol [[buffer(7)]],           // SOL_STRIDE scratch
+                        device float* out [[buffer(8)]],           // per world: nefc, iterations of the last sub-step
+                        device const int* MI [[buffer(9)]],
+                        device const float* MF [[buffer(10)]],
+                        constant uint& nworld [[buffer(11)]],
+                        constant uint& nsub [[buffer(12)]],
+                        uint w [[threadgroup_position_in_grid]],
+                        ushort lane [[thread_index_in_threadgroup]])
+{
+    if (w >= nworld) return;
+    threadgroup KS k;
+    threadgroup DS s;
+    threadgroup float fl[NV];
+    device const float* pf = pairf + w * NPAIR1;
+    for (ushort i = lane; i < NQ; i += LANES) k.qpos[i] = qpos_io[w * NQ + i];
+    for (ushort i = lane; i < NV; i += LANES) {
+        s.qvel[i] = qvel_io[w * NV + i];
+        s.damp[i] = dofp[w * 3 * NV + i];
+        k.arm[i] = dofp[w * 3 * NV + NV + i];
+        fl[i] = dofp[w * 3 * NV + 2 * NV + i];
+    }
+    for (ushort i = lane; i < NU; i += LANES) s.ctrl[i] = ctrl_in[w * NU + i];
+    device float* S = sol + w * SOL_STRIDE;
+    device float* E = efc + w * NEFCROWS * EFS;
+    device CS& c = *(device CS*)(E + NEFCMAX * EFS);
+    device float* qa = S + SOL_V + V_QACC * NV;
+    for (ushort i = lane; i < NV; i += LANES) qa[i] = qacc_ws[w * NV + i];
+    BARD;
+    int it = 0;
+    for (uint sub = 0; sub < nsub; sub++) {
+        st_kin(lane, k);
+        st_vel(lane, k, s);
+        st_rne(lane, k, s);
+        st_force(lane, k, s);
+        solve_prepare(lane, k, s, S);
+        st_cons(lane, k, c, s.qvel, fl, pf, E, MI, MF);
+        it = newton(lane, c.nefc, E, S, S + SOL_L);
+        // Integration: qacc = (M + dt*D) \ (qfrc_smooth + qfrc_constraint); the solver's qacc
+        // stays in S as the next warmstart (MuJoCo saves d->qacc, not the integrator's qacc).
+        for (ushort i = lane; i < NV; i += LANES) s.bias[i] = s.fsm[i] + S[SOL_V + V_QFRC * NV + i];
+        BAR;
+        for (int e = lane; e < NM; e += LANES) k.M[e] = S[SOL_MS + e];
+        BARD;
+        solve_m(lane, k, s, true, s.bias, s.qacc);
+        st_integrate(lane, k, s);
+    }
+    for (ushort i = lane; i < NQ; i += LANES) qpos_io[w * NQ + i] = k.qpos[i];
+    for (ushort i = lane; i < NV; i += LANES) { qvel_io[w * NV + i] = s.qvel[i]; qacc_ws[w * NV + i] = qa[i]; }
+    if (lane == 0) { out[2 * w] = c.nefc; out[2 * w + 1] = it; }
+}

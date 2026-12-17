@@ -1,0 +1,1772 @@
+// SPDX-License-Identifier: Apache-2.0
+// Portions of this file follow MuJoCo (Copyright 2021 DeepMind Technologies Limited) and MuJoCo Warp
+// (Copyright 2025 The Newton Developers, incl. the lucidrains Metal/MLX backend) designs, Apache License 2.0.
+// See NOTICE.
+
+// ---------------- fused step: one kernel per step, all state in threadgroup memory ----------------
+// No stored Jacobian rows. A contact row is (contact, row-in-contact): its Jacobian is applied on the
+// fly. J x comes from body velocities (sum of cdof * x along each body's dof chain) and the contact
+// frame; J' f from each contact's force vector projected on every dof whose chain holds exactly
+// one of the pair's bodies; J'DJ from each contact's support dofs. Dense Hessian and Cholesky in
+// threadgroup memory. Row order and numbers follow geas_cons / MuJoCo.
+
+#ifndef LS_REL
+#define LS_REL 1e-5f
+#endif
+// FX_DEVROWS: the per-row arrays (jaref, jv, force, D) live in device memory (the efc buffer),
+// which keeps a bigger model's threadgroup footprint inside a smaller occupancy bracket.
+#ifndef FX_DEVROWS
+#define FX_DEVROWS 1
+#endif
+#if FX_DEVROWS
+#define RQ device
+#define XJA (er)
+#define XJV (er + NEFCMAX)
+#define XFO (er + 2 * NEFCMAX)
+#define XD (er + 3 * NEFCMAX)
+#else
+#define RQ threadgroup
+#define XJA (x.jaref)
+#define XJV (x.jv)
+#define XFO (x.force)
+#define XD (x.D)
+#endif
+#if FX_DEVROWS
+#undef BAR
+#define BAR simdgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup)
+#endif
+// F_TGROWS (solver kernel only): jaref, jv and force in threadgroup memory; D stays in the
+// workspace (read-only in the solver), as in mujoco_warp's solver kernel.
+#ifndef F_TGROWS
+#define F_TGROWS 1
+#endif
+// F_MJW (v4 kernels): MuJoCo Warp's solver start. With constraint rows, start from the warmstart
+// qacc (no comparison with qacc_smooth) and go straight to the Hessian (no M-only convergence
+// test), as mujoco_warp's solver does; worlds without rows still get qacc_smooth exactly. The
+// front kernel then neither factors M nor writes the factor or qacc_smooth. Off: MuJoCo C's
+// warmstart (best of warmstart and qacc_smooth) and certificate.
+#ifndef F_MJW
+#define F_MJW 0
+#endif
+// F_DIET (v4 kernels): the workspace carries only what the solver reads: implicit-damping terms
+// only for implicit integration, friction R/loss only for friction rows, centres of mass only for
+// tree roots, row sign and dof packed in one float, no qvel copy (the solver reads qvel_io), and
+// the rank-one change flags in registers (2 bits per row per lane) instead of device writes.
+#ifndef F_DIET
+#define F_DIET 1
+#endif
+// F_AUX (v4 kernels, set by the env stepper): per world, sol[3 NV] = qfrc_bias, qfrc_actuator
+// (front kernel) and qfrc_constraint without the dof friction rows (solver kernel): the loads the
+// BAM servo model reads from the previous substep.
+#ifndef F_AUX
+#define F_AUX 0
+#endif
+// F_EXP (with F_AUX, set by the env stepper): after the loads, per world, the sensors a task's
+// rewards read, from the substep's start state like mjData after mj_step: EXP_NSITE sites (world
+// position, linear velocity), EXP_NBV bodies (world angular velocity), the subtree angular
+// momentum of tree root EXP_AM_BODY about its centre of mass (if EXP_AM), EXP_NGRP contact groups
+// (contact count, world force on geom 2) and the number of contacts between two moving bodies.
+// The host defines EXP_SITE_BODY, EXP_SITE_POS, EXP_BV_BODY, EXP_GRP_OF_PAIR.
+#ifndef F_EXP
+#define F_EXP 0
+#endif
+#if F_EXP
+#define E_SITE (3 * NV)
+#define E_BV (E_SITE + 6 * EXP_NSITE)
+#define E_AM (E_BV + 3 * EXP_NBV)
+#define E_GRP (E_AM + 3 * EXP_AM)
+#define E_SELF (E_GRP + 4 * EXP_NGRP)
+#define AUX_STRIDE (E_SELF + 1)
+#else
+#define AUX_STRIDE (3 * NV)
+#endif
+#define CHG_REG (F_DIET && LANES == 32)
+// F_TGSQ (solver kernel, with F_TGROWS): squeeze a big robot's solver kernel back under 4 KB of
+// threadgroup memory: scratch in dead row arrays, fewer solver vectors, row signs/dofs and fsm read
+// from the workspace. The host turns it on only when the plain layout does not fit 4 KB, because
+// the extra workspace reads cost a robot that already fits.
+#ifndef F_TGSQ
+#define F_TGSQ 0
+#endif
+#define TGSQ (FB && F_TGROWS && F_TGSQ)
+#if FB && F_TGROWS
+#undef RQ
+#define RQ threadgroup
+#undef XJA
+#undef XJV
+#undef XFO
+#define XJA (x.jaref)
+#define XJV (x.jv)
+#define XFO (x.force)
+#endif
+// FB: compile the v4-shape solver kernel (geas_fb). Model data the solver only reads (M, cdof,
+// root coms, contacts, friction-row R) then come from the per-world workspace in device memory
+// that geas_fa writes after the rows; threadgroup memory keeps only H, the solver vectors, row
+// states and scratch.
+#ifndef FB
+#define FB 0
+#endif
+// FA: compile the v4-shape front kernel (geas_fa) alone; FX then drops the solver's vectors, Hessian
+// and row states, and the solver functions are left out.
+#ifndef FA
+#define FA 0
+#endif
+#if FB
+#define KQ device
+#define KM (er + WS_M)
+#define KCD (er + WS_CD)
+#define KSC (er + WS_SC)
+#else
+#define KQ threadgroup
+#define KM (k.M)
+#define KCD (k.cdof)
+#define KSC (k.scom)
+#endif
+#if FB || FA
+#define XCP (er + WS_CP)     // contacts live in the workspace (written there by the collision pass)
+#define XCF (er + WS_CF)
+#define XCDS (er + WS_CDS)
+#else
+#define XCP (x.cpos)
+#define XCF (x.cfr)
+#define XCDS (x.cdist)
+#endif
+template <typename P> inline float3 tlx(P p, int i) { return float3(p[3 * i], p[3 * i + 1], p[3 * i + 2]); }
+// F_JV_CONTACT: J x one lane per contact (all its pyramid rows from one point velocity). Off:
+// measured 4 to 7% slower than one lane per row on the humanoid.
+#ifndef F_JV_CONTACT
+#define F_JV_CONTACT 0
+#endif
+// F_DQ_PRE (per-contact quadratic D values in a prepass) and F_HIDX (precomputed Hessian index
+// per support pair): both from Xcode's per-line profile, both measured 3 to 7% slower. Off.
+#ifndef F_MULM_BAL
+#define F_MULM_BAL 0   // balanced M x pieces: duck -3%, humanoid lying +2% (16 Dec); off
+#endif
+#ifndef F_LS_REG
+#define F_LS_REG 0     // line-search rows in registers: duck -10% alone (registers 448 -> 384 threads); off
+#endif
+#ifndef F_HUPD
+#define F_HUPD 1
+#endif
+#ifndef F_HUPD_MAX
+#define F_HUPD_MAX 8
+#endif
+#ifndef F_DQ_PRE
+#define F_DQ_PRE 0
+#endif
+#ifndef F_HIDX
+#define F_HIDX 0
+#endif
+#ifndef F_BV_CSR
+#define F_BV_CSR 0   // flat chain list for body velocities: measured 1 to 5% slower
+#endif
+#define F_QACC 0
+#define F_MA 1
+#define F_GRAD 2
+#define F_MGRAD 3
+#define F_SEARCH 4
+#if TGSQ
+// Solver kernel with rows in threadgroup memory: M*search shares Mgrad's slot (Mgrad is dead
+// during the line search), J'f is computed straight into grad, qacc_smooth and fsm stay in the
+// workspace.
+#define F_MV F_MGRAD
+#define F_NVEC 5
+#else
+#define F_MV 5
+#define F_QFRC 6
+#endif
+#define F_QSM 7
+#if TGSQ
+#elif FB
+#define F_NVEC 7   // qacc_smooth stays in the workspace
+#else
+#define F_NVEC 8
+#endif
+
+// Small index types where the model allows (threadgroup bytes decide the occupancy bracket).
+#if NV < 256 && CMAX < 256
+typedef uchar rdof_t;
+#else
+typedef short rdof_t;
+#endif
+#if NEFCMAX < 128
+typedef char crow_t;
+#else
+typedef short crow_t;
+#endif
+// Row type from the row index: dof friction rows, then joint limit rows, then contact rows.
+#define FTY(r) ((r) < x.nfr ? T_FRIC : ((r) < x.nsr ? T_LIM : T_CON))
+struct FX {
+#if !FB && !FA
+    float cpos[CMAX * 3], cfr[CMAX * 6], cdist[CMAX];   // contacts: point, frame (n, t1), distance
+#endif
+    short cpair[CMAX]; crow_t crow[CMAX];                       // pair, first row (-1: in the gap, no rows)
+#if !FX_DEVROWS
+    float jaref[NEFCMAX], jv[NEFCMAX], force[NEFCMAX], D[NEFCMAX];   // force holds aref until the warmstart
+#endif
+#if FB && F_TGROWS
+    float jaref[NEFCMAX], jv[NEFCMAX], force[NEFCMAX];
+#endif
+#ifdef F_PAD
+    float fpad[F_PAD];   // experiments only: pad the solver kernel into another occupancy bracket
+#endif
+#if !FA
+    char state[NEFCMAX];
+#endif
+#if !(TGSQ)
+    char rsg[NEFCMAX];                                   // sign (single dof) or row-in-contact
+    rdof_t rdof[NEFCMAX];                                 // dof (single-dof rows) or contact index
+#endif
+#if !FA
+    float v[F_NVEC * NV];
+    float H[NV * (NV + 1) / 2];                          // L'DL of M, then the Hessian and its Cholesky (packed lower)
+#endif
+#if CMAX * 3 > NB * 6
+    float FC[CMAX * 3];
+#endif
+#if 3 * MSF + 16 + 2 * NV > NB * 10
+    float UT[3 * MSF], LSP[16], RR[NV], FFL[NV];
+#endif
+    int ncon, nover, nefc, nsr, htree, nfr;                   // htree: Hessian kept tree-sparse (no off-tree contact)                          // nsr: single-dof rows (they come first)
+};
+
+// Solver-phase scratch lives in KS areas that are dead between st_force and the next st_kin:
+// U (body velocities for J x, contact force vectors for J' f) and cin (support Jacobian, line search).
+// (Arrays that do not fit there get their own space in FX.)
+#define XBV (k.U)
+#if CMAX * 3 <= NB * 6
+#define XFC (k.U + NB * 6)
+#else
+#define XFC (x.FC)
+#endif
+#if 3 * MSF + 16 + 2 * NV <= NB * 10
+#define XUT (k.cin)
+#define XLSP (k.cin + 3 * MSF)
+#define XR (k.cin + 3 * MSF + 16)          // R and frictionloss of the friction rows
+#define XFL (k.cin + 3 * MSF + 16 + NV)
+#else
+#define XUT (x.UT)
+#define XLSP (x.LSP)
+#define XR (x.RR)
+#define XFL (x.FFL)
+#endif
+#if FB && (NB * 6 + CMAX * 3 + 3 * MSF <= NB * 12)
+#undef XUT
+#define XUT (k.U + NB * 6 + CMAX * 3)
+#define KB_N (NQ + NV + NB * 6 + CMAX * 3 + 3 * MSF)
+#elif FB
+#define KB_N (NQ + NV + NB * 12 + (3 * MSF + 16 < NB * 10 ? 3 * MSF + 16 : NB * 10))
+#endif
+#if TGSQ
+#define FSMQ device
+#else
+#define FSMQ threadgroup
+#endif
+#if TGSQ
+// Row signs and dofs are read from the workspace (front kernel's metadata).
+#if F_DIET
+#define RSG(r) ((((int)er[WS_META + 2 * CMAX + (r)]) & 7) - 4)
+#define RDOF(r) (((int)er[WS_META + 2 * CMAX + (r)]) >> 3)
+#else
+#define RSG(r) ((int)er[WS_META + 2 * CMAX + (r)])
+#define RDOF(r) ((int)er[WS_META + 2 * CMAX + NEFCMAX + (r)])
+#endif
+#if NB * 6 <= NEFCMAX && CMAX * 3 + 3 * MSF <= NEFCMAX
+// Scratch in row arrays that are dead while it is used: body velocities (only inside J x, which
+// runs at the warmstart before any force exists and in the line search, where force is dead) in
+// force; contact force vectors (J'f) and the Hessian's support Jacobian in jv (dead from the
+// jaref update until the next line search).
+#undef XBV
+#define XBV (x.force)
+#undef XFC
+#define XFC (x.jv)
+#undef XUT
+#define XUT (x.jv + CMAX * 3)
+#undef KB_N
+#define KB_N (NQ + NV)
+#endif
+#else
+#define RSG(r) (x.rsg[r])
+#define RDOF(r) (x.rdof[r])
+#endif
+#if FB
+#undef XR
+#undef XFL
+#define XR (er + WS_R)
+#define XFL (er + WS_FL)
+#endif
+// Per-world workspace written by geas_fa and read by geas_fb, after the four row arrays.
+#define WS_M (4 * NEFCMAX)
+#define WS_LD (WS_M + NM)
+#define WS_CD (WS_LD + NM)
+#define WS_SC (WS_CD + NV * 6)
+#define WS_QSM (WS_SC + NB * 3)
+#define WS_FSM (WS_QSM + NV)
+#define WS_HD (WS_FSM + NV)
+#define WS_QV (WS_HD + NV)
+#define WS_R (WS_QV + NV)
+#define WS_FL (WS_R + NV)
+#define WS_CP (WS_FL + NV)
+#define WS_CF (WS_CP + CMAX * 3)
+#define WS_CDS (WS_CF + CMAX * 6)
+#define WS_META (WS_CDS + CMAX)
+#define WS_END (WS_META + 2 * CMAX + 2 * NEFCMAX + 8)
+#define WS_CHG WS_END             // per row: +1 entered the quadratic zone, -1 left it, 0 unchanged
+static_assert(WS_CHG + NEFCMAX <= NEFCROWS * (NV + 8), "v4 workspace does not fit a world's efc rows");
+#define HI(i, j) ((i) * ((i) + 1) / 2 + (j))
+// F_SPATIAL_H: world contacts' Hessian terms in spatial form (see f_hessian). Off by default:
+// +2 to +8% on the humanoid's 400-step run, -2 to -7% lying, neutral on the duck.
+#ifndef F_SPATIAL_H
+#define F_SPATIAL_H 0
+#endif
+#define F_KCH (NB * 12 / 21 < LANES ? NB * 12 / 21 : LANES)
+#define ONCHAIN_D(b, d) (ANCD[(b) * NV + (d)] != 0)
+// Body velocities (cdof-weighted sums of x over each body's dof chain) into XBV.
+template <typename VP>
+inline void f_bodyvel(ushort lane, threadgroup KS& k, threadgroup FX& x, device float* er, VP vec) {
+    for (int b = lane; b < NB; b += LANES) {
+        float vb[6] = {0, 0, 0, 0, 0, 0};
+        if (b > 0) {
+#if F_BV_CSR
+            // Flat list of the body's chain dofs: independent loads instead of a parent walk.
+            for (int t = BCH_PTR[b]; t < BCH_PTR[b + 1]; t++) {
+                int j = BCH_IDX[t];
+#else
+            for (int j = BODY_LDOF[b]; j >= 0; j = DOF_PARENT[j]) {
+#endif
+                KQ const float* cd = KCD + 6 * j;
+                float xj = vec[j];
+                for (int t = 0; t < 6; t++) vb[t] += cd[t] * xj;
+            }
+        }
+        for (int t = 0; t < 6; t++) XBV[b * 6 + t] = vb[t];
+    }
+    BAR;
+}
+// Velocity of body b's material point p (body velocity at its root's com: [ang; lin]).
+inline float3 f_ptvel(threadgroup KS& k, threadgroup FX& x, device float* er, int b, float3 p) {
+    if (b == 0) return float3(0);
+    float3 off = p - tlx(KSC, BODY_ROOT[b]);
+    float3 ang = float3(XBV[b * 6], XBV[b * 6 + 1], XBV[b * 6 + 2]);
+    float3 lin = float3(XBV[b * 6 + 3], XBV[b * 6 + 4], XBV[b * 6 + 5]);
+    return lin + cross(ang, off);
+}
+inline float3 f_dir(threadgroup FX& x, device float* er, int c, int e, float f0) {
+    float3 n = float3(XCF[c * 6], XCF[c * 6 + 1], XCF[c * 6 + 2]);
+    if (PAIR_CONDIM[x.cpair[c]] == 1) return n;
+    float3 t1 = float3(XCF[c * 6 + 3], XCF[c * 6 + 4], XCF[c * 6 + 5]);
+    float3 tt = (e >> 1) == 0 ? t1 : cross(n, t1);
+    return n + ((e & 1) ? -f0 : f0) * tt;
+}
+// out[r] = (J vec)[r] for every row.
+template <typename VP>
+inline void f_jv(ushort lane, threadgroup KS& k, threadgroup FX& x, device float* er, VP vec,
+                 RQ float* out, device const float* pf) {
+    f_bodyvel(lane, k, x, er, vec);
+#if F_JV_CONTACT
+    // Single-dof rows one lane per row; contact rows one lane per contact: the point velocity is
+    // computed once and dotted with n, t1, t2 for all of the contact's pyramid rows.
+    // One pass over single-dof rows then contacts, so neither leaves most lanes idle.
+    int nsr = x.nsr;
+    for (int it = lane; it < nsr + x.ncon; it += LANES) {
+        if (it < nsr) { out[it] = RSG(it) * vec[RDOF(it)]; continue; }
+        int c = it - nsr;
+        int r0 = x.crow[c];
+        if (r0 < 0) continue;
+        int p = x.cpair[c];
+        float3 cp = float3(XCP[c * 3], XCP[c * 3 + 1], XCP[c * 3 + 2]);
+        float3 dv = f_ptvel(k, x, er, PAIR_BODY[p], cp) - f_ptvel(k, x, er, PAIR_B1[p], cp);
+        float3 n = float3(XCF[c * 6], XCF[c * 6 + 1], XCF[c * 6 + 2]);
+        float base = dot(n, dv);
+        if (PAIR_CONDIM[p] == 1) { out[r0] = base; continue; }
+        float3 t1 = float3(XCF[c * 6 + 3], XCF[c * 6 + 4], XCF[c * 6 + 5]);
+        float f0 = pf[p];
+        float e1 = f0 * dot(t1, dv), e2 = f0 * dot(cross(n, t1), dv);
+        out[r0] = base + e1; out[r0 + 1] = base - e1; out[r0 + 2] = base + e2; out[r0 + 3] = base - e2;
+    }
+#else
+    for (int r = lane; r < x.nefc; r += LANES) {
+        int d = RDOF(r);
+        if (FTY(r) != T_CON) { out[r] = RSG(r) * vec[d]; continue; }
+        int c = d, p = x.cpair[c];
+        float3 cp = float3(XCP[c * 3], XCP[c * 3 + 1], XCP[c * 3 + 2]);
+        float3 dv = f_ptvel(k, x, er, PAIR_BODY[p], cp) - f_ptvel(k, x, er, PAIR_B1[p], cp);
+        out[r] = dot(f_dir(x, er, c, RSG(r), pf[p]), dv);
+    }
+#endif
+    BAR;
+}
+#if !FA
+// Adds each single-dof row's sign * val[r] (or, for the Hessian diagonal, D[r] if quadratic) to
+// out[dof * stride]. Friction rows have distinct dofs; a joint's two limit rows (both sides active)
+// are consecutive and handled by one lane.
+template <typename VQ>
+inline void f_single_add(ushort lane, threadgroup FX& x, device float* er, threadgroup float* out, VQ val, bool hdiag, bool tree = false) {
+    int nsr = x.nsr;
+    for (int r = lane; r < nsr; r += LANES) {
+        if (FTY(r) != T_FRIC) continue;
+        float v = hdiag ? (x.state[r] == ST_QUAD ? XD[r] : 0.0f) : RSG(r) * val[r];
+        out[hdiag ? (tree ? MADR[RDOF(r)] : HI(RDOF(r), RDOF(r))) : RDOF(r)] += v;
+    }
+    BAR;
+    for (int r = lane; r < nsr; r += LANES) {
+        if (FTY(r) != T_LIM) continue;
+        if (r > 0 && FTY(r - 1) == T_LIM && RDOF(r - 1) == RDOF(r)) continue;
+        float v = hdiag ? (x.state[r] == ST_QUAD ? XD[r] : 0.0f) : RSG(r) * val[r];
+        if (r + 1 < nsr && FTY(r + 1) == T_LIM && RDOF(r + 1) == RDOF(r))
+            v += hdiag ? (x.state[r + 1] == ST_QUAD ? XD[r + 1] : 0.0f) : RSG(r + 1) * val[r + 1];
+        out[hdiag ? (tree ? MADR[RDOF(r)] : HI(RDOF(r), RDOF(r))) : RDOF(r)] += v;
+    }
+    BAR;
+}
+// qfrc = J' force.
+inline void f_jtf(ushort lane, threadgroup KS& k, threadgroup FX& x, device float* er, threadgroup float* qfrc, device const float* pf) {
+    for (int c = lane; c < x.ncon; c += LANES) {
+        float3 F = float3(0);
+        int r0 = x.crow[c];
+        if (r0 >= 0) {
+            int nr = PAIR_CONDIM[x.cpair[c]] == 1 ? 1 : 2 * (PAIR_CONDIM[x.cpair[c]] - 1);
+            for (int e = 0; e < nr; e++) F += XFO[r0 + e] * f_dir(x, er, c, e, pf[x.cpair[c]]);
+        }
+        XFC[c * 3] = F.x; XFC[c * 3 + 1] = F.y; XFC[c * 3 + 2] = F.z;
+    }
+    BAR;
+    for (int d = lane; d < NV; d += LANES) {
+        float s = 0;
+        KQ const float* cd = KCD + 6 * d;
+        float3 ang = float3(cd[0], cd[1], cd[2]), lin = float3(cd[3], cd[4], cd[5]);
+        for (int c = 0; c < x.ncon; c++) {
+            if (x.crow[c] < 0) continue;
+            int p = x.cpair[c];
+            int b1 = PAIR_B1[p], b2 = PAIR_BODY[p];
+            bool in1 = ANCD[b1 * NV + d] != 0, in2 = ANCD[b2 * NV + d] != 0;
+            if (in1 == in2) continue;
+            int b = in2 ? b2 : b1;
+            float3 off = float3(XCP[c * 3], XCP[c * 3 + 1], XCP[c * 3 + 2]) - tlx(KSC, BODY_ROOT[b]);
+            float3 F = float3(XFC[c * 3], XFC[c * 3 + 1], XFC[c * 3 + 2]);
+            float v = dot(lin + cross(ang, off), F);
+            s += in2 ? v : -v;
+        }
+        qfrc[d] = s;
+    }
+    BAR;
+    f_single_add(lane, x, er, qfrc, XFO, false);
+}
+#if F_MULM_BAL && MB_OK && LANES == 32
+// y = M x, balanced: each lane sums one generated piece of a row's terms (diagonal, ancestors,
+// descendants); the pieces of a row sit on consecutive lanes and are added with SIMD shuffles.
+inline void f_mulM(ushort lane, threadgroup KS& k, device float* er, threadgroup const float* xv, threadgroup float* y) {
+    int row = MB_ROW[lane], b = MB_BEG[lane], n = MB_LEN[lane];
+    float s = 0;
+    for (int t = 0; t < MB_PMAX; t++) if (t < n) s += KM[MT_E[b + t]] * xv[MT_C[b + t]];
+    float acc = s;
+    int np = MB_NP[lane];
+    for (ushort q = 1; q < MB_MAXP; q++) { float o = simd_shuffle_down(s, q); if ((int)q < np) acc += o; }
+    if (np > 0) y[row] = acc;
+    BAR;
+}
+#else
+// y = M x with the sparse rows (row entries plus the reverse entries of descendants).
+inline void f_mulM(ushort lane, threadgroup KS& k, device float* er, threadgroup const float* xv, threadgroup float* y) {
+    for (int i = lane; i < NV; i += LANES) {
+        float s = KM[MADR[i]] * xv[i];
+        for (int a = 0; a < NANC[i]; a++) s += KM[MADR[i] + 1 + a] * xv[ANC[i * MAXANC + a]];
+        for (int t = REV_PTR[i]; t < REV_PTR[i + 1]; t++) s += KM[REV_E[t]] * xv[REV_C[t]];
+        y[i] = s;
+    }
+    BAR;
+}
+#endif
+#define f_dot(a, b) f_dot_((a), (b), lane)
+#define f_dotq(a, b) f_dotq_((a), (b), lane)
+template <typename AQ>
+inline float f_dotq_(AQ a, threadgroup const float* b, ushort lane) {
+    float s = 0;
+    for (int i = lane; i < NV; i += LANES) s += a[i] * b[i];
+    return team_sum(s);
+}
+inline float f_dot_(threadgroup const float* a, threadgroup const float* b, ushort lane) {
+    float s = 0;
+    for (int i = lane; i < NV; i += LANES) s += a[i] * b[i];
+    return team_sum(s);
+}
+
+#endif   // !FA
+// Contacts into the per-world list (pair order), frames made as mju_makeFrame.
+inline void f_contacts(ushort lane, threadgroup KS& k, threadgroup FX& x, device float* er, device const int* MI, device const float* MF,
+                       device const float* mmc = nullptr) {
+    if (lane == 0) { x.ncon = 0; x.nover = 0; }
+    BAR;
+    for (int p0 = 0; p0 < NPAIR; p0 += LANES) {
+        int p = p0 + lane;
+        PC o; o.n = 0;
+        if (p < NPAIR) collide_pair(p, k, o, MI, MF, mmc);
+        int off = x.ncon + team_prefix(o.n, lane);
+        int tot = team_sum(o.n);
+        for (int i = 0; i < o.n; i++) {
+            int s = off + i;
+            if (s >= CMAX) continue;
+            float3 n = o.nrm[i], tg = o.tan[i];
+            float3 t1 = dot(tg, tg) >= 0.25f ? tg : ((n.y < 0.5f && n.y > -0.5f) ? float3(0, 1, 0) : float3(0, 0, 1));
+            t1 = t1 - n * dot(n, t1);
+            float tl = length(t1);
+            t1 = tl < 1e-15f ? float3(1, 0, 0) : t1 / tl;
+            for (int t = 0; t < 3; t++) { XCP[s * 3 + t] = o.pos[i][t]; XCF[s * 6 + t] = n[t]; XCF[s * 6 + 3 + t] = t1[t]; }
+            XCDS[s] = o.dist[i]; x.cpair[s] = p;
+        }
+        BAR;
+        if (lane == 0) { x.nover += max(0, x.ncon + tot - CMAX); x.ncon = min(CMAX, x.ncon + tot); }
+        BAR;
+    }
+}
+
+// Row list (dof friction, joint limits, contacts) and per-row R, D, aref, frictionloss.
+#if !FB   // the solver kernel never builds rows
+inline void f_rows(ushort lane, threadgroup KS& k, threadgroup DS& s, threadgroup FX& x, device float* er,
+                   device const float* floss, device const float* pf) {
+    // Row list by prefix sums: dof friction (dof order), joint limits (joint order, lower side first),
+    // contacts (contact order). Rows past NEFCMAX are dropped (the caps make that rare).
+    int n0 = 0;
+    for (int i0 = 0; i0 < NV; i0 += LANES) {
+        int i = i0 + lane;
+        int f = (i < NV && floss[i] != 0) ? 1 : 0;
+        int at = n0 + team_prefix(f, lane);
+        if (f && at < NEFCMAX) { x.rdof[at] = i; x.rsg[at] = 1; }
+        n0 += team_sum(f);
+    }
+    if (lane == 0) x.nfr = min(n0, NEFCMAX);
+    for (int j0 = 0; j0 < NJ; j0 += LANES) {
+        int j = j0 + lane;
+        int cnt = 0, sides = 0;
+        if (j < NJ && JNT_LIMITED[j] && JNT_TYPE[j] == 3) {
+            float q = k.qpos[JNT_QADR[j]];
+            for (int side = -1; side <= 1; side += 2) {
+                float dist = side * (JNT_RANGE[2*j + (side + 1) / 2] - q);
+                if (dist < JNT_MARGIN[j]) { sides |= side < 0 ? 1 : 2; cnt++; }
+            }
+        }
+        int at = n0 + team_prefix(cnt, lane);
+        for (int side = -1; side <= 1; side += 2) {
+            if (!(sides & (side < 0 ? 1 : 2))) continue;
+            if (at < NEFCMAX) { x.rdof[at] = JNT_DADR[j]; x.rsg[at] = (char)(-side); }
+            at++;
+        }
+        n0 += team_sum(cnt);
+    }
+    if (lane == 0) x.nsr = min(n0, NEFCMAX);
+    for (int c0 = 0; c0 < x.ncon; c0 += LANES) {
+        int c = c0 + lane;
+        int nr = 0;
+        if (c < x.ncon) {
+            int p = x.cpair[c], dim = PAIR_CONDIM[p];
+            if (XCDS[c] < PAIR_MARGIN[p]) nr = dim == 1 ? 1 : 2 * (dim - 1);
+        }
+        int at = n0 + team_prefix(nr, lane);
+        if (c < x.ncon) {
+            x.crow[c] = (nr > 0 && at + nr <= NEFCMAX) ? at : -1;
+            if (x.crow[c] >= 0) for (int e = 0; e < nr; e++) { x.rdof[at + e] = c; x.rsg[at + e] = e; }
+        }
+        n0 += team_sum(nr);
+    }
+    if (lane == 0) {
+        int nefc = min(n0, NEFCMAX);
+        if (n0 > NEFCMAX) {   // rows of a contact that did not fit are dropped whole
+            nefc = x.nsr;
+            for (int c = 0; c < x.ncon; c++) if (x.crow[c] >= 0) {
+                int dim = PAIR_CONDIM[x.cpair[c]];
+                nefc = x.crow[c] + (dim == 1 ? 1 : 2 * (dim - 1));
+            }
+        }
+        x.nefc = nefc;
+    }
+    BAR;
+    f_bodyvel(lane, k, x, er, s.qvel);
+    for (int r = lane; r < x.nefc; r += LANES) {
+        int ty = FTY(r), d = x.rdof[r];
+        float pos = 0, margin = 0, fl = 0, diagA = 1, rscale = 1, vel;
+        float sr[2], si[5];
+        bool fric = false;
+        if (ty == T_FRIC) {
+            fl = floss[d]; diagA = DOF_IW[d]; fric = true; vel = s.qvel[d];
+            for (int t = 0; t < 2; t++) sr[t] = DOF_SOLREF[2*d + t];
+            for (int t = 0; t < 5; t++) si[t] = DOF_SOLIMP[5*d + t];
+        } else if (ty == T_LIM) {
+            int j = DOF_JNT[d];
+            float side = -(float)x.rsg[r];
+            float q = k.qpos[JNT_QADR[j]];
+            pos = side * (JNT_RANGE[2*j + (side > 0 ? 1 : 0)] - q);
+            margin = JNT_MARGIN[j]; diagA = DOF_IW[d]; vel = x.rsg[r] * s.qvel[d];
+            for (int t = 0; t < 2; t++) sr[t] = JNT_SOLREF[2*j + t];
+            for (int t = 0; t < 5; t++) si[t] = JNT_SOLIMP[5*j + t];
+        } else {
+            int c = d, p = x.cpair[c], dim = PAIR_CONDIM[p];
+            float f0 = pf[p];
+            float3 cp = float3(XCP[c * 3], XCP[c * 3 + 1], XCP[c * 3 + 2]);
+            float3 dv = f_ptvel(k, x, er, PAIR_BODY[p], cp) - f_ptvel(k, x, er, PAIR_B1[p], cp);
+            vel = dot(f_dir(x, er, c, x.rsg[r], f0), dv);
+            pos = XCDS[c]; margin = PAIR_MARGIN[p];
+            float tran = BODY_IW[2 * PAIR_B1[p]] + BODY_IW[2 * PAIR_BODY[p]];
+            diagA = dim == 1 ? tran : tran + f0 * f0 * tran;
+            if (dim > 1) { float mu = f0 * sqrt(1 / IMPRATIO); rscale = 2 * mu * mu; }
+            for (int t = 0; t < 2; t++) sr[t] = PAIR_SOLREF[2*p + t];
+            for (int t = 0; t < 5; t++) si[t] = PAIR_SOLIMP[5*p + t];
+        }
+        if (sr[0] > 0) sr[0] = max(sr[0], 2 * DT);
+        si[0] = clamp(si[0], 0.0001f, 0.9999f); si[1] = clamp(si[1], 0.0001f, 0.9999f);
+        si[2] = max(si[2], 0.0f); si[3] = clamp(si[3], 0.0001f, 0.9999f); si[4] = max(si[4], 1.0f);
+        float imp = impedance(si, pos, margin);
+        float R = max(1e-15f, (1 - imp) * diagA / imp) * rscale;
+        float K = fric ? 0.0f : (sr[0] > 0 ? 1 / max(1e-15f, si[1]*si[1]*sr[0]*sr[0]*sr[1]*sr[1]) : -sr[0] / max(1e-15f, si[1]*si[1]));
+        float B = sr[1] > 0 ? 2 / max(1e-15f, si[1] * sr[0]) : -sr[1] / max(1e-15f, si[1]);
+        XD[r] = 1 / R;
+        if (fric) { XR[r] = R; XFL[r] = fl; }
+        XFO[r] = -B * vel - K * imp * (pos - margin);   // aref
+    }
+    BAR;
+}
+#endif
+
+#if !FA
+// State, force, cost from jar; ch = rows that entered or left the quadratic zone.
+inline float f_cons_update(ushort lane, threadgroup KS& k, threadgroup FX& x, device float* er, RQ const float* jar, thread int& ch, thread uint& chgb) {
+    float c = 0; int nch = 0;
+    chgb = 0;
+    int j = 0;
+    for (int r = lane; r < x.nefc; r += LANES, j++) {
+        float D = XD[r], v = jar[r];
+        float f = -D * v; int st;
+        if (FTY(r) == T_FRIC) {
+            float R = XR[r], fl = XFL[r];
+            if (v <= -R * fl) { c += -0.5f * R * fl * fl - fl * v; f = fl; st = ST_LNEG; }
+            else if (v >= R * fl) { c += -0.5f * R * fl * fl + fl * v; f = -fl; st = ST_LPOS; }
+            else { c += 0.5f * D * v * v; st = ST_QUAD; }
+        } else {
+            if (v >= 0) { f = 0; st = ST_SAT; }
+            else { c += 0.5f * D * v * v; st = ST_QUAD; }
+        }
+        bool was = x.state[r] == ST_QUAD, now = st == ST_QUAD;
+        nch += was != now;
+#if CHG_REG
+        chgb |= (uint)(was == now ? 0 : (now ? 1 : 2)) << (2 * j);
+#else
+        er[WS_CHG + r] = was == now ? 0.0f : (now ? 1.0f : -1.0f);
+#endif
+        XFO[r] = f; x.state[r] = (char)st;
+    }
+    BAR;
+    ch = team_sum(nch);
+    return team_sum(c);
+}
+
+inline Pnt f_peval(ushort lane, float alpha, threadgroup KS& k, threadgroup FX& x, device float* er, float g1, float g2, thread int& lsiter) {
+    float cost = 0, d0 = 0, d1 = 0, q0 = 0, q1 = 0, q2 = 0;
+    for (int r = lane; r < x.nefc; r += LANES) {
+        float start = XJA[r], dir = XJV[r], D = XD[r];
+        float v = start + alpha * dir;
+        if (FTY(r) == T_FRIC) {
+            float f = XFL[r], Rf = XR[r] * f;
+            cost += fric_cost_dif(start, v, f, Rf, D);
+            if (-Rf < v && v < Rf) { d0 += D * v * dir; d1 += D * dir * dir; }
+            else if (v <= -Rf) d0 += -f * dir;
+            else d0 += f * dir;
+        } else {
+            float a0 = 0.5f * start * D * start;
+            float c0 = start < 0 ? a0 : 0;
+            if (v < 0) { q0 += a0 - c0; q1 += dir * D * start; q2 += 0.5f * dir * D * dir; }
+            else cost -= c0;
+        }
+    }
+    // Three reductions: the quadratic terms are folded in per lane first.
+    float c3 = team_sum(cost + alpha * alpha * q2 + alpha * q1 + q0);
+    float e0 = team_sum(d0 + 2 * alpha * q2 + q1);
+    float e1 = team_sum(d1 + 2 * q2);
+    Pnt p;
+    p.alpha = alpha;
+    p.cost = c3 + alpha * alpha * g2 + alpha * g1;
+    p.d0 = e0 + 2 * alpha * g2 + g1;
+    p.d1 = e1 + 2 * g2;
+    if (p.d1 <= 0) p.d1 = 1e-15f;
+    lsiter++;
+    return p;
+}
+#ifndef F_LS3
+#define F_LS3 0   // fused 3-point line search: -14 to -16% (registers 448 -> 384 threads), 16 Dec; off
+#endif
+// Up to three line-search points in one pass over the rows (MuJoCo's bracket step evaluates the
+// two Newton points and the midpoint); same arithmetic per point as f_peval. lsiter is counted by
+// the caller.
+inline void f_peval3(ushort lane, float a0, float a1, float a2, int n, threadgroup KS& k, threadgroup FX& x, device float* er,
+                     float g1, float g2, thread Pnt& P0, thread Pnt& P1, thread Pnt& P2) {
+    float al[3] = {a0, a1, a2};
+    float cost[3] = {0, 0, 0}, d0[3] = {0, 0, 0}, d1[3] = {0, 0, 0}, q0[3] = {0, 0, 0}, q1[3] = {0, 0, 0}, q2[3] = {0, 0, 0};
+    for (int r = lane; r < x.nefc; r += LANES) {
+        float start = XJA[r], dir = XJV[r], D = XD[r];
+        if (FTY(r) == T_FRIC) {
+            float f = XFL[r], Rf = XR[r] * f;
+            for (int i = 0; i < 3; i++) {
+                if (i >= n) break;
+                float v = start + al[i] * dir;
+                cost[i] += fric_cost_dif(start, v, f, Rf, D);
+                if (-Rf < v && v < Rf) { d0[i] += D * v * dir; d1[i] += D * dir * dir; }
+                else if (v <= -Rf) d0[i] += -f * dir;
+                else d0[i] += f * dir;
+            }
+        } else {
+            float a0c = 0.5f * start * D * start;
+            float c0 = start < 0 ? a0c : 0;
+            for (int i = 0; i < 3; i++) {
+                if (i >= n) break;
+                float v = start + al[i] * dir;
+                if (v < 0) { q0[i] += a0c - c0; q1[i] += dir * D * start; q2[i] += 0.5f * dir * D * dir; }
+                else cost[i] -= c0;
+            }
+        }
+    }
+    for (int i = 0; i < 3; i++) {
+        if (i >= n) break;
+        float alpha = al[i];
+        float c3 = team_sum(cost[i] + alpha * alpha * q2[i] + alpha * q1[i] + q0[i]);
+        float e0 = team_sum(d0[i] + 2 * alpha * q2[i] + q1[i]);
+        float e1 = team_sum(d1[i] + 2 * q2[i]);
+        Pnt p;
+        p.alpha = alpha;
+        p.cost = c3 + alpha * alpha * g2 + alpha * g1;
+        p.d0 = e0 + 2 * alpha * g2 + g1;
+        p.d1 = e1 + 2 * g2;
+        if (p.d1 <= 0) p.d1 = 1e-15f;
+        if (i == 0) P0 = p; else if (i == 1) P1 = p; else P2 = p;
+    }
+}
+#if F_LS_REG
+#define RPL ((NEFCMAX + LANES - 1) / LANES)
+// This lane's rows for one line search, held in registers (f < 0 marks a limit/contact row).
+struct LSR { float s[RPL], dv[RPL], D[RPL], f[RPL], Rf[RPL]; };
+inline Pnt f_peval_r(ushort lane, float alpha, thread const LSR& L, float g1, float g2, thread int& lsiter) {
+    float cost = 0, d0 = 0, d1 = 0, q0 = 0, q1 = 0, q2 = 0;
+    for (int j = 0; j < RPL; j++) {
+        float start = L.s[j], dir = L.dv[j], D = L.D[j], f = L.f[j];
+        float v = start + alpha * dir;
+        if (f >= 0) {
+            float Rf = L.Rf[j];
+            cost += fric_cost_dif(start, v, f, Rf, D);
+            if (-Rf < v && v < Rf) { d0 += D * v * dir; d1 += D * dir * dir; }
+            else if (v <= -Rf) d0 += -f * dir;
+            else d0 += f * dir;
+        } else {
+            float a0 = 0.5f * start * D * start;
+            float c0 = start < 0 ? a0 : 0;
+            if (v < 0) { q0 += a0 - c0; q1 += dir * D * start; q2 += 0.5f * dir * D * dir; }
+            else cost -= c0;
+        }
+    }
+    float c3 = team_sum(cost + alpha * alpha * q2 + alpha * q1 + q0);
+    float e0 = team_sum(d0 + 2 * alpha * q2 + q1);
+    float e1 = team_sum(d1 + 2 * q2);
+    Pnt p;
+    p.alpha = alpha;
+    p.cost = c3 + alpha * alpha * g2 + alpha * g1;
+    p.d0 = e0 + 2 * alpha * g2 + g1;
+    p.d1 = e1 + 2 * g2;
+    if (p.d1 <= 0) p.d1 = 1e-15f;
+    lsiter++;
+    return p;
+}
+#define PEV(a) f_peval_r(lane, (a), L, g1, g2, lsiter)
+#else
+#define PEV(a) f_peval(lane, (a), k, x, er, g1, g2, lsiter)
+#endif
+inline void fput(threadgroup float* lsp, int kk, Pnt p, ushort lane) {
+    if (lane == 0) { lsp[kk] = p.alpha; lsp[kk + 1] = p.cost; lsp[kk + 2] = p.d0; lsp[kk + 3] = p.d1; }
+    BAR;
+}
+inline Pnt fget(threadgroup const float* lsp, int kk) {
+    Pnt p; p.alpha = lsp[kk]; p.cost = lsp[kk + 1]; p.d0 = lsp[kk + 2]; p.d1 = lsp[kk + 3];
+    return p;
+}
+#define FP1 0
+#define FP2 4
+#define FP1N 8
+#define FP2N 12
+inline float f_psearch(ushort lane, threadgroup KS& k, threadgroup FX& x, device float* er, device const float* pf,
+                       FSMQ const float* fsm, float scale, thread float& improvement) {
+    threadgroup float* search = x.v + F_SEARCH * NV;
+    improvement = 0;
+    float snorm = sqrt(f_dot(search, search));
+    if (snorm < 1e-15f) return 0;
+    float gtol = TOL * LS_TOL * snorm / scale;
+    f_mulM(lane, k, er, search, x.v + F_MV * NV);
+    f_jv(lane, k, x, er, search, XJV, pf);
+    float g1 = f_dot(search, x.v + F_MA * NV) - f_dotq(fsm, search);
+    float g2 = 0.5f * f_dot(search, x.v + F_MV * NV);
+    int lsiter = 0;
+#if F_LS_REG
+    LSR L;
+    for (int j = 0; j < RPL; j++) {
+        int r = lane + j * LANES;
+        bool ok = r < x.nefc;
+        int rr = ok ? r : 0;
+        bool fr = ok && FTY(rr) == T_FRIC;
+        L.s[j] = ok ? XJA[rr] : 0.0f; L.dv[j] = ok ? XJV[rr] : 0.0f; L.D[j] = ok ? XD[rr] : 0.0f;
+        L.f[j] = fr ? XFL[rr] : -1.0f; L.Rf[j] = fr ? XR[rr] * XFL[rr] : 0.0f;
+    }
+#endif
+    Pnt p0 = PEV(0);
+    gtol = max(gtol, LS_REL * fabs(p0.d0));
+    // Bracket points in registers: every lane holds the same values (they come from team sums).
+    Pnt p2 = p0;
+    Pnt p1 = PEV(p0.alpha - p0.d0 / p0.d1);
+    if (fabs(p1.d0) < gtol && (p1.alpha == 0 || p1.cost < 0)) { improvement = -p1.cost; return p1.alpha; }
+    int dir = p1.d0 < 0 ? 1 : -1;
+    while (p1.d0 * dir <= -gtol && lsiter < LS_ITER) {
+        p2 = p1;
+        p1 = PEV(p1.alpha - p1.d0 / p1.d1);
+        if (fabs(p1.d0) < gtol && p1.cost < 0) { improvement = -p1.cost; return p1.alpha; }
+    }
+    if (lsiter >= LS_ITER) { improvement = -p1.cost; return p1.alpha; }
+#if F_LS3 && !F_LS_REG
+    Pnt p2n = p1;
+    Pnt p1n, pmid, pz;
+    f_peval3(lane, p1.alpha - p1.d0 / p1.d1, 0.5f * (p1.alpha + p2.alpha), 0, 2, k, x, er, g1, g2, p1n, pmid, pz);
+    lsiter++;                                  // p1n; pmid is counted when the loop uses it
+    while (lsiter < LS_ITER) {
+        lsiter++;                              // pmid
+        float bestcost = 0; int best = -1;
+        if (fabs(p1n.d0) < gtol) { bestcost = p1n.cost; best = 0; }
+        if (fabs(p2n.d0) < gtol && (best == -1 || p2n.cost < bestcost)) { bestcost = p2n.cost; best = 1; }
+        if (fabs(pmid.d0) < gtol && (best == -1 || pmid.cost < bestcost)) { bestcost = pmid.cost; best = 2; }
+        if (best >= 0) {
+            Pnt B = best == 0 ? p1n : (best == 1 ? p2n : pmid);
+            improvement = -B.cost; return B.alpha;
+        }
+        int fl1 = 0, fl2 = 0;
+        Pnt n1 = p1, n2 = p2;
+        for (int i = 0; i < 3; i++) {
+            Pnt C = i == 0 ? p1n : (i == 1 ? p2n : pmid);
+            if (n1.d0 < 0 && C.d0 < 0 && n1.d0 < C.d0) { n1 = C; fl1 = 1; }
+            else if (n1.d0 > 0 && C.d0 > 0 && n1.d0 > C.d0) { n1 = C; fl1 = 2; }
+            if (n2.d0 < 0 && C.d0 < 0 && n2.d0 < C.d0) { n2 = C; fl2 = 1; }
+            else if (n2.d0 > 0 && C.d0 > 0 && n2.d0 > C.d0) { n2 = C; fl2 = 2; }
+        }
+        p1 = n1; p2 = n2;
+        if (!fl1 && !fl2) { improvement = -pmid.cost; return pmid.alpha; }
+        // This iteration's Newton points and the next midpoint, in one pass.
+        float A0 = fl1 ? p1.alpha - p1.d0 / p1.d1 : p2.alpha - p2.d0 / p2.d1;
+        float A1 = fl1 && fl2 ? p2.alpha - p2.d0 / p2.d1 : 0.5f * (p1.alpha + p2.alpha);
+        float A2 = 0.5f * (p1.alpha + p2.alpha);
+        int nn = (fl1 && fl2) ? 3 : 2;
+        Pnt R0, R1, R2;
+        f_peval3(lane, A0, A1, A2, nn, k, x, er, g1, g2, R0, R1, R2);
+        if (fl1 && fl2) { p1n = R0; p2n = R1; pmid = R2; }
+        else if (fl1) { p1n = R0; pmid = R1; }
+        else { p2n = R0; pmid = R1; }
+        lsiter += (fl1 ? 1 : 0) + (fl2 ? 1 : 0);
+    }
+#else
+    Pnt p2n = p1;
+    Pnt p1n = PEV(p1.alpha - p1.d0 / p1.d1);
+    while (lsiter < LS_ITER) {
+        Pnt pmid = PEV(0.5f * (p1.alpha + p2.alpha));
+        float bestcost = 0; int best = -1;
+        if (fabs(p1n.d0) < gtol) { bestcost = p1n.cost; best = 0; }
+        if (fabs(p2n.d0) < gtol && (best == -1 || p2n.cost < bestcost)) { bestcost = p2n.cost; best = 1; }
+        if (fabs(pmid.d0) < gtol && (best == -1 || pmid.cost < bestcost)) { bestcost = pmid.cost; best = 2; }
+        if (best >= 0) {
+            Pnt B = best == 0 ? p1n : (best == 1 ? p2n : pmid);
+            improvement = -B.cost; return B.alpha;
+        }
+        int fl1 = 0, fl2 = 0;
+        Pnt n1 = p1, n2 = p2;
+        for (int i = 0; i < 3; i++) {
+            Pnt C = i == 0 ? p1n : (i == 1 ? p2n : pmid);
+            if (n1.d0 < 0 && C.d0 < 0 && n1.d0 < C.d0) { n1 = C; fl1 = 1; }
+            else if (n1.d0 > 0 && C.d0 > 0 && n1.d0 > C.d0) { n1 = C; fl1 = 2; }
+            if (n2.d0 < 0 && C.d0 < 0 && n2.d0 < C.d0) { n2 = C; fl2 = 1; }
+            else if (n2.d0 > 0 && C.d0 > 0 && n2.d0 > C.d0) { n2 = C; fl2 = 2; }
+        }
+        p1 = n1; p2 = n2;
+        if (fl1) p1n = PEV(p1.alpha - p1.d0 / p1.d1);
+        if (fl2) p2n = PEV(p2.alpha - p2.d0 / p2.d1);
+        if (!fl1 && !fl2) { improvement = -pmid.cost; return pmid.alpha; }
+    }
+#endif
+    if (p1.cost <= p2.cost && p1.cost < 0) { improvement = -p1.cost; return p1.alpha; }
+    if (p2.cost <= p1.cost && p2.cost < 0) { improvement = -p2.cost; return p2.alpha; }
+    return 0;
+}
+
+
+// Cholesky for the fused step, right-looking with the trailing triangle's updates as one flat list
+// per column, so every lane does the same number of updates (about T/32 per column).
+inline void f_chol(ushort lane, threadgroup float* L) {
+    // One barrier per column: the trailing update of column j uses column j unscaled
+    // (L[i][kk] -= A[i][j] * A[kk][j] / A[j][j]); column j is scaled during column j+1's phase,
+    // which neither reads nor writes it.
+    float pjj = 1.0f; bool pdef = false;
+    for (int j = 0; j <= NV; j++) {
+        if (j > 0) {   // finish column j-1
+            int jp = j - 1;
+            float dj = sqrt(pdef ? 1e-15f : pjj);
+            for (int i = jp + 1 + lane; i < NV; i += LANES) L[HI(i, jp)] = pdef ? 0.0f : L[HI(i, jp)] / dj;
+            if (lane == 0) L[HI(jp, jp)] = dj;
+        }
+        if (j == NV) break;
+        float djj = L[HI(j, j)];
+        bool def = djj < 1e-15f;
+        if (!def) {
+            float inv = 1.0f / djj;
+            int m = NV - 1 - j;
+            int T = m * (m + 1) / 2;
+            for (int t = lane; t < T; t += LANES) {
+                int i = j + 1 + TRIN_A[t], kk = j + 1 + TRIN_B[t];
+                L[HI(i, kk)] -= L[HI(i, j)] * L[HI(kk, j)] * inv;
+            }
+        }
+        pjj = djj; pdef = def;
+        BAR;
+    }
+    BAR;
+}
+#if LANES == 32 && NV <= 32
+// x = (L L') \ b; lane i holds x[i]; column-oriented substitution with SIMD shuffles.
+inline void f_chol_solve(ushort lane, threadgroup const float* L, threadgroup const float* b, threadgroup float* x) {
+    bool own = lane < NV;
+    int li = min((int)lane, NV - 1);
+    float xi = own ? b[li] : 0.0f;
+    float dii = L[HI(li, li)];
+    for (int j = 0; j < NV; j++) {
+        if ((int)lane == j) xi /= dii;
+        float xj = simd_shuffle(xi, (ushort)j);
+        if (own && (int)lane > j) xi -= L[HI(li, j)] * xj;
+    }
+    for (int j = NV - 1; j >= 0; j--) {
+        if ((int)lane == j) xi /= dii;
+        float xj = simd_shuffle(xi, (ushort)j);
+        if (own && (int)lane < j) xi -= L[HI(j, li)] * xj;
+    }
+    if (own) x[li] = xi;
+    BAR;
+}
+#else
+inline void f_chol_solve(ushort lane, threadgroup const float* L, threadgroup const float* b, threadgroup float* x) {
+    if (lane == 0) {
+        for (int i = 0; i < NV; i++) { float v = b[i]; for (int j = 0; j < i; j++) v -= L[HI(i, j)] * x[j]; x[i] = v / L[HI(i, i)]; }
+        for (int i = NV - 1; i >= 0; i--) { float v = x[i]; for (int j = i + 1; j < NV; j++) v -= L[HI(j, i)] * x[j]; x[i] = v / L[HI(i, i)]; }
+    }
+    BAR;
+}
+#endif
+// Dense Hessian M + J'DJ (lower triangle) in x.H, then its Cholesky factor.
+inline void f_hessian(ushort lane, threadgroup KS& k, threadgroup FX& x, device float* er, device const float* pf) {
+    // Tree-sparse H (M's layout) when every quadratic contact row's support is one dof chain:
+    // factored with the flat L'DL and solved without barriers. Otherwise dense packed + Cholesky.
+    int off = 0;
+    for (int c = lane; c < x.ncon; c += LANES) {
+        int r0 = x.crow[c];
+        if (r0 < 0 || PAIR_TREE[x.cpair[c]]) continue;
+        int nr = PAIR_CONDIM[x.cpair[c]] == 1 ? 1 : 4;
+        for (int e = 0; e < nr; e++) off += x.state[r0 + e] == ST_QUAD;
+    }
+    bool tree = team_sum(off) == 0;
+    if (lane == 0) x.htree = tree;
+    if (tree) {
+        for (int e = lane; e < NM; e += LANES) x.H[e] = KM[e];
+    } else {
+        for (int e = lane; e < NV * (NV + 1) / 2; e += LANES) x.H[e] = 0;
+        BAR;
+        for (int e = lane; e < NM; e += LANES) x.H[HI(ENT_I[e], ENT_J[e])] = KM[e];
+    }
+    BAR;
+    f_single_add(lane, x, er, x.H, XD, true, tree);
+#if F_SPATIAL_H
+    // Contacts against the world, spatial form (mujoco_warp v4's spatial CRBA): each contact's
+    // quadratic rows collapse to one 6x6 spatial matrix K (21 entries, one lane per contact); each
+    // dof then sums K over the contacts on its chain and adds cdof_j' K cdof_d to its own row.
+    // Two barriers for up to F_KCH world contacts instead of two per contact. Scratch: KS.U (dead
+    // here). Used only when the world contacts fit one chunk: with more, the per-dof sums on the
+    // root dofs get long and the per-contact path below is faster.
+    int nwc = 0;
+    for (int c = lane; c < x.ncon; c += LANES) nwc += (x.crow[c] >= 0 && PAIR_B1[x.cpair[c]] == 0) ? 1 : 0;
+    bool spat = team_sum(nwc) <= F_KCH;
+    if (spat) for (int c0 = 0, wc = 0; c0 < x.ncon; c0 += F_KCH) {
+        int nch = min(F_KCH, x.ncon - c0);
+        (void)wc;
+        if (lane < nch) {
+            int c = c0 + lane, r0 = x.crow[c], p = x.cpair[c];
+            threadgroup float* Kc = k.U + lane * 21;
+            float s0 = 0, sm0 = 0, dm0 = 0, sm1 = 0, dm1 = 0;
+            int dim = PAIR_CONDIM[p];
+            bool use = r0 >= 0 && PAIR_B1[p] == 0;
+            if (use) {
+                if (dim == 1) s0 = x.state[r0] == ST_QUAD ? XD[r0] : 0.0f;
+                else {
+                    float d0 = x.state[r0] == ST_QUAD ? XD[r0] : 0.0f, d1 = x.state[r0 + 1] == ST_QUAD ? XD[r0 + 1] : 0.0f;
+                    float d2 = x.state[r0 + 2] == ST_QUAD ? XD[r0 + 2] : 0.0f, d3 = x.state[r0 + 3] == ST_QUAD ? XD[r0 + 3] : 0.0f;
+                    sm0 = d0 + d1; dm0 = d0 - d1; sm1 = d2 + d3; dm1 = d2 - d3; s0 = sm0 + sm1;
+                }
+            }
+            if (!use || s0 == 0) Kc[0] = -1.0f;
+            else {
+                float f0 = dim == 1 ? 0.0f : pf[p];
+                float3 cp = float3(XCP[c * 3], XCP[c * 3 + 1], XCP[c * 3 + 2]);
+                float3 n = float3(XCF[c * 6], XCF[c * 6 + 1], XCF[c * 6 + 2]);
+                float3 t1 = float3(XCF[c * 6 + 3], XCF[c * 6 + 4], XCF[c * 6 + 5]);
+                float3 t2 = cross(n, t1);
+                float3 off = cp - tlx(KSC, BODY_ROOT[PAIR_BODY[p]]);
+                float3 a0 = cross(off, n), a1 = cross(off, t1) * f0, a2 = cross(off, t2) * f0;
+                float u0[6] = {a0.x, a0.y, a0.z, n.x, n.y, n.z};
+                float u1[6] = {a1.x, a1.y, a1.z, t1.x * f0, t1.y * f0, t1.z * f0};
+                float u2[6] = {a2.x, a2.y, a2.z, t2.x * f0, t2.y * f0, t2.z * f0};
+                int q = 0;
+                for (int i = 0; i < 6; i++)
+                    for (int j = 0; j <= i; j++)
+                        Kc[q++] = s0 * u0[i] * u0[j] + dm0 * (u0[i] * u1[j] + u1[i] * u0[j]) + sm0 * u1[i] * u1[j]
+                                + dm1 * (u0[i] * u2[j] + u2[i] * u0[j]) + sm1 * u2[i] * u2[j];
+            }
+        }
+        BAR;
+        for (int d = lane; d < NV; d += LANES) {
+            float Ks[21];
+            for (int q = 0; q < 21; q++) Ks[q] = 0;
+            bool any = false;
+            for (int ci = 0; ci < nch; ci++) {
+                threadgroup const float* Kc = k.U + ci * 21;
+                if (Kc[0] < 0) continue;
+                if (!ONCHAIN_D(PAIR_BODY[x.cpair[c0 + ci]], d)) continue;
+                any = true;
+                for (int q = 0; q < 21; q++) Ks[q] += Kc[q];
+            }
+            if (any) {
+                KQ const float* cd = KCD + 6 * d;
+                float Kv[6];
+                for (int i = 0; i < 6; i++) {
+                    float v = 0;
+                    for (int j = 0; j < 6; j++) v += Ks[i >= j ? i * (i + 1) / 2 + j : j * (j + 1) / 2 + i] * cd[j];
+                    Kv[i] = v;
+                }
+                float hd = 0;
+                for (int t = 0; t < 6; t++) hd += cd[t] * Kv[t];
+                x.H[tree ? MADR[d] : HI(d, d)] += hd;
+                for (int a = 0; a < NANC[d]; a++) {
+                    int j = ANC[d * MAXANC + a];
+                    KQ const float* cj = KCD + 6 * j;
+                    float h = 0;
+                    for (int t = 0; t < 6; t++) h += cj[t] * Kv[t];
+                    x.H[tree ? MADR[d] + 1 + a : HI(d, j)] += h;
+                }
+            }
+        }
+        BAR;
+    }
+#endif
+#if F_DQ_PRE
+    // Each contact's quadratic-row D values, once per contact (one lane each), into XBV (free here).
+    for (int c = lane; c < x.ncon; c += LANES) {
+        int r0 = x.crow[c];
+        threadgroup float* dq = XBV + 4 * c;
+        dq[0] = dq[1] = dq[2] = dq[3] = 0;
+        if (r0 < 0) continue;
+        int nr = PAIR_CONDIM[x.cpair[c]] == 1 ? 1 : 4;
+        for (int e = 0; e < nr; e++) dq[e] = x.state[r0 + e] == ST_QUAD ? XD[r0 + e] : 0.0f;
+    }
+    BAR;
+#endif
+    for (int c = 0; c < x.ncon; c++) {
+        int r0 = x.crow[c];
+        if (r0 < 0) continue;
+        int p = x.cpair[c], dim = PAIR_CONDIM[p];
+#if F_SPATIAL_H
+        if (spat && PAIR_B1[p] == 0) continue;
+#endif
+#if F_DQ_PRE
+        float Dq[4] = {XBV[4 * c], XBV[4 * c + 1], XBV[4 * c + 2], XBV[4 * c + 3]};
+        if (Dq[0] + Dq[1] + Dq[2] + Dq[3] == 0) continue;
+#else
+        float Dq[4] = {0, 0, 0, 0};
+        int nr = dim == 1 ? 1 : 4;
+        float any = 0;
+        for (int e = 0; e < nr; e++) { Dq[e] = x.state[r0 + e] == ST_QUAD ? XD[r0 + e] : 0.0f; any += Dq[e]; }
+        if (any == 0) continue;
+#endif
+        int sn = PAIR_NSUP[p];
+        float f0 = pf[p];
+        float3 cp = float3(XCP[c * 3], XCP[c * 3 + 1], XCP[c * 3 + 2]);
+        float3 n = float3(XCF[c * 6], XCF[c * 6 + 1], XCF[c * 6 + 2]);
+        float3 t1 = float3(XCF[c * 6 + 3], XCF[c * 6 + 4], XCF[c * 6 + 5]);
+        float3 t2 = cross(n, t1);
+        int b1 = PAIR_B1[p], b2 = PAIR_BODY[p];
+        for (int kk = lane; kk < sn; kk += LANES) {
+            int d = PAIR_SUP[p * MSF + kk];
+            bool in2 = ANCD[b2 * NV + d] != 0;
+            int b = in2 ? b2 : b1;
+            KQ const float* cd = KCD + 6 * d;
+            float3 u = float3(cd[3], cd[4], cd[5]) + cross(float3(cd[0], cd[1], cd[2]), cp - tlx(KSC, BODY_ROOT[b]));
+            if (!in2) u = -u;
+            XUT[kk] = dot(u, n); XUT[MSF + kk] = f0 * dot(u, t1); XUT[2 * MSF + kk] = f0 * dot(u, t2);
+        }
+        BAR;
+        int np = sn * (sn + 1) / 2;
+#if F_HIDX
+        int hset = PSET[p] * NTRI_ALL;
+#endif
+        for (int t = lane; t < np; t += LANES) {
+            int ka = TRI_A[t], kb = TRI_B[t];
+#if !F_HIDX
+            int da = PAIR_SUP[p * MSF + ka], db = PAIR_SUP[p * MSF + kb];
+#endif
+            float na = XUT[ka], nb = XUT[kb];
+            float h;
+            if (dim == 1) h = Dq[0] * na * nb;
+            else {
+                float a1 = XUT[MSF + ka], b1v = XUT[MSF + kb], a2 = XUT[2 * MSF + ka], b2v = XUT[2 * MSF + kb];
+                h = Dq[0] * (na + a1) * (nb + b1v) + Dq[1] * (na - a1) * (nb - b1v)
+                  + Dq[2] * (na + a2) * (nb + b2v) + Dq[3] * (na - a2) * (nb - b2v);
+            }
+#if F_HIDX
+            x.H[tree ? SET_HT[hset + t] : SET_HD[hset + t]] += h;
+#else
+            int i = max(da, db), j = min(da, db);
+            x.H[tree ? (i == j ? MADR[i] : E2[i * NV + j]) : HI(i, j)] += h;
+#endif
+        }
+        BAR;
+    }
+    if (tree) ld_factor(lane, x.H);
+    else f_chol(lane, x.H);
+}
+
+#if F_HUPD
+// Incremental Hessian (MuJoCo's Newton updates the factor instead of rebuilding it): for each row
+// that entered (+) or left (-) the quadratic zone, H +/-= D w w' with w the row's Jacobian, applied
+// to the factor in place. Tree layout (H = L' D L, rows hold ancestors): w lives on one dof chain,
+// so the update walks that chain from its deepest dof to the root with no fill-in. Dense layout
+// (packed L L'): the classic column-by-column rank-one update. Returns false (factor partly
+// updated, rebuild it) when a downdate loses definiteness or a new row does not fit the layout.
+inline bool f_hupdate(ushort lane, threadgroup KS& k, threadgroup FX& x, device float* er, device const float* pf, threadgroup float* v, uint chgb) {
+    int nefc = x.nefc;
+    bool tree = x.htree;
+    for (int r = 0; r < nefc; r++) {
+#if CHG_REG
+        uint cb = (simd_shuffle(chgb, (ushort)(r % 32)) >> (2 * (r / 32))) & 3u;
+        float sg = cb == 1u ? 1.0f : (cb == 2u ? -1.0f : 0.0f);
+#else
+        float sg = er[WS_CHG + r];
+#endif
+        if (sg == 0) continue;
+        for (int i = lane; i < NV; i += LANES) v[i] = 0;
+        BAR;
+        int deep, first;
+        if (r < x.nsr) {
+            deep = first = RDOF(r);
+            if (lane == 0) v[deep] = 1.0f;
+        } else {
+            int c = RDOF(r), e = RSG(r), p = x.cpair[c];
+            if (tree && !PAIR_TREE[p]) return false;
+            int sn = PAIR_NSUP[p];
+            float3 cp = float3(XCP[c * 3], XCP[c * 3 + 1], XCP[c * 3 + 2]);
+            float3 n = float3(XCF[c * 6], XCF[c * 6 + 1], XCF[c * 6 + 2]);
+            float3 dir = n;
+            if (PAIR_CONDIM[p] != 1) {
+                float3 t1 = float3(XCF[c * 6 + 3], XCF[c * 6 + 4], XCF[c * 6 + 5]);
+                dir = n + ((e & 1) ? -pf[p] : pf[p]) * ((e >> 1) ? cross(n, t1) : t1);
+            }
+            int b1 = PAIR_B1[p], b2 = PAIR_BODY[p];
+            for (int kk = lane; kk < sn; kk += LANES) {
+                int d = PAIR_SUP[p * MSF + kk];
+                bool in2 = ANCD[b2 * NV + d] != 0;
+                KQ const float* cd = KCD + 6 * d;
+                float3 u = float3(cd[3], cd[4], cd[5]) + cross(float3(cd[0], cd[1], cd[2]), cp - tlx(KSC, BODY_ROOT[in2 ? b2 : b1]));
+                v[d] = in2 ? dot(u, dir) : -dot(u, dir);
+            }
+            deep = PAIR_SUP[p * MSF + sn - 1]; first = PAIR_SUP[p * MSF];
+        }
+        BAR;
+        float Dr = XD[r];
+        if (tree) {
+            float alpha = sg * Dr;
+            for (int kd = deep; kd >= 0; kd = DOF_PARENT[kd]) {
+                float pk = v[kd];
+                if (pk == 0) continue;
+                int rk = MADR[kd];
+                float dk = x.H[rk];
+                float dn = dk + alpha * pk * pk;
+                if (!(dn > 1e-6f * fabs(dk))) return false;
+                float beta = pk * alpha / dn;
+                alpha = dk * alpha / dn;
+                for (int q = lane; q < NANC[kd]; q += LANES) {
+                    int a = ANC[kd * MAXANC + q];
+                    float va = v[a] - pk * x.H[rk + 1 + q];
+                    v[a] = va;
+                    x.H[rk + 1 + q] += beta * va;
+                }
+                if (lane == 0) x.H[rk] = dn;
+                BAR;
+            }
+        } else {
+            float sc = sqrt(Dr);
+            for (int i = lane; i < NV; i += LANES) v[i] *= sc;
+            BAR;
+            for (int kd = first; kd < NV; kd++) {
+                float wk = v[kd];
+                if (wk == 0) continue;
+                float lkk = x.H[HI(kd, kd)];
+                float r2 = lkk * lkk + sg * wk * wk;
+                if (!(r2 > 1e-12f * lkk * lkk)) return false;
+                float rr = sqrt(r2), cc = rr / lkk, ss = wk / lkk;
+                for (int i = kd + 1 + lane; i < NV; i += LANES) {
+                    float ln = (x.H[HI(i, kd)] + sg * ss * v[i]) / cc;
+                    v[i] = cc * v[i] - ss * ln;
+                    x.H[HI(i, kd)] = ln;
+                }
+                if (lane == 0) x.H[HI(kd, kd)] = rr;
+                BAR;
+            }
+        }
+    }
+    return true;
+}
+#endif
+// x = H \ b with the factor from f_hessian.
+inline void f_hsolve(ushort lane, threadgroup FX& x, device float* er, threadgroup const float* b, threadgroup float* out) {
+    if (x.htree) {
+        for (int i = lane; i < NV; i += LANES) out[i] = b[i];
+        BAR;
+        ld_solve(lane, x.H, out);
+    } else {
+        f_chol_solve(lane, x.H, b, out);
+    }
+}
+
+// Newton (mj_solPrimal). Inputs: qacc warmstart in v[F_QACC], qacc_smooth in v[F_QSM], fsm, the
+// L'DL factor of M in x.H. Returns iterations; qfrc_constraint in v[F_QFRC].
+inline int f_newton(ushort lane, threadgroup KS& k, threadgroup DS& s, threadgroup FX& x, device float* er, device const float* pf) {
+    threadgroup float* V = x.v;
+    threadgroup float* qacc = V + F_QACC * NV;
+    threadgroup float* Ma = V + F_MA * NV;
+    threadgroup float* grad = V + F_GRAD * NV;
+    threadgroup float* Mgrad = V + F_MGRAD * NV;
+    threadgroup float* search = V + F_SEARCH * NV;
+#if TGSQ
+    threadgroup float* qfrc = grad;   // J'f goes straight into grad, then grad = Ma - fsm - grad
+#else
+    threadgroup float* qfrc = V + F_QFRC * NV;
+#endif
+#if FB
+    device const float* qsm = er + WS_QSM;
+#else
+    threadgroup float* qsm = V + F_QSM * NV;
+#endif
+    threadgroup float* tmp = Mgrad;   // free until the gradient
+#if TGSQ
+    device const float* fsm = er + WS_FSM;
+#else
+    threadgroup float* fsm = s.fsm;
+#endif
+    int ch;
+    uint chgb = 0;
+    int nefc = x.nefc;
+    if (nefc == 0) {
+#if FB && F_MJW
+        // qacc_smooth = M \ fsm, factored here (the front kernel no longer does it).
+        for (int e = lane; e < NM; e += LANES) x.H[e] = KM[e];
+        for (ushort i = lane; i < NV; i += LANES) qacc[i] = fsm[i];
+        BAR;
+        ld_factor(lane, x.H);
+        ld_solve(lane, x.H, qacc);
+#define QSM_I(i) qacc[i]
+#else
+#define QSM_I(i) qsm[i]
+#endif
+#if TGSQ
+        for (ushort i = lane; i < NV; i += LANES) { qacc[i] = QSM_I(i); Ma[i] = fsm[i]; grad[i] = 0; }   // qfrc = Ma - fsm - grad = 0
+#else
+        for (ushort i = lane; i < NV; i += LANES) { qacc[i] = QSM_I(i); qfrc[i] = 0; }
+#endif
+#undef QSM_I
+        BAR;
+        return 0;
+    }
+    for (int r = lane; r < nefc; r += LANES) x.state[r] = -1;
+    BAR;
+    // Warmstart: best of qacc_warmstart and qacc_smooth. aref is in XFO until both J products
+    // have subtracted it; the chosen start's jaref is then reused for mj_solPrimal.
+#if FB && F_MJW
+    // MuJoCo Warp's start: the warmstart qacc as is.
+    f_jv(lane, k, x, er, qacc, XJA, pf);
+    for (int r = lane; r < nefc; r += LANES) XJA[r] -= er[2 * NEFCMAX + r];
+    BAR;
+#else
+    f_jv(lane, k, x, er, qacc, XJA, pf);
+    f_jv(lane, k, x, er, qsm, XJV, pf);
+#if FB && F_TGROWS
+    for (int r = lane; r < nefc; r += LANES) { float ar = er[2 * NEFCMAX + r]; XJA[r] -= ar; XJV[r] -= ar; }   // aref from the workspace
+#else
+    for (int r = lane; r < nefc; r += LANES) { XJA[r] -= XFO[r]; XJV[r] -= XFO[r]; }
+#endif
+    BAR;
+    float cws = f_cons_update(lane, k, x, er, XJA, ch, chgb);
+    for (ushort i = lane; i < NV; i += LANES) tmp[i] = qacc[i] - qsm[i];
+    BAR;
+    f_mulM(lane, k, er, tmp, Ma);
+    cws += 0.5f * f_dot(tmp, Ma);
+    float csm = f_cons_update(lane, k, x, er, XJV, ch, chgb);
+    if (cws > csm) {
+        for (ushort i = lane; i < NV; i += LANES) qacc[i] = qsm[i];
+        for (int r = lane; r < nefc; r += LANES) XJA[r] = XJV[r];
+    }
+    BAR;
+#endif
+    // mj_solPrimal
+    f_mulM(lane, k, er, qacc, Ma);
+    f_cons_update(lane, k, x, er, XJA, ch, chgb);
+    f_jtf(lane, k, x, er, qfrc, pf);
+    for (ushort i = lane; i < NV; i += LANES) grad[i] = Ma[i] - fsm[i] - qfrc[i];
+    BAR;
+    float tr = 0;
+    for (int i = 0; i < NV; i++) tr += KM[MADR[i]];
+    float scale = 1 / max(1e-15f, tr);
+#if FB && F_MJW
+    bool gradient = scale * sqrt(f_dot(grad, grad)) < TOL;
+    bool done = false;   // no M-only certificate: straight to the Hessian
+#else
+    for (ushort i = lane; i < NV; i += LANES) Mgrad[i] = grad[i];
+    BAR;
+    ld_solve(lane, x.H, Mgrad);
+    bool gap = max(0.0f, 0.5f * scale * f_dot(grad, Mgrad)) < TOL;
+    bool gradient = scale * sqrt(f_dot(grad, grad)) < TOL;
+    bool done = gap && gradient;
+#endif
+    if (!done) {
+        f_hessian(lane, k, x, er, pf);
+        f_hsolve(lane, x, er, grad, Mgrad);
+        done = gradient && max(0.0f, 0.5f * scale * f_dot(grad, Mgrad)) < TOL;
+    }
+    if (!done) { for (ushort i = lane; i < NV; i += LANES) search[i] = -Mgrad[i]; }
+    BAR;
+    int iter = 0;
+    while (!done && iter < ITER) {
+        float impv;
+        float alpha = f_psearch(lane, k, x, er, pf, fsm, scale, impv);
+        if (alpha == 0) break;
+        for (ushort i = lane; i < NV; i += LANES) { qacc[i] += alpha * search[i]; Ma[i] += alpha * V[F_MV * NV + i]; }
+        for (int r = lane; r < nefc; r += LANES) XJA[r] += alpha * XJV[r];
+        BAR;
+        f_cons_update(lane, k, x, er, XJA, ch, chgb);
+        f_jtf(lane, k, x, er, qfrc, pf);
+#if F_HUPD
+        // Rank-one updates for a few changed rows (Mgrad is free here); a full rebuild otherwise.
+        if (ch > 0 && (ch > F_HUPD_MAX || !f_hupdate(lane, k, x, er, pf, Mgrad, chgb))) f_hessian(lane, k, x, er, pf);
+#else
+        if (ch > 0) f_hessian(lane, k, x, er, pf);
+#endif
+        for (ushort i = lane; i < NV; i += LANES) grad[i] = Ma[i] - fsm[i] - qfrc[i];   // qfrc may be grad itself
+        BAR;
+        f_hsolve(lane, x, er, grad, Mgrad);
+        float improvement = scale * impv;
+        float gn = scale * sqrt(f_dot(grad, grad));
+        float dec = max(0.0f, 0.5f * scale * f_dot(grad, Mgrad));
+        iter++;
+        if ((improvement > 0 && improvement < TOL) || gn < TOL || dec < TOL) break;
+        for (ushort i = lane; i < NV; i += LANES) search[i] = -Mgrad[i];
+        BAR;
+    }
+    return iter;
+}
+
+#endif   // !FA
+// Fused physics step: same buffers as geas_step_c (efc and sol are not used).
+#if !FB && !FA
+kernel void geas_step_f(device float* qpos_io [[buffer(0)]],
+                        device float* qvel_io [[buffer(1)]],
+                        device const float* ctrl_in [[buffer(2)]],
+                        device const float* dofp [[buffer(3)]],
+                        device const float* pairf [[buffer(4)]],
+                        device float* qacc_ws [[buffer(5)]],
+                        device float* efc [[buffer(6)]],
+                        device float* sol [[buffer(7)]],
+                        device float* out [[buffer(8)]],
+                        device const int* MI [[buffer(9)]],
+                        device const float* MF [[buffer(10)]],
+                        constant uint& nworld [[buffer(11)]],
+                        constant uint& nsub [[buffer(12)]],
+                        uint w [[threadgroup_position_in_grid]],
+                        ushort lane [[thread_index_in_threadgroup]])
+{
+    if (w >= nworld) return;
+    threadgroup KS k;
+    threadgroup DS s;
+    threadgroup FX x;
+    device float* er = efc + w * (NEFCROWS * (NV + 8));
+    device const float* pf = pairf + w * NPAIR1;
+    device const float* fl = dofp + w * 3 * NV + 2 * NV;   // dof frictionloss, read where used
+    for (ushort i = lane; i < NQ; i += LANES) k.qpos[i] = qpos_io[w * NQ + i];
+    for (ushort i = lane; i < NV; i += LANES) {
+        s.qvel[i] = qvel_io[w * NV + i];
+        s.damp[i] = dofp[w * 3 * NV + i];
+        k.arm[i] = dofp[w * 3 * NV + NV + i];
+        x.v[F_QACC * NV + i] = qacc_ws[w * NV + i];
+    }
+    for (ushort i = lane; i < NU; i += LANES) s.ctrl[i] = ctrl_in[w * NU + i];
+    BAR;
+    int it = 0;
+    for (uint sub = 0; sub < nsub; sub++) {
+        st_kin(lane, k);
+        st_vel(lane, k, s);
+        st_rne(lane, k, s);
+        st_force(lane, k, s);
+        // qacc_smooth with the L'DL factor of M (kept in x.H until the first Hessian).
+        for (int e = lane; e < NM; e += LANES) x.H[e] = k.M[e];
+        for (ushort i = lane; i < NV; i += LANES) x.v[F_QSM * NV + i] = s.fsm[i];
+        BAR;
+        ld_factor(lane, x.H);
+        ld_solve(lane, x.H, x.v + F_QSM * NV);
+        f_contacts(lane, k, x, er, MI, MF);
+        f_rows(lane, k, s, x, er, fl, pf);
+        it = f_newton(lane, k, s, x, er, pf);
+        // Integration: qacc = (M + dt*D) \ (qfrc_smooth + qfrc_constraint); the solver's qacc is
+        // the next warmstart.
+#if INTEG == 0 && !EULERDAMP
+        // Euler without eulerdamp: MuJoCo (mj_EulerSkip) advances with the solver's qacc directly.
+        for (ushort i = lane; i < NV; i += LANES) s.qacc[i] = x.v[F_QACC * NV + i];
+        BAR;
+#else
+        for (ushort i = lane; i < NV; i += LANES) s.bias[i] = s.fsm[i] + x.v[F_QFRC * NV + i];
+        BAR;
+        solve_m(lane, k, s, true, s.bias, s.qacc);
+#endif
+        st_integrate(lane, k, s);
+    }
+    for (ushort i = lane; i < NQ; i += LANES) qpos_io[w * NQ + i] = k.qpos[i];
+    for (ushort i = lane; i < NV; i += LANES) { qvel_io[w * NV + i] = s.qvel[i]; qacc_ws[w * NV + i] = x.v[F_QACC * NV + i]; }
+    if (lane == 0) { out[2 * w] = x.nefc; out[2 * w + 1] = it; }
+}
+
+#endif   // !FB && !FA
+#if FA
+// ---------------- v4 shape: front kernel (kinematics, M, contacts, rows) ----------------
+// One sub-step per launch; geas_fb follows in the same command encoder.
+kernel void geas_fa(device float* qpos_io [[buffer(0)]],
+                        device float* qvel_io [[buffer(1)]],
+                        device const float* ctrl_in [[buffer(2)]],
+                        device const float* dofp [[buffer(3)]],
+                        device const float* pairf [[buffer(4)]],
+                        device float* qacc_ws [[buffer(5)]],
+                        device float* efc [[buffer(6)]],
+                        device float* sol [[buffer(7)]],
+                        device float* out [[buffer(8)]],
+                        device const int* MI [[buffer(9)]],
+                        device const float* MF [[buffer(10)]],
+#if BDR_N
+                        device const float* bdr_all [[buffer(11)]],
+                        constant uint& nworld [[buffer(12)]],
+                        constant uint& nsub [[buffer(13)]],
+#else
+                        constant uint& nworld [[buffer(11)]],
+                        constant uint& nsub [[buffer(12)]],
+#endif
+                        uint w [[threadgroup_position_in_grid]],
+                        ushort lane [[thread_index_in_threadgroup]])
+{
+    if (w >= nworld) return;
+#if BDR_N
+    device const float* bdr = bdr_all + w * (7 * BDR_N);
+#else
+    device const float* bdr = nullptr;
+#endif
+#ifndef FA_MDEV
+#define FA_MDEV (NM <= NB * 22)
+#endif
+#if FA_MDEV
+    // M goes straight to the workspace (it is the last KS field, so it is left out here) and is
+    // factored in KS.U + KS.cin, which are free between st_force and the rows.
+    threadgroup float kbuf[sizeof(KS) / 4 - NM];
+    threadgroup KS& k = *(threadgroup KS*)kbuf;
+#define FA_MT (k.U)
+#else
+    threadgroup KS k;
+#define FA_MT (k.M)
+#endif
+    threadgroup DS s;
+    threadgroup FX x;
+    device float* er = efc + w * (NEFCROWS * (NV + 8));
+    device const float* pf = pairf + w * NPAIR1;
+    device const float* fl = dofp + w * 3 * NV + 2 * NV;
+    (void)qacc_ws; (void)sol; (void)out; (void)nsub;
+    for (ushort i = lane; i < NQ; i += LANES) k.qpos[i] = qpos_io[w * NQ + i];
+    for (ushort i = lane; i < NV; i += LANES) {
+        s.qvel[i] = qvel_io[w * NV + i];
+        s.damp[i] = dofp[w * 3 * NV + i];
+        k.arm[i] = dofp[w * 3 * NV + NV + i];
+    }
+    for (ushort i = lane; i < NU; i += LANES) s.ctrl[i] = ctrl_in[w * NU + i];
+    BAR;
+#if FA_MDEV
+    st_kin_m(lane, k, er + WS_M, bdr);
+#else
+    st_kin_m(lane, k, k.M, bdr);
+    for (int e = lane; e < NM; e += LANES) er[WS_M + e] = k.M[e];
+#endif
+    st_vel(lane, k, s);
+    st_rne(lane, k, s);
+    st_force(lane, k, s);
+#if F_AUX
+    {
+        device float* aux = sol + w * AUX_STRIDE;
+        for (ushort i = lane; i < NV; i += LANES) {
+            aux[i] = s.bias[i];
+            float fa = 0;
+            int a = DOF_ACT[i];
+            if (a >= 0) {
+                int qa = JNT_QADR[DOF_JNT[i]];
+                float g = ACT_GEAR[a];
+                float c = s.ctrl[a];
+                if (ACT_CL[a]) c = clamp(c, ACT_CR[2*a], ACT_CR[2*a + 1]);
+                float force = ACT_GAIN[a] * c + ACT_BIAS[3*a] + ACT_BIAS[3*a + 1] * g * k.qpos[qa] + ACT_BIAS[3*a + 2] * g * s.qvel[i];
+                if (ACT_FL[a]) force = clamp(force, ACT_FR[2*a], ACT_FR[2*a + 1]);
+                fa = g * force;
+            }
+            aux[NV + i] = fa;
+        }
+#if F_EXP
+        // Sensors at this substep's start state (velocities in KS.U, com inertias in KS.cin are
+        // still valid here; collisions reuse that scratch afterwards).
+        for (int i = lane; i < EXP_NSITE; i += LANES) {
+            int b = EXP_SITE_BODY[i];
+            float3 pos = tl3(k.xpos, b) + rotq(tq(k.xquat, b), float3(EXP_SITE_POS[3 * i], EXP_SITE_POS[3 * i + 1], EXP_SITE_POS[3 * i + 2]));
+            threadgroup const float* cv = k.U + 6 * b;
+            float3 lin = float3(cv[3], cv[4], cv[5]) + cross(float3(cv[0], cv[1], cv[2]), pos - tl3(k.scom, BODY_ROOT[b]));
+            aux[E_SITE + 6 * i] = pos.x; aux[E_SITE + 6 * i + 1] = pos.y; aux[E_SITE + 6 * i + 2] = pos.z;
+            aux[E_SITE + 6 * i + 3] = lin.x; aux[E_SITE + 6 * i + 4] = lin.y; aux[E_SITE + 6 * i + 5] = lin.z;
+        }
+        for (int i = lane; i < 3 * EXP_NBV; i += LANES) aux[E_BV + i] = k.U[6 * EXP_BV_BODY[i / 3] + i % 3];
+#if EXP_AM
+        // Subtree angular momentum about the root's subtree com: sum of the angular parts of
+        // cinert * cvel (both com-based about that point) over the tree's bodies.
+        // As MuJoCo's mj_subtreeVel, the tree's linear velocity is its momentum over the model's
+        // subtree mass; when a body's mass is randomised without updating subtree masses, the
+        // com is off by a little and MuJoCo's sum carries an extra -S x V term (S = sum m d).
+        float3 L = float3(0), S = float3(0), P = float3(0);
+        for (int b = lane; b < NB; b += LANES) {
+            if (b == 0 || BODY_ROOT[b] != EXP_AM_BODY) continue;
+            float v6[6], h6[6];
+            for (int t = 0; t < 6; t++) v6[t] = k.U[6 * b + t];
+            mul_inert(k.cin + 10 * b, v6, h6);
+            L += float3(h6[0], h6[1], h6[2]);
+            P += float3(h6[3], h6[4], h6[5]);
+            S += float3(k.cin[10 * b + 6], k.cin[10 * b + 7], k.cin[10 * b + 8]);
+        }
+        L = float3(team_sum(L.x), team_sum(L.y), team_sum(L.z));
+        P = float3(team_sum(P.x), team_sum(P.y), team_sum(P.z));
+        S = float3(team_sum(S.x), team_sum(S.y), team_sum(S.z));
+        L -= cross(S, P / max(BODY_SUBMASS[EXP_AM_BODY], 1e-15f));
+        if (lane == 0) { aux[E_AM] = L.x; aux[E_AM + 1] = L.y; aux[E_AM + 2] = L.z; }
+#endif
+#endif
+    }
+#endif
+#if !F_MJW
+    // qacc_smooth with the L'DL factor of M (factored in threadgroup scratch, saved to the workspace).
+    simdgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+    threadgroup float* Mt = FA_MT;
+    for (int e = lane; e < NM; e += LANES) Mt[e] = er[WS_M + e];
+    for (ushort i = lane; i < NV; i += LANES) s.bias[i] = s.fsm[i];
+    BAR;
+    ld_factor(lane, Mt);
+    ld_solve(lane, Mt, s.bias);
+    for (int e = lane; e < NM; e += LANES) er[WS_LD + e] = Mt[e];
+    BAR;
+#else
+    simdgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+#endif
+#if F_MM
+    // Mesh-mesh contacts from geas_mm (run just before this kernel), after `out`'s per-world words.
+    f_contacts(lane, k, x, er, MI, MF, out + MM_BASE * nworld + w * (NMM * MM_STRIDE));
+#else
+    f_contacts(lane, k, x, er, MI, MF);
+#endif
+    f_rows(lane, k, s, x, er, fl, pf);
+    for (int i = lane; i < NV * 6; i += LANES) er[WS_CD + i] = k.cdof[i];
+#if F_DIET
+    for (int i = lane; i < NB * 3; i += LANES) if (BODY_ROOT[i / 3] == i / 3) er[WS_SC + i] = k.scom[i];   // only tree roots are read
+#else
+    for (int i = lane; i < NB * 3; i += LANES) er[WS_SC + i] = k.scom[i];
+#endif
+    for (int i = lane; i < NV; i += LANES) {
+#if !F_MJW
+        er[WS_QSM + i] = s.bias[i];
+#endif
+#if F_DIET
+        er[WS_FSM + i] = s.fsm[i];
+#if !(INTEG == 0 && !EULERDAMP)
+        er[WS_HD + i] = s.hdiag[i];
+#endif
+        if (i < x.nfr) { er[WS_R + i] = XR[i]; er[WS_FL + i] = XFL[i]; }
+#else
+        er[WS_FSM + i] = s.fsm[i]; er[WS_HD + i] = s.hdiag[i];
+        er[WS_QV + i] = s.qvel[i]; er[WS_R + i] = XR[i]; er[WS_FL + i] = XFL[i];
+#endif
+    }
+    int ncon = x.ncon, nefc = x.nefc;
+    for (int i = lane; i < ncon; i += LANES) { er[WS_META + i] = x.cpair[i]; er[WS_META + CMAX + i] = x.crow[i]; }
+    for (int r = lane; r < nefc; r += LANES) {
+#if F_DIET
+        er[WS_META + 2 * CMAX + r] = (float)((int)x.rdof[r] * 8 + (int)x.rsg[r] + 4);
+#else
+        er[WS_META + 2 * CMAX + r] = x.rsg[r]; er[WS_META + 2 * CMAX + NEFCMAX + r] = x.rdof[r];
+#endif
+    }
+    if (lane == 0) {
+        device float* cnt = er + WS_META + 2 * CMAX + 2 * NEFCMAX;
+        cnt[0] = ncon; cnt[1] = x.nover; cnt[2] = nefc; cnt[3] = x.nsr; cnt[4] = x.nfr;
+    }
+}
+#endif   // FA
+
+#if FB
+// ---------------- v4 shape: solver kernel (Newton + integration) ----------------
+// Threadgroup memory: the qpos/arm/scratch prefix of KS, the qvel/fsm/qacc prefix of DS, and FX
+// without contacts.
+kernel void geas_fb(device float* qpos_io [[buffer(0)]],
+                        device float* qvel_io [[buffer(1)]],
+                        device const float* ctrl_in [[buffer(2)]],
+                        device const float* dofp [[buffer(3)]],
+                        device const float* pairf [[buffer(4)]],
+                        device float* qacc_ws [[buffer(5)]],
+                        device float* efc [[buffer(6)]],
+                        device float* sol [[buffer(7)]],
+                        device float* out [[buffer(8)]],
+                        device const int* MI [[buffer(9)]],
+                        device const float* MF [[buffer(10)]],
+                        constant uint& nworld [[buffer(11)]],
+                        constant uint& nsub [[buffer(12)]],
+                        uint w [[threadgroup_position_in_grid]],
+                        ushort lane [[thread_index_in_threadgroup]])
+{
+    if (w >= nworld) return;
+    threadgroup float kbuf[KB_N];
+    threadgroup KS& k = *(threadgroup KS*)kbuf;
+#if F_TGSQ
+    // DS prefix qvel, qacc (no trailing comment on declarations: teamify needs the ';' last)
+    threadgroup float dbuf[2 * NV];
+#else
+    threadgroup float dbuf[3 * NV];
+#endif
+    threadgroup DS& s = *(threadgroup DS*)dbuf;
+    threadgroup FX x;
+    device float* er = efc + w * (NEFCROWS * (NV + 8));
+    device const float* pf = pairf + w * NPAIR1;
+    (void)ctrl_in; (void)sol; (void)MI; (void)MF; (void)nsub;
+    for (ushort i = lane; i < NQ; i += LANES) k.qpos[i] = qpos_io[w * NQ + i];
+    for (ushort i = lane; i < NV; i += LANES) {
+        k.arm[i] = dofp[w * 3 * NV + NV + i];
+#if F_DIET
+#define FB_QV(i) qvel_io[w * NV + (i)]
+#else
+#define FB_QV(i) er[WS_QV + (i)]
+#endif
+#if F_TGSQ
+        s.qvel[i] = FB_QV(i);
+#else
+        s.qvel[i] = FB_QV(i); s.fsm[i] = er[WS_FSM + i];
+#endif
+        x.v[F_QACC * NV + i] = qacc_ws[w * NV + i];
+    }
+#if !F_MJW
+    for (int e = lane; e < NM; e += LANES) x.H[e] = er[WS_LD + e];
+#endif
+    device const float* cnt = er + WS_META + 2 * CMAX + 2 * NEFCMAX;
+    int ncon = (int)cnt[0], nefc = (int)cnt[2];
+    for (int i = lane; i < ncon; i += LANES) { x.cpair[i] = (short)er[WS_META + i]; x.crow[i] = (crow_t)er[WS_META + CMAX + i]; }
+#if !F_TGSQ
+    for (int r = lane; r < nefc; r += LANES) {
+#if F_DIET
+        int pk = (int)er[WS_META + 2 * CMAX + r];
+        x.rsg[r] = (char)((pk & 7) - 4); x.rdof[r] = (rdof_t)(pk >> 3);
+#else
+        x.rsg[r] = (char)er[WS_META + 2 * CMAX + r]; x.rdof[r] = (rdof_t)er[WS_META + 2 * CMAX + NEFCMAX + r];
+#endif
+    }
+#endif
+    if (lane == 0) { x.ncon = ncon; x.nover = (int)cnt[1]; x.nefc = nefc; x.nsr = (int)cnt[3]; x.nfr = (int)cnt[4]; }
+    BAR;
+    int it = f_newton(lane, k, s, x, er, pf);
+#if F_AUX
+    {
+        // qfrc_constraint minus the dof friction rows' forces (recomputed from the final jaref:
+        // in the squeezed layout the force rows may hold scratch by now).
+        device float* aux = sol + w * AUX_STRIDE + 2 * NV;
+        for (ushort i = lane; i < NV; i += LANES) {
+#if TGSQ
+            aux[i] = x.v[F_MA * NV + i] - er[WS_FSM + i] - x.v[F_GRAD * NV + i];
+#else
+            aux[i] = x.v[F_QFRC * NV + i];
+#endif
+        }
+        BAR;
+        for (int r = lane; r < x.nfr; r += LANES) {
+            float D = XD[r], v = XJA[r], R = XR[r], fl = XFL[r];
+            float f = v <= -R * fl ? fl : (v >= R * fl ? -fl : -D * v);
+            aux[RDOF(r)] -= RSG(r) * f;
+        }
+        BAR;
+#if F_EXP
+        // Contact groups: count and world force (final solver forces, from jaref), self contacts.
+        device float* ex = sol + w * AUX_STRIDE;
+        float gc[EXP_NGRP + 1], gf[3 * EXP_NGRP + 1];
+        for (int g = 0; g <= EXP_NGRP; g++) gc[g] = 0;
+        for (int g = 0; g <= 3 * EXP_NGRP; g++) gf[g] = 0;
+        float selfc = 0;
+        for (int c = lane; c < x.ncon; c += LANES) {
+            int p = x.cpair[c];
+            if (PAIR_B1[p] != 0) selfc += 1;
+            int g = EXP_GRP_OF_PAIR[p];
+            if (g < 0) continue;
+            gc[g] += 1;
+            int r0 = x.crow[c];
+            if (r0 < 0) continue;
+            int nr = PAIR_CONDIM[p] == 1 ? 1 : 2 * (PAIR_CONDIM[p] - 1);
+            float3 F = float3(0);
+            for (int e = 0; e < nr; e++) {
+                float ja = XJA[r0 + e];
+                F += (ja < 0 ? -XD[r0 + e] * ja : 0.0f) * f_dir(x, er, c, e, pf[p]);
+            }
+            gf[3 * g] += F.x; gf[3 * g + 1] += F.y; gf[3 * g + 2] += F.z;
+        }
+        for (int g = 0; g < EXP_NGRP; g++) {
+            float cnt = team_sum(gc[g]), fx = team_sum(gf[3 * g]), fy = team_sum(gf[3 * g + 1]), fz = team_sum(gf[3 * g + 2]);
+            if (lane == 0) { ex[E_GRP + 4 * g] = cnt; ex[E_GRP + 4 * g + 1] = fx; ex[E_GRP + 4 * g + 2] = fy; ex[E_GRP + 4 * g + 3] = fz; }
+        }
+        float sc = team_sum(selfc);
+        if (lane == 0) ex[E_SELF] = sc;
+#endif
+    }
+#endif
+#if INTEG == 0 && !EULERDAMP
+    // Euler without eulerdamp: MuJoCo (mj_EulerSkip) advances with the solver's qacc directly.
+    for (ushort i = lane; i < NV; i += LANES) s.qacc[i] = x.v[F_QACC * NV + i];
+    BAR;
+#else
+    // qacc = (M + dt*D) \ (qfrc_smooth + qfrc_constraint), M from the workspace, factored in x.H.
+    for (int e = lane; e < NM; e += LANES) x.H[e] = KM[e];
+    BAR;
+#if F_TGSQ
+    // qfrc_constraint = Ma - fsm - grad (grad was last formed from the current qfrc).
+    for (ushort i = lane; i < NV; i += LANES) {
+        x.H[MADR[i]] += er[WS_HD + i];
+        s.qacc[i] = x.v[F_MA * NV + i] - x.v[F_GRAD * NV + i];
+    }
+#else
+    for (ushort i = lane; i < NV; i += LANES) { x.H[MADR[i]] += er[WS_HD + i]; s.qacc[i] = s.fsm[i] + x.v[F_QFRC * NV + i]; }
+#endif
+    BAR;
+    ld_factor(lane, x.H);
+    ld_solve(lane, x.H, s.qacc);
+#endif
+    st_integrate(lane, k, s);
+    for (ushort i = lane; i < NQ; i += LANES) qpos_io[w * NQ + i] = k.qpos[i];
+    for (ushort i = lane; i < NV; i += LANES) { qvel_io[w * NV + i] = s.qvel[i]; qacc_ws[w * NV + i] = x.v[F_QACC * NV + i]; }
+#ifdef F_PAD
+    if (lane == 0 && x.nefc < 0) x.fpad[0] = 1;   // keep the pad allocated
+#endif
+    if (lane == 0) { out[2 * w] = x.nefc; out[2 * w + 1] = it; }
+}
+#endif   // FB

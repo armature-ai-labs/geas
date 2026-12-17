@@ -1,0 +1,13 @@
+name = "XL330 smooth get-up"
+notes = "Progress-only roll-then-kneel get-up plus a 5 rad/s leg-joint speed limit, resumed from the v2 policy (100% from all four poses). Target get-up time 1.5 to 3 s."
+
+[train]
+task = "standup-smooth"
+motor = "xl330"
+learner = "mlx"
+envs = 4096
+iters = 3000
+seed = 42
+lr = 0.001
+save_interval = 250
+resume = "third_party/microduck-replica/software/training/logs/rsl_rl/armature_xl330_standup-roll2_mlx/2026-12-14_22-21-37_studio_67978d9dbd8e/model_6000.npz"

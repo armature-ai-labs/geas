@@ -1,0 +1,1124 @@
+//! `geas`: train, evaluate, export and validate robot policies (Geas, Armature AI Labs).
+//!
+//! First version: one command over the pieces that already work. Training runs the MLX learner
+//! (python/mlx_ppo.py, Apple GPU) or the PyTorch one (python/train.py); evaluation and ONNX export
+//! run the existing PyTorch tools; validation runs the servo-model check and the env smoke test.
+
+use std::fs;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+use anyhow::{bail, Context, Result};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use serde::{Deserialize, Serialize};
+
+mod cloud;
+
+const TASKS: &[&str] = &[
+    "velocity",
+    "standup",
+    "standup-roll",
+    "standup-roll2",
+    "standup-smooth",
+];
+const MOTORS: &[&str] = &["hd1910", "xl330"];
+const REPLICA_TRAINING: &str = "third_party/microduck-replica/software/training";
+const ROBOTS: &str = "third_party/microduck-replica/software/training/src/mjlab_microduck/robot";
+
+#[derive(Parser)]
+#[command(
+    name = "geas",
+    version,
+    about = "Train, evaluate, export and validate robot policies (Geas, Armature AI Labs)"
+)]
+struct Cli {
+    /// Geas workspace folder (default: GEAS_ROOT, else found from the current folder or the geas binary)
+    #[arg(long, global = true)]
+    root: Option<PathBuf>,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Train a policy from a run config (TOML) and/or flags
+    Train(TrainArgs),
+    /// Score a checkpoint in the Rust sim (optionally also the replica sim) and render a replay
+    Eval(EvalArgs),
+    /// Export a checkpoint's actor to ONNX, checked against the PyTorch policy
+    Export(ExportArgs),
+    /// Run the checks: servo models vs the Python reference, and every task on both servos
+    Validate,
+    /// List training runs with their progress
+    Runs {
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// Check the setup: workspace, env library, Python environments, robot files
+    Doctor,
+    /// Serve SmolVLA to LeRobot robot clients (async inference over gRPC), inference on MLX.
+    /// Options go to the server: geas serve --model <folder or HF id> [--port 8080] [--dtype ...]
+    #[command(disable_help_flag = true)]
+    Serve {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Cloud GPUs on your own JarvisLabs account (for `geas train --cloud jarvislabs`)
+    Cloud {
+        #[command(subcommand)]
+        cmd: CloudCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum CloudCmd {
+    /// Give JarvisLabs' CLI your API token (runs `jl setup`; the token stays in jl's config)
+    Login {
+        /// Read the token from stdin (one line) instead of jl's prompt; used by the desktop app
+        #[arg(long)]
+        token_stdin: bool,
+    },
+    /// Account balance and any Geas instances still running
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// GPU containers with price, vCPUs and the estimated time and cost of a training run
+    Gpus {
+        #[arg(long, default_value_t = 3000)]
+        iters: u32,
+        #[arg(long, default_value_t = 4096)]
+        envs: u32,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Destroy an instance (stops its billing)
+    Destroy { id: i64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+enum Learner {
+    /// MLX on the Apple GPU (default on macOS)
+    Mlx,
+    /// rsl_rl PPO in PyTorch (MPS, CUDA or CPU)
+    Torch,
+}
+
+/// The [train] table of a run config. Every field can also be given as a flag, which wins.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrainCfg {
+    task: Option<String>,
+    motor: Option<String>,
+    learner: Option<Learner>,
+    envs: Option<u32>,
+    iters: Option<u32>,
+    seed: Option<u64>,
+    lr: Option<f64>,
+    save_interval: Option<u32>,
+    /// Relative paths in a config file are relative to the workspace folder.
+    resume: Option<PathBuf>,
+    out: Option<PathBuf>,
+    /// Physics backend: "cpu" (MuJoCo C, default) or "gpu" (Geas GPU physics, macOS, MLX learner)
+    physics: Option<String>,
+    /// Train on a cloud GPU instead of this machine: "jarvislabs" (your own account and API token)
+    cloud: Option<String>,
+    /// Cloud GPU type (default L4: 28 vCPUs, the best value for our CPU physics)
+    gpu: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunConfig {
+    name: Option<String>,
+    notes: Option<String>,
+    #[serde(default)]
+    train: TrainCfg,
+}
+
+#[derive(Args)]
+struct TrainArgs {
+    /// Run config (TOML with a [train] table), e.g. configs/xl330-standup-smooth.toml
+    config: Option<PathBuf>,
+    #[arg(long)]
+    task: Option<String>,
+    #[arg(long)]
+    motor: Option<String>,
+    #[arg(long, value_enum)]
+    learner: Option<Learner>,
+    /// Parallel simulated robots
+    #[arg(long)]
+    envs: Option<u32>,
+    /// Training iterations (24 steps per robot each)
+    #[arg(long)]
+    iters: Option<u32>,
+    #[arg(long)]
+    seed: Option<u64>,
+    #[arg(long)]
+    lr: Option<f64>,
+    #[arg(long)]
+    save_interval: Option<u32>,
+    /// Checkpoint to continue from (.npz for MLX, .pt for PyTorch)
+    #[arg(long)]
+    resume: Option<PathBuf>,
+    /// Output folder (default runs/<time>_<learner>_<task>_<motor>_<envs>)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Physics backend: cpu (MuJoCo C) or gpu (Geas GPU physics on the Apple GPU)
+    #[arg(long)]
+    physics: Option<String>,
+    /// Train on a cloud GPU with your own account: jarvislabs. Set the API token first with
+    /// `geas cloud login` or the JL_API_KEY environment variable.
+    #[arg(long)]
+    cloud: Option<String>,
+    /// Cloud GPU type (see `geas cloud gpus`; default L4)
+    #[arg(long)]
+    gpu: Option<String>,
+    /// Cloud: stop, download and destroy the instance after this many hours
+    #[arg(long, default_value_t = 4.0)]
+    max_hours: f64,
+    /// Cloud: do not ask before creating the instance
+    #[arg(long)]
+    yes: bool,
+    /// Cloud: leave the instance running after the run (it keeps billing)
+    #[arg(long)]
+    keep: bool,
+    /// Cloud: use a spot instance (about a third cheaper; JarvisLabs can take it back, and Geas then
+    /// resumes on a new one from the last checkpoint it downloaded)
+    #[arg(long)]
+    spot: bool,
+    /// Cloud: new instances to try after a spot instance is taken back
+    #[arg(long, default_value_t = 3)]
+    spot_retries: u32,
+    /// Print the resolved config and command without running
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(Args)]
+struct EvalArgs {
+    /// Checkpoint (model_N.pt, or model_N.npz from an MLX run)
+    checkpoint: PathBuf,
+    /// Task (default: read from the run folder)
+    #[arg(long)]
+    task: Option<String>,
+    /// Servo model (default: read from the run folder)
+    #[arg(long)]
+    motor: Option<String>,
+    /// Output folder (default <run>/eval_<checkpoint>)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Also score in the replica's mjlab sim (slower)
+    #[arg(long)]
+    replica: bool,
+    #[arg(long, default_value_t = 64)]
+    envs: u32,
+}
+
+#[derive(Args)]
+struct ExportArgs {
+    /// Checkpoint (model_N.pt, or model_N.npz from an MLX run)
+    checkpoint: PathBuf,
+    #[arg(long)]
+    task: Option<String>,
+    #[arg(long)]
+    motor: Option<String>,
+    /// ONNX file to write (default <run>/<checkpoint>.onnx); with --duck, the package zip
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Build a model package for the Armature Duck 2.0 (HD-1910) Studio import, checked first
+    #[arg(long)]
+    duck: bool,
+    /// Model name shown in the duck's Studio (with --duck)
+    #[arg(long)]
+    name: Option<String>,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let result = find_root(cli.root.clone()).and_then(|root| match cli.cmd {
+        Cmd::Train(a) => train(&root, a),
+        Cmd::Eval(a) => eval(&root, a),
+        Cmd::Export(a) => export(&root, a),
+        Cmd::Validate => validate(&root),
+        Cmd::Runs { limit } => runs(&root, limit),
+        Cmd::Doctor => doctor(&root),
+        Cmd::Serve { args } => serve(&root, args),
+        Cmd::Cloud { cmd } => match cmd {
+            CloudCmd::Login { token_stdin: true } => cloud::login_stdin(),
+            CloudCmd::Login { token_stdin: false } => cloud::login(),
+            CloudCmd::Status { json: true } => cloud::status_json(),
+            CloudCmd::Status { json: false } => cloud::status(),
+            CloudCmd::Gpus { iters, envs, json: true } => cloud::gpus_json(iters, envs),
+            CloudCmd::Gpus { iters, envs, json: false } => cloud::gpus(iters, envs),
+            CloudCmd::Destroy { id } => cloud::destroy(id),
+        },
+    });
+    match result {
+        Ok(code) => ExitCode::from(code),
+        Err(e) => {
+            eprintln!("geas: {e:#}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+// ---------- workspace and tools ----------
+
+fn find_root(given: Option<PathBuf>) -> Result<PathBuf> {
+    let is_root = |p: &Path| p.join("crates/geas-core/Cargo.toml").is_file();
+    if let Some(r) = given.or_else(|| std::env::var_os("GEAS_ROOT").map(PathBuf::from)) {
+        if !is_root(&r) {
+            bail!(
+                "{} is not a Geas workspace (no crates/geas-core)",
+                r.display()
+            );
+        }
+        return Ok(r.canonicalize()?);
+    }
+    let starts = [std::env::current_dir().ok(), std::env::current_exe().ok()];
+    for start in starts.into_iter().flatten() {
+        if let Some(r) = start.ancestors().find(|a| is_root(a)) {
+            return Ok(r.to_path_buf());
+        }
+    }
+    bail!("could not find the Geas workspace; run inside it, pass --root or set GEAS_ROOT")
+}
+
+fn env_path(vars: &[&str]) -> Option<PathBuf> {
+    vars.iter()
+        .find_map(|v| std::env::var_os(v).map(PathBuf::from))
+}
+
+fn mlx_python(root: &Path) -> PathBuf {
+    env_path(&["GEAS_MLX_PYTHON"]).unwrap_or_else(|| root.join(".venv-mlx/bin/python"))
+}
+
+fn torch_python(root: &Path) -> PathBuf {
+    env_path(&["GEAS_TORCH_PYTHON", "ARMATURE_TORCH_PYTHON"])
+        .unwrap_or_else(|| root.join(REPLICA_TRAINING).join(".venv/bin/python"))
+}
+
+/// A Python with numpy for the smoke test: GEAS_PYTHON, else the MLX venv, else python3.
+fn numpy_python(root: &Path) -> PathBuf {
+    env_path(&["GEAS_PYTHON"]).unwrap_or_else(|| {
+        let p = mlx_python(root);
+        if p.is_file() {
+            p
+        } else {
+            PathBuf::from("python3")
+        }
+    })
+}
+
+fn exe_dir() -> Result<PathBuf> {
+    Ok(std::env::current_exe()?
+        .parent()
+        .context("geas binary has no folder")?
+        .to_path_buf())
+}
+
+fn core_lib_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "libgeas_core.dylib"
+    } else if cfg!(windows) {
+        "geas_core.dll"
+    } else {
+        "libgeas_core.so"
+    }
+}
+
+fn need_file(p: &Path, what: &str, fix: &str) -> Result<()> {
+    if !p.exists() {
+        bail!("{what} not found at {}\n  fix: {fix}", p.display());
+    }
+    Ok(())
+}
+
+fn check_choice(kind: &str, v: &str, allowed: &[&str]) -> Result<()> {
+    if !allowed.contains(&v) {
+        bail!("unknown {kind} '{v}' (use one of: {})", allowed.join(", "));
+    }
+    Ok(())
+}
+
+fn show(cmd: &Command) -> String {
+    let mut s = cmd.get_program().to_string_lossy().into_owned();
+    for a in cmd.get_args() {
+        let a = a.to_string_lossy();
+        if a.contains(' ') {
+            s += &format!(" '{a}'")
+        } else {
+            s += &format!(" {a}")
+        }
+    }
+    s
+}
+
+fn run(cmd: &mut Command) -> Result<u8> {
+    let status = cmd
+        .status()
+        .with_context(|| format!("could not start {}", show(cmd)))?;
+    Ok(status.code().map(|c| c.clamp(0, 255) as u8).unwrap_or(1))
+}
+
+/// Flag paths are relative to the current folder; child tools may run elsewhere, so make them absolute.
+fn abs(p: PathBuf) -> PathBuf {
+    if p.is_absolute() {
+        p
+    } else {
+        std::env::current_dir().map(|d| d.join(&p)).unwrap_or(p)
+    }
+}
+
+fn git_commit(root: &Path) -> Option<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--short", "HEAD"])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+// ---------- train ----------
+
+fn train(root: &Path, a: TrainArgs) -> Result<u8> {
+    let mut file = RunConfig::default();
+    if let Some(p) = &a.config {
+        let text = fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?;
+        file = toml::from_str(&text).with_context(|| format!("parsing {}", p.display()))?;
+        // Relative paths in a config file are relative to the workspace.
+        for path in [&mut file.train.resume, &mut file.train.out]
+            .into_iter()
+            .flatten()
+        {
+            if path.is_relative() {
+                *path = root.join(&*path);
+            }
+        }
+    }
+    let f = file.train;
+    let cloud_on = a.cloud.clone().or(f.cloud.clone());
+    let default_learner = if cloud_on.is_some() {
+        Learner::Torch
+    } else if cfg!(target_os = "macos") {
+        Learner::Mlx
+    } else {
+        Learner::Torch
+    };
+    let c = TrainCfg {
+        task: a.task.or(f.task),
+        motor: a.motor.or(f.motor),
+        // A cloud run uses the PyTorch learner and CPU physics whatever the config file says
+        // (it was written for this Mac); flags still win, and are checked below.
+        learner: Some(
+            a.learner
+                .or(if cloud_on.is_some() { None } else { f.learner })
+                .unwrap_or(default_learner),
+        ),
+        envs: Some(a.envs.or(f.envs).unwrap_or(4096)),
+        iters: Some(a.iters.or(f.iters).unwrap_or(1000)),
+        seed: Some(a.seed.or(f.seed).unwrap_or(42)),
+        lr: Some(a.lr.or(f.lr).unwrap_or(1e-3)),
+        save_interval: Some(a.save_interval.or(f.save_interval).unwrap_or(250)),
+        resume: a.resume.map(abs).or(f.resume),
+        physics: Some(
+            a.physics
+                .or(if cloud_on.is_some() { None } else { f.physics })
+                .unwrap_or_else(|| "cpu".into()),
+        ),
+        out: a.out.map(abs).or(f.out),
+        cloud: cloud_on.clone(),
+        gpu: if cloud_on.is_some() { Some(a.gpu.clone().or(f.gpu.clone()).unwrap_or_else(|| "L4".into())) } else { None },
+    };
+    let task = c
+        .task
+        .clone()
+        .context("no task: give --task or set task in the config")?;
+    let motor = c
+        .motor
+        .clone()
+        .context("no servo model: give --motor or set motor in the config")?;
+    check_choice("task", &task, TASKS)?;
+    check_choice("motor", &motor, MOTORS)?;
+    let learner = c.learner.unwrap();
+    if let Some(r) = &c.resume {
+        need_file(r, "resume checkpoint", "check the path")?;
+    }
+    let lname = match (&c.cloud, learner) {
+        (Some(_), _) => format!("jarvislabs-{}", c.gpu.clone().unwrap_or_default().to_lowercase()),
+        (None, Learner::Mlx) => "mlx".to_string(),
+        (None, Learner::Torch) => "torch".to_string(),
+    };
+    let out = c.out.clone().unwrap_or_else(|| {
+        let t = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
+        root.join("runs")
+            .join(format!("{t}_{lname}_{task}_{motor}_{}", c.envs.unwrap()))
+    });
+
+    let (py, script) = match learner {
+        Learner::Mlx => (mlx_python(root), root.join("python/mlx_ppo.py")),
+        Learner::Torch => (torch_python(root), root.join("python/train.py")),
+    };
+    let mut cmd = Command::new(&py);
+    cmd.arg(&script)
+        .args(["--task", &task, "--motor", &motor])
+        .args([
+            "--envs",
+            &c.envs.unwrap().to_string(),
+            "--iters",
+            &c.iters.unwrap().to_string(),
+        ])
+        .args([
+            "--seed",
+            &c.seed.unwrap().to_string(),
+            "--lr",
+            &c.lr.unwrap().to_string(),
+        ])
+        .args(["--save-interval", &c.save_interval.unwrap().to_string()])
+        .arg("--log-dir")
+        .arg(&out);
+    if learner == Learner::Mlx {
+        cmd.arg("--torch-checkpoints").current_dir(root);
+    } else {
+        cmd.current_dir(root.join(REPLICA_TRAINING));
+    }
+    if let Some(r) = &c.resume {
+        cmd.arg("--resume").arg(r);
+    }
+    let physics = c.physics.clone().unwrap();
+    check_choice("physics", &physics, &["cpu", "gpu"])?;
+    if let Some(p) = &c.cloud {
+        check_choice("cloud", p, &["jarvislabs"])?;
+        if learner != Learner::Torch {
+            bail!("--cloud trains with the PyTorch learner on CUDA (use --learner torch or leave it out)");
+        }
+        if physics != "cpu" {
+            bail!("--cloud uses MuJoCo C physics on the box's CPU cores (Geas GPU physics needs an Apple GPU)");
+        }
+        if let Some(r) = &c.resume {
+            if r.extension().and_then(|e| e.to_str()) != Some("pt") {
+                bail!("--cloud resumes from a PyTorch checkpoint (model_N.pt), not {}", r.display());
+            }
+        }
+    }
+    if physics == "gpu" {
+        if learner != Learner::Mlx {
+            anyhow::bail!("--physics gpu needs the MLX learner (Geas GPU physics is macOS only)");
+        }
+        cmd.args(["--physics", "gpu"]);
+    }
+
+    let resolved = RunConfig {
+        name: file.name,
+        notes: file.notes,
+        train: TrainCfg {
+            out: Some(out.clone()),
+            ..c.clone()
+        },
+    };
+    let record = format!(
+        "# Written by geas {} at {} (workspace commit {})\n# command: {}\n{}",
+        env!("CARGO_PKG_VERSION"),
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S %z"),
+        git_commit(root).unwrap_or_else(|| "unknown".into()),
+        show(&cmd),
+        toml::to_string_pretty(&resolved)?
+    );
+    if a.dry_run {
+        println!("{record}");
+        return Ok(0);
+    }
+    if c.cloud.is_some() {
+        // python/train.py's arguments as above, without the local paths (the box sets them).
+        let targs: Vec<String> = vec![
+            "--task".into(), task.clone(), "--motor".into(), motor.clone(),
+            "--envs".into(), c.envs.unwrap().to_string(), "--iters".into(), c.iters.unwrap().to_string(),
+            "--seed".into(), c.seed.unwrap().to_string(), "--lr".into(), c.lr.unwrap().to_string(),
+            "--save-interval".into(), c.save_interval.unwrap().to_string(),
+        ];
+        fs::create_dir_all(&out)?;
+        fs::write(out.join("geas.toml"), &record)?;
+        println!("geas: training {task} on {motor} on a JarvisLabs GPU, output {}", out.display());
+        return cloud::train_jarvislabs(
+            root,
+            &out,
+            &targs,
+            c.iters.unwrap(),
+            c.envs.unwrap(),
+            &cloud::CloudOpts {
+                gpu: c.gpu.clone().unwrap(),
+                max_hours: a.max_hours,
+                yes: a.yes,
+                keep: a.keep,
+                spot: a.spot,
+                spot_retries: a.spot_retries,
+                resume: c.resume.clone(),
+            },
+        );
+    }
+    need_file(&py, "Python for this learner", match learner {
+        Learner::Mlx => "uv venv .venv-mlx --python 3.12 && uv pip install --python .venv-mlx/bin/python mlx numpy",
+        Learner::Torch => "cd third_party/microduck-replica/software/training && uv sync",
+    })?;
+    fs::create_dir_all(&out)?;
+    fs::write(out.join("geas.toml"), &record)?;
+    println!(
+        "geas: training {task} on {motor} with {lname}, output {}",
+        out.display()
+    );
+    run(&mut cmd)
+}
+
+// ---------- serve ----------
+
+fn serve_python(root: &Path) -> PathBuf {
+    env_path(&["GEAS_SERVE_PYTHON"]).unwrap_or_else(|| root.join(".venv-serve/bin/python"))
+}
+
+/// `python -m geas_vla.serve` from the serving environment (MLX + LeRobot's protocol classes).
+fn serve(root: &Path, mut args: Vec<String>) -> Result<u8> {
+    let py = serve_python(root);
+    need_file(
+        &py,
+        "Python for geas serve",
+        "uv venv .venv-serve --python 3.12 && uv pip install --python .venv-serve/bin/python \"lerobot[async]==0.6.1\" mlx tokenizers huggingface_hub",
+    )?;
+    // Checkpoints by name from the models folder next to the workspace, unless given.
+    let models = root.parent().map(|p| p.join("models"));
+    if !args.iter().any(|a| a == "--models-dir") {
+        if let Some(m) = models.filter(|m| m.is_dir()) {
+            args.push("--models-dir".into());
+            args.push(m.to_string_lossy().into_owned());
+        }
+    }
+    let mut cmd = Command::new(&py);
+    cmd.args(["-m", "geas_vla.serve"]).args(&args).current_dir(root.join("python"));
+    run(&mut cmd)
+}
+
+// ---------- eval and export ----------
+
+/// Task and servo model for a checkpoint: flags, else the run folder's geas.toml or train_cfg.json.
+fn task_motor(
+    ckpt: &Path,
+    task: Option<String>,
+    motor: Option<String>,
+) -> Result<(String, String)> {
+    let (mut t, mut m) = (task, motor);
+    let dir = ckpt.parent().unwrap_or(Path::new("."));
+    if t.is_none() || m.is_none() {
+        if let Ok(text) = fs::read_to_string(dir.join("geas.toml")) {
+            if let Ok(rc) = toml::from_str::<RunConfig>(&text) {
+                t = t.or(rc.train.task);
+                m = m.or(rc.train.motor);
+            }
+        }
+    }
+    if t.is_none() || m.is_none() {
+        if let Ok(text) = fs::read_to_string(dir.join("train_cfg.json")) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                let get = |k: &str| v["args"][k].as_str().map(String::from);
+                t = t.or(get("task"));
+                m = m.or(get("motor"));
+            }
+        }
+    }
+    let t = t.context(
+        "task unknown: give --task (no geas.toml or train_cfg.json next to the checkpoint)",
+    )?;
+    let m = m.context("servo model unknown: give --motor")?;
+    check_choice("task", &t, TASKS)?;
+    check_choice("motor", &m, MOTORS)?;
+    Ok((t, m))
+}
+
+/// The PyTorch checkpoint for `ckpt`: itself, the .pt next to an .npz, or a fresh conversion.
+fn torch_checkpoint(root: &Path, ckpt: &Path, task: &str, motor: &str) -> Result<PathBuf> {
+    need_file(ckpt, "checkpoint", "check the path")?;
+    if ckpt.extension().and_then(|e| e.to_str()) != Some("npz") {
+        return Ok(ckpt.to_path_buf());
+    }
+    let pt = ckpt.with_extension("pt");
+    if pt.is_file() {
+        return Ok(pt);
+    }
+    println!("geas: converting {} to PyTorch", ckpt.display());
+    let code = run(Command::new(torch_python(root))
+        .arg(root.join("python/mlx_to_torch.py"))
+        .arg(ckpt)
+        .args(["--task", task, "--motor", motor])
+        .current_dir(root.join(REPLICA_TRAINING)))?;
+    if code != 0 || !pt.is_file() {
+        bail!("conversion to {} failed", pt.display());
+    }
+    Ok(pt)
+}
+
+fn eval(root: &Path, mut a: EvalArgs) -> Result<u8> {
+    a.checkpoint = abs(a.checkpoint);
+    a.out = a.out.map(abs);
+    let (task, motor) = task_motor(&a.checkpoint, a.task, a.motor)?;
+    need_file(
+        &torch_python(root),
+        "PyTorch Python (replica env)",
+        "cd third_party/microduck-replica/software/training && uv sync",
+    )?;
+    let pt = torch_checkpoint(root, &a.checkpoint, &task, &motor)?;
+    let stem = pt.file_stem().unwrap().to_string_lossy().into_owned();
+    let out = a
+        .out
+        .unwrap_or_else(|| pt.parent().unwrap().join(format!("eval_{stem}")));
+    let mut cmd = Command::new(torch_python(root));
+    cmd.arg(root.join("python/studio_eval.py"))
+        .args([
+            "--task",
+            &task,
+            "--motor",
+            &motor,
+            "--envs",
+            &a.envs.to_string(),
+        ])
+        .arg("--checkpoint")
+        .arg(&pt)
+        .arg("--output-dir")
+        .arg(&out)
+        .current_dir(root.join(REPLICA_TRAINING));
+    if a.replica {
+        cmd.arg("--replica");
+    }
+    println!(
+        "geas: evaluating {stem} ({task}, {motor}), output {}",
+        out.display()
+    );
+    run(&mut cmd)
+}
+
+fn export(root: &Path, mut a: ExportArgs) -> Result<u8> {
+    a.checkpoint = abs(a.checkpoint);
+    a.out = a.out.map(abs);
+    let (task, motor) = task_motor(&a.checkpoint, a.task, a.motor)?;
+    need_file(
+        &torch_python(root),
+        "PyTorch Python (replica env)",
+        "cd third_party/microduck-replica/software/training && uv sync",
+    )?;
+    if a.duck && motor != "hd1910" {
+        bail!("the Armature Duck 2.0 runs HD-1910 servos; this checkpoint was trained for {motor}");
+    }
+    let pt = torch_checkpoint(root, &a.checkpoint, &task, &motor)?;
+    let stem = pt.file_stem().unwrap().to_string_lossy().into_owned();
+    let onnx = if a.duck {
+        pt.parent()
+            .unwrap()
+            .join(format!("duck_{stem}"))
+            .join("policy.onnx")
+    } else {
+        a.out.clone().unwrap_or_else(|| pt.with_extension("onnx"))
+    };
+    println!("geas: exporting {} to {}", pt.display(), onnx.display());
+    let code = run(Command::new(torch_python(root))
+        .arg(root.join("python/export_onnx.py"))
+        .args(["--task", &task, "--motor", &motor])
+        .arg("--checkpoint")
+        .arg(&pt)
+        .arg("--onnx-file")
+        .arg(&onnx)
+        .current_dir(root.join(REPLICA_TRAINING)))?;
+    if code != 0 || !a.duck {
+        return Ok(code);
+    }
+    let zip = a
+        .out
+        .unwrap_or_else(|| pt.parent().unwrap().join(format!("{stem}-{task}-duck.zip")));
+    let mut cmd = Command::new(torch_python(root));
+    cmd.arg(root.join("python/duck_package.py"))
+        .arg("--onnx")
+        .arg(&onnx)
+        .args([
+            "--task",
+            &task,
+            "--motor",
+            &motor,
+            "--checkpoint",
+            &pt.file_name().unwrap().to_string_lossy(),
+        ])
+        .arg("--out")
+        .arg(&zip)
+        .current_dir(root);
+    if let Some(n) = &a.name {
+        cmd.args(["--name", n]);
+    }
+    println!("geas: packaging for the duck: {}", zip.display());
+    run(&mut cmd)
+}
+
+// ---------- validate ----------
+
+fn validate(root: &Path) -> Result<u8> {
+    let bin = exe_dir()?;
+    let bam = bin.join(if cfg!(windows) {
+        "bam_check.exe"
+    } else {
+        "bam_check"
+    });
+    let lib = bin.join(core_lib_name());
+    need_file(&bam, "bam_check", "cargo build --release --workspace")?;
+    need_file(
+        &lib,
+        "geas-core library",
+        "cargo build --release --workspace",
+    )?;
+    need_file(
+        &root.join(ROBOTS),
+        "microDuck robot files",
+        "fetch the replica into third_party/microduck-replica",
+    )?;
+    let robots = root.join(ROBOTS);
+    let checks: Vec<(&str, Command)> = vec![
+        ("L1 servo model HD-1910 vs Python BAM", {
+            let mut c = Command::new(&bam);
+            c.arg(robots.join("hd1910/1910_m6.json"))
+                .arg(root.join("tests/data/bam_ref_hd1910.json"));
+            c
+        }),
+        ("L1 servo model XL330 vs Python BAM", {
+            let mut c = Command::new(&bam);
+            c.arg(root.join("params/xl330_m6.json"))
+                .arg(root.join("tests/data/bam_ref_xl330.json"));
+            c
+        }),
+        ("L2 every task on both servos (smoke)", {
+            let mut c = Command::new(numpy_python(root));
+            c.arg(root.join("tests/smoke_env.py"))
+                .env("GEAS_CORE_LIB", &lib)
+                .current_dir(root);
+            c
+        }),
+    ];
+    let mut failed = 0;
+    let mut report = Vec::new();
+    for (name, mut cmd) in checks {
+        println!("\n== {name}");
+        let ok = run(&mut cmd).map(|c| c == 0).unwrap_or_else(|e| {
+            eprintln!("{e:#}");
+            false
+        });
+        failed += usize::from(!ok);
+        report.push((name, ok));
+    }
+    // L0 for the Apple GPU engine vs MuJoCo C (skipped without Metal): phase 0 kinematics + mass
+    // matrix, phase 1a contact-free step, phase 1b collisions and constraint rows, phase 1c Newton
+    // solver and the full step with contacts.
+    let hum = root
+        .join("crates/geas-gpu/models/humanoid.xml")
+        .to_string_lossy()
+        .to_string();
+    let hum_args = |a: &[&str]| -> Vec<String> {
+        let mut v: Vec<String> = vec![
+            "--model".into(),
+            hum.clone(),
+            "--variant".into(),
+            "raw".into(),
+            "--z".into(),
+            "0.1,1.3".into(),
+        ];
+        v.extend(a.iter().map(|x| x.to_string()));
+        v
+    };
+    let mut gpu_checks: Vec<(&str, &str, Vec<String>)> = [
+        (
+            "gpu_check",
+            "L0 GPU kinematics + mass matrix vs MuJoCo C",
+            vec!["--worlds", "", "--check", "256"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        ),
+        (
+            "step_check",
+            "L0 GPU contact-free step vs MuJoCo C",
+            vec!["--worlds", "", "--check", "128"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        ),
+        (
+            "cons_check",
+            "L0 GPU collisions + constraint rows vs MuJoCo C",
+            vec!["--check", "512"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        ),
+        (
+            "solve_check",
+            "L0 GPU Newton constraint solver vs MuJoCo C",
+            vec!["--check", "512"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        ),
+        (
+            "full_check",
+            "L0 GPU full step with contacts (first single kernel) vs MuJoCo C",
+            vec!["--worlds", "", "--check", "512", "--single"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        ),
+        (
+            "full_check",
+            "L0 GPU split step (pre + solver kernels) vs MuJoCo C",
+            vec!["--worlds", "", "--check", "512", "--split"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        ),
+    ]
+    .into_iter()
+    .collect();
+    gpu_checks.push((
+        "cons_check",
+        "L0 GPU humanoid collisions (spheres, capsules, self contacts) vs MuJoCo C",
+        hum_args(&["--check", "512"]),
+    ));
+    gpu_checks.push((
+        "solve_check",
+        "L0 GPU humanoid Newton solver (dense Hessian) vs MuJoCo C",
+        hum_args(&["--check", "512"]),
+    ));
+    gpu_checks.push((
+        "full_check",
+        "L0 GPU humanoid full step (first single kernel) vs MuJoCo C",
+        hum_args(&["--worlds", "", "--check", "512", "--single"]),
+    ));
+    gpu_checks.push((
+        "full_check",
+        "L0 GPU humanoid split step (pre + dense solver kernels) vs MuJoCo C",
+        hum_args(&["--worlds", "", "--check", "512", "--split"]),
+    ));
+    gpu_checks.push((
+        "full_check",
+        "L0 GPU fused one-kernel step (microDuck) vs MuJoCo C",
+        ["--worlds", "", "--check", "512", "--fused"]
+            .iter()
+            .map(|x| x.to_string())
+            .collect(),
+    ));
+    gpu_checks.push((
+        "full_check",
+        "L0 GPU fused one-kernel step (humanoid) vs MuJoCo C",
+        hum_args(&["--worlds", "", "--check", "512", "--fused"]),
+    ));
+    gpu_checks.push((
+        "full_check",
+        "L0 GPU v4-shape two-kernel step, the default (microDuck) vs MuJoCo C",
+        ["--worlds", "", "--check", "512", "--v4"]
+            .iter()
+            .map(|x| x.to_string())
+            .collect(),
+    ));
+    gpu_checks.push((
+        "full_check",
+        "L0 GPU v4-shape two-kernel step, the default (humanoid) vs MuJoCo C",
+        hum_args(&["--worlds", "", "--check", "512", "--v4"]),
+    ));
+    gpu_checks.push((
+        "full_check",
+        "L0 GPU v4-shape step with MuJoCo C's solver start (microDuck) vs MuJoCo C",
+        ["--worlds", "", "--check", "512", "--v4", "--mjc-start"]
+            .iter()
+            .map(|x| x.to_string())
+            .collect(),
+    ));
+    gpu_checks.push((
+        "full_check",
+        "L0 GPU v4-shape step with MuJoCo C's solver start (humanoid) vs MuJoCo C",
+        hum_args(&["--worlds", "", "--check", "512", "--v4", "--mjc-start"]),
+    ));
+    gpu_checks.push((
+        "servo_check",
+        "L0 GPU servo model (BAM M6, HD-1910 and XL330) vs the CPU servo model",
+        vec!["--worlds".to_string(), "4096".to_string()],
+    ));
+    gpu_checks.push((
+        "sens_check",
+        "L0 GPU reward sensors and accelerations with body randomisation vs MuJoCo C",
+        vec!["--envs".to_string(), "1024".to_string()],
+    ));
+    gpu_checks.push((
+        "mm_check",
+        "L0 GPU mesh-mesh self collisions (GJK, EPA, multi-contact) vs MuJoCo C",
+        vec!["--check".to_string(), "4096".to_string()],
+    ));
+
+    let mut gpu_report = Vec::new();
+    for (exe, gpu_name, gargs) in &gpu_checks {
+        let gpu = bin.join(if cfg!(windows) {
+            format!("{exe}.exe")
+        } else {
+            exe.to_string()
+        });
+        println!("\n== {gpu_name}");
+        let gpu_result = if gpu.is_file() {
+            match Command::new(&gpu).args(gargs.iter()).output() {
+                Ok(o) => {
+                    let out = String::from_utf8_lossy(&o.stdout);
+                    print!("{out}");
+                    if out.contains("SKIP") && !out.contains("PASS") {
+                        "SKIP"
+                    } else if o.status.success() {
+                        "PASS"
+                    } else {
+                        "FAIL"
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    "FAIL"
+                }
+            }
+        } else {
+            println!("{exe} not built (cargo build --release --workspace)");
+            "SKIP"
+        };
+        failed += usize::from(gpu_result == "FAIL");
+        gpu_report.push((gpu_result, gpu_name));
+    }
+    println!(
+        "\nGeas validation ({})",
+        git_commit(root).unwrap_or_else(|| "no git".into())
+    );
+    for (name, ok) in &report {
+        println!("  {}  {name}", if *ok { "PASS" } else { "FAIL" });
+    }
+    for (r, n) in &gpu_report {
+        println!("  {r}  {n}");
+    }
+    Ok(if failed == 0 { 0 } else { 1 })
+}
+
+// ---------- runs and doctor ----------
+
+/// Last `n` bytes of a file as text.
+fn tail(p: &Path, n: u64) -> Option<String> {
+    let mut f = fs::File::open(p).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(n))).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn runs(root: &Path, limit: usize) -> Result<u8> {
+    let dir = root.join("runs");
+    let mut items: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(&dir)
+        .with_context(|| format!("reading {}", dir.display()))?
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| {
+            let p = e.path();
+            let log = p.join("train.log");
+            let m = log
+                .metadata()
+                .or_else(|_| e.metadata())
+                .ok()?
+                .modified()
+                .ok()?;
+            Some((m, p))
+        })
+        .collect();
+    items.sort_by(|x, y| y.0.cmp(&x.0));
+    println!(
+        "{:<58} {:>13} {:>8}  {}",
+        "run", "iteration", "reward", "updated"
+    );
+    for (t, p) in items.into_iter().take(limit) {
+        let log = ["train.log", "train_log.txt"]
+            .iter()
+            .map(|n| p.join(n))
+            .find(|x| x.is_file());
+        // A live run only touches its log, so the log's time is the run's last update.
+        let t = log
+            .as_ref()
+            .and_then(|l| l.metadata().ok()?.modified().ok())
+            .unwrap_or(t);
+        let text = log.and_then(|l| tail(&l, 16_384)).unwrap_or_default();
+        let it = text.lines().rev().find_map(|l| {
+            l.trim()
+                .strip_prefix("Learning iteration ")
+                .map(str::to_string)
+        });
+        let rew = text.lines().rev().find_map(|l| {
+            l.trim()
+                .strip_prefix("Mean reward:")
+                .map(|s| s.trim().to_string())
+        });
+        let when: chrono::DateTime<chrono::Local> = t.into();
+        println!(
+            "{:<58} {:>13} {:>8}  {}",
+            p.file_name().unwrap().to_string_lossy(),
+            it.unwrap_or_else(|| "-".into()),
+            rew.unwrap_or_else(|| "-".into()),
+            when.format("%d %b %H:%M")
+        );
+    }
+    Ok(0)
+}
+
+fn doctor(root: &Path) -> Result<u8> {
+    let mark = |ok: bool| if ok { "ok  " } else { "MISS" };
+    println!(
+        "geas {}  workspace {} (commit {})",
+        env!("CARGO_PKG_VERSION"),
+        root.display(),
+        git_commit(root).unwrap_or_else(|| "-".into())
+    );
+    let bin = exe_dir()?;
+    let lib = bin.join(core_lib_name());
+    println!(
+        "{} geas-core library   {}",
+        mark(lib.is_file()),
+        lib.display()
+    );
+    let mlx = mlx_python(root);
+    let mlx_v = Command::new(&mlx)
+        .args(["-c", "import mlx.core as mx; print(mx.__version__)"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    println!(
+        "{} MLX Python          {} {}",
+        mark(mlx_v.is_some()),
+        mlx.display(),
+        mlx_v.map(|v| format!("(mlx {v})")).unwrap_or_default()
+    );
+    let tp = torch_python(root);
+    println!(
+        "{} PyTorch Python      {}",
+        mark(tp.is_file()),
+        tp.display()
+    );
+    let robots = root.join(ROBOTS);
+    println!(
+        "{} microDuck robots    {}",
+        mark(robots.is_dir()),
+        robots.display()
+    );
+    let configs = fs::read_dir(root.join("configs"))
+        .map(|d| d.flatten().count())
+        .unwrap_or(0);
+    println!(
+        "{} run configs         {} in configs/",
+        mark(configs > 0),
+        configs
+    );
+    Ok(0)
+}

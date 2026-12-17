@@ -1,0 +1,12 @@
+name = "HD-1910 get-up (replica task)"
+notes = "Replica stand-up task. 100% from every start pose in our sim and the replica sim."
+
+[train]
+task = "standup"
+motor = "hd1910"
+learner = "mlx"
+envs = 4096
+iters = 6000
+seed = 42
+lr = 0.001
+save_interval = 250

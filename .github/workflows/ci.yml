@@ -1,0 +1,64 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Robot models and HD-1910 servo parameters come from the microDuck replica, pinned.
+  REPLICA_REPO: fanhao375/microduck-replica
+  REPLICA_SHA: 034bb0c9a12cd82867e8a00a6d3684e001b37814
+
+jobs:
+  build-test:
+    name: build and test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Fetch the microDuck replica (pinned)
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.REPLICA_REPO }}
+          ref: ${{ env.REPLICA_SHA }}
+          path: third_party/microduck-replica
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build (release)
+        run: cargo build --release --workspace --locked
+
+      - name: Rust tests
+        run: cargo test --release --workspace --locked
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: geas doctor
+        run: |
+          python -m pip install --quiet numpy
+          ./target/release/geas doctor
+
+      - name: geas validate (servo models, every task on both servos)
+        run: ./target/release/geas validate
+
+      - name: geas train config check (dry run)
+        run: |
+          for c in configs/*.toml; do
+            case "$c" in *smooth*) continue;; esac  # resumes from a local checkpoint
+            ./target/release/geas train "$c" --dry-run > /dev/null
+          done

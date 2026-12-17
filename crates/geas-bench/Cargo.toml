@@ -1,0 +1,24 @@
+[package]
+name = "geas-bench"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "Apache-2.0"
+repository = "https://github.com/armature-ai-labs/geas"
+readme = "../../README.md"
+keywords = ["robotics", "mujoco", "benchmark"]
+categories = ["simulation", "science::robotics"]
+description = "Geas benchmark B1: raw batched MuJoCo physics throughput on CPU"
+publish = false
+
+[dependencies]
+# Pinned: mujoco-rs 7.2.0 binds MuJoCo 3.17.0.
+mujoco-rs = { version = "=7.2.0", default-features = false }
+rayon = "1"
+serde_json = "1"
+
+[features]
+# Downloads a hash-checked static MuJoCo 3.17.0 build at compile time (works on macOS arm64).
+# Turn off and set MUJOCO_STATIC_LINK_DIR or MUJOCO_DYNAMIC_LINK_DIR to use your own build.
+default = ["download-mujoco"]
+download-mujoco = ["mujoco-rs/download-static-mujoco"]

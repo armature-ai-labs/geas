@@ -1,0 +1,21 @@
+{
+ "冒烟测试完成（不是训练成品）": "Smoke test complete (not a trained result)",
+ "启动失败": "Failed to start",
+ "子进程失败": "Training process failed",
+ "已停止；保留已保存的检查点": "Stopped; saved checkpoints kept",
+ "已暂停（子进程已确认）": "Paused (confirmed by the process)",
+ "已暂停；仍占用显存和计费资源": "Paused; GPU memory and billing still held",
+ "日志处理失败": "Log processing failed",
+ "服务重启后不恢复旧进程；可从已保存检查点创建新任务。": "A restarted service does not recover old processes; start a new job from a saved checkpoint.",
+ "服务重启，中断的操作不会自动重试。": "The service restarted; the interrupted operation is not retried.",
+ "服务重启，原任务已中断": "Service restarted; the job was interrupted",
+ "正在停止；保留已有检查点": "Stopping; existing checkpoints kept",
+ "演示训练中": "Demo training",
+ "真实训练中": "Training",
+ "训练完成，需评估实际策略": "Training complete; evaluate the policy",
+ "启动子进程": "Starting the process",
+ "进程清理失败，请查看日志；资源仍由本服务保留": "Process cleanup failed; see the log. Resources are still held by this service",
+ "真实训练环境未就绪": "The training environment is not ready",
+ "已有任务占用训练资源；暂停任务仍占用资源。": "Another job is using the training resources; a paused job still holds them.",
+ "请先停止训练，再评估或导出对应模式的检查点。": "Stop training before evaluating or exporting checkpoints."
+}

@@ -1,0 +1,12 @@
+name = "XL330 get-up, roll then kneel (v2)"
+notes = "Progress-only shaping for rolling to a side and tucking the legs. Reached 100% from all four start poses at 6000 iterations (run 67978d9dbd8e, 3 h 46 min on the M2 Max)."
+
+[train]
+task = "standup-roll2"
+motor = "xl330"
+learner = "mlx"
+envs = 4096
+iters = 6000
+seed = 42
+lr = 0.001
+save_interval = 250

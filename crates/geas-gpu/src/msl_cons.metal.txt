@@ -1,0 +1,421 @@
+// SPDX-License-Identifier: Apache-2.0
+// Portions of this file re-implement MuJoCo algorithms (https://github.com/google-deepmind/mujoco),
+// Copyright 2021 DeepMind Technologies Limited, Apache License 2.0. See NOTICE.
+
+#ifndef BARD
+#define BARD simdgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup)
+#endif
+
+#define T_FRIC 0
+#define T_LIM 1
+#define T_CON 2
+
+#define K_PLANE_MESH 0
+#define K_PLANE_SPHERE 1
+#define K_PLANE_CAPSULE 2
+#define K_PLANE_BOX 3
+#define K_SPHERE_SPHERE 4
+#define K_SPHERE_CAPSULE 5
+#define K_CAPSULE_CAPSULE 6
+#define K_MESH_MESH 7
+#ifndef MM_STRIDE
+#define MM_STRIDE 29
+#endif
+
+// Contact list per world, in MuJoCo's pair order, up to CMAX contacts.
+struct CS {
+    float cpos[CMAX * 3], cnorm[CMAX * 3], ctan[CMAX * 3], cdist[CMAX];
+    short cpair[CMAX];
+    short rtype[NEFCMAX];
+    int rid[NEFCMAX];
+    int ncon, nover, nefc;
+};
+// One pair's contacts (up to 4) in thread memory before they are placed in the list.
+struct PC {
+    float3 pos[4], nrm[4], tan[4];
+    float dist[4];
+    int n;
+};
+
+inline void ds3(device float* a, int i, float3 v) { a[3*i] = v.x; a[3*i+1] = v.y; a[3*i+2] = v.z; }
+inline float3 dl3(device const float* a, int i) { return float3(a[3*i], a[3*i+1], a[3*i+2]); }
+inline float3 mv(device const float* V, int i) { return float3(V[3*i], V[3*i+1], V[3*i+2]); }
+inline float3 mulmat(thread const float* R, float3 v) {
+    return float3(R[0]*v.x + R[1]*v.y + R[2]*v.z, R[3]*v.x + R[4]*v.y + R[5]*v.z, R[6]*v.x + R[7]*v.y + R[8]*v.z);
+}
+inline float3 mulmatT(thread const float* R, float3 v) {
+    return float3(R[0]*v.x + R[3]*v.y + R[6]*v.z, R[1]*v.x + R[4]*v.y + R[7]*v.z, R[2]*v.x + R[5]*v.y + R[8]*v.z);
+}
+inline float area4f(device const float* V, device const int* idx, int a, int b, int c, int d) {
+    float3 ca = mv(V, idx[a]) - mv(V, idx[c]);
+    float3 db = mv(V, idx[b]) - mv(V, idx[d]);
+    return 0.5f * length(cross(ca, db));
+}
+// MuJoCo hull4f: prune a face polygon to the maximum-area quadrilateral anchored at vertex a.
+inline int hull4f(thread int* res, device const float* V, device const int* idx, int n, int a) {
+    int b = (a + 1) % n, c = (a + 2) % n, d = (a + 3) % n;
+    res[0] = a; res[1] = b; res[2] = c; res[3] = d;
+    if (n <= 4) return n;
+    float m = area4f(V, idx, a, b, c, d);
+    while (true) {
+        int dn = (d + 1) % n;
+        float mn = area4f(V, idx, a, b, c, dn);
+        if (mn <= m) break;
+        d = dn; m = mn; res[0] = a; res[1] = b; res[2] = c; res[3] = d;
+        while (true) {
+            int cn = (c + 1) % n;
+            mn = area4f(V, idx, a, b, cn, d);
+            if (mn <= m) break;
+            c = cn; m = mn; res[0] = a; res[1] = b; res[2] = c; res[3] = d;
+        }
+        while (true) {
+            int bn = (b + 1) % n;
+            mn = area4f(V, idx, a, bn, c, d);
+            if (mn <= m) break;
+            b = bn; m = mn; res[0] = a; res[1] = b; res[2] = c; res[3] = d;
+        }
+    }
+    return 4;
+}
+inline void pc_add(thread PC& o, float3 pos, float3 nrm, float3 tan, float dist) {
+    o.pos[o.n] = pos; o.nrm[o.n] = nrm; o.tan[o.n] = tan; o.dist[o.n] = dist; o.n++;
+}
+
+// MuJoCo mjc_PlaneConvex (plane geom 1, convex mesh geom 2).
+inline void col_plane_mesh(int p, float3 p1, float3 n, float3 gp, thread const float* R, float mg,
+                           thread PC& o, device const int* MI, device const float* MF) {
+    constant int* H = MESH_H + MESHHDR * PAIR_MESH[p];
+    device const float* V = MF + H[1];
+    int nvert = H[0];
+    float3 ld = mulmatT(R, -n);
+    int vi;
+    if (H[4] >= 0) {
+        // Hill climbing on the convex hull graph from the 3x3x3 extrema seed (cold start).
+        device const int* G = MI + H[4];
+        int nvh = G[0];
+        device const int* edgeadr = G + 2;
+        device const int* gid = G + 2 + nvh;
+        device const int* edges = G + 2 + 2 * nvh;
+        int cx = (ld.x > 0.4f) - (ld.x < -0.4f) + 1;
+        int cy = (ld.y > 0.4f) - (ld.y < -0.4f) + 1;
+        int cz = (ld.z > 0.4f) - (ld.z < -0.4f) + 1;
+        int imax = MI[H[5] + cx * 9 + cy * 3 + cz];
+        float mx = dot(ld, mv(V, gid[imax]));
+        int prev = -1;
+        while (imax != prev) {
+            prev = imax;
+            for (int i = edgeadr[prev]; ; i++) {
+                int sub = edges[i];
+                if (sub < 0) break;
+                float vd = dot(ld, mv(V, gid[sub]));
+                if (vd > mx) { mx = vd; imax = sub; }
+            }
+        }
+        vi = gid[imax];
+    } else {
+        float mx = -FLT_MAX; vi = 0;
+        for (int i = 0; i < nvert; i++) { float vd = dot(ld, mv(V, i)); if (vd > mx) { mx = vd; vi = i; } }
+    }
+    float3 v = gp + mulmat(R, mv(V, vi));
+    float dist = dot(n, v - p1);
+    if (dist > mg) return;
+    pc_add(o, v - 0.5f * dist * n, n, float3(0), dist);
+    if (H[2] > 0) {
+        float3 ln = mulmatT(R, n);
+        int pma = MI[H[6] + vi], pmn = MI[H[7] + vi];
+        device const float* PN = MF + H[3];
+        int best = -1; float bd = 1;
+        for (int i = 0; i < pmn; i++) {
+            int idx = MI[H[8] + pma + i];
+            float nd = dot(mv(PN, idx), ln);
+            if (nd < bd) { bd = nd; best = idx; }
+        }
+        if (best >= 0) {
+            device const int* face = MI + H[11] + MI[H[9] + best];
+            int fn = MI[H[10] + best];
+            int a = 0;
+            for (int i = 0; i < fn; i++) if (face[i] == vi) { a = i; break; }
+            int ind[4];
+            int nh = hull4f(ind, V, face, fn, a);
+            for (int i = 1; i < nh; i++) {
+                float3 pnt = gp + mulmat(R, mv(V, face[ind[i]]));
+                float vd = dot(n, pnt - p1);
+                if (vd > mg || dot(n, pnt - gp) > 0) continue;
+                pc_add(o, pnt - 0.5f * vd * n, n, float3(0), vd);
+            }
+        }
+    }
+}
+// MuJoCo mjraw_PlaneSphere.
+inline void raw_plane_sphere(float3 p1, float3 n, float3 c, float r, float mg, float3 tan, thread PC& o) {
+    float cdist = dot(c - p1, n);
+    if (cdist > mg + r) return;
+    float dist = cdist - r;
+    pc_add(o, c - n * (dist / 2 + r), n, tan, dist);
+}
+// MuJoCo mjraw_SphereSphere (normal from sphere 1 to sphere 2).
+inline void raw_sphere_sphere(float3 c1, float r1, thread const float* R1, float3 c2, float r2, thread const float* R2,
+                              float mg, thread PC& o) {
+    float3 dif = c1 - c2;
+    float d2 = dot(dif, dif), md = mg + r1 + r2;
+    if (d2 > md * md) return;
+    float dist = sqrt(d2) - r1 - r2;
+    float3 nrm = c2 - c1;
+    float len = length(nrm);
+    if (len < 1e-15f) nrm = normalize(cross(float3(R1[2], R1[5], R1[8]), float3(R2[2], R2[5], R2[8])));
+    else nrm = nrm / len;
+    pc_add(o, c1 + nrm * (r1 + dist / 2), nrm, float3(0), dist);
+}
+// MuJoCo mjc_segWeights: closest points on segments AB and CD; returns 1, or 2 when parallel.
+inline void clamp_seg(thread float* w, float s, float t, float s0, float s1) {
+    if (t < 0) { w[0] = clamp(s0, 0.0f, 1.0f); w[1] = 0; }
+    else if (t > 1) { w[0] = clamp(s1, 0.0f, 1.0f); w[1] = 1; }
+    else { w[0] = s; w[1] = t; }
+}
+inline int seg_weights(thread float* w, float3 a, float3 b, float3 c, float3 d) {
+    float3 ab = b - a, cd = d - c, ca = a - c;
+    float d1 = dot(ab, ab), d2 = dot(cd, cd), d3 = dot(cd, ca), d4 = dot(ab, ca), d5 = dot(ab, cd);
+    if (d1 <= 1e-15f && d2 <= 1e-15f) { w[0] = 0; w[1] = 0; return 1; }
+    if (d1 <= 1e-15f) { w[0] = 0; w[1] = clamp(d3 / d2, 0.0f, 1.0f); return 1; }
+    if (d2 <= 1e-15f) { w[0] = clamp(-d4 / d1, 0.0f, 1.0f); w[1] = 0; return 1; }
+    float s0 = -d4 / d1, s1 = (d5 - d4) / d1;
+    float3 cr = cross(ab, cd);
+    float det = dot(cr, cr);
+    if (det > 1e-8f * d1 * d2) {
+        float s = clamp(dot(cr, cross(cd, ca)) / det, 0.0f, 1.0f);
+        clamp_seg(w, s, (d5 * s + d3) / d2, s0, s1);
+        return 1;
+    }
+    clamp_seg(w, 0, d3 / d2, s0, s1);
+    clamp_seg(w + 2, 1, (d5 + d3) / d2, s0, s1);
+    return 2;
+}
+
+// Geom pose (position and rotation matrix) from its body pose and local frame.
+inline float3 geom_pose(threadgroup KS& k, int b, constant float* lp, constant float* lq, int p, thread float* R) {
+    float4 bq = tq(k.xquat, b);
+    q2m(qmul(bq, ld4(lq, p)), R);
+    return tl3(k.xpos, b) + rotq(bq, ld3(lp, p));
+}
+
+// All contacts of pair p.
+inline void collide_pair(int p, threadgroup KS& k, thread PC& o, device const int* MI, device const float* MF,
+                         device const float* mmc = nullptr) {
+    o.n = 0;
+    int kind = PAIR_KIND[p];
+    if (kind == K_MESH_MESH) {
+        // Mesh-mesh contacts were computed by geas_mm for this substep (count, then pos, normal, dist).
+        if (mmc == nullptr) return;
+        device const float* r = mmc + PAIR_MESH[p] * MM_STRIDE;
+        int n = min(4, (int)r[0]);
+        for (int i = 0; i < n; i++) {
+            device const float* c = r + 1 + 7 * i;
+            pc_add(o, float3(c[0], c[1], c[2]), float3(c[3], c[4], c[5]), float3(0), c[6]);
+        }
+        return;
+    }
+    float mg = PAIR_MARGIN[p] + PAIR_GAP[p];
+    float R1[9], R2[9];
+    // Bounding-sphere test first (MuJoCo's rbound check): positions are cheap, rotations are not.
+    if (PAIR_RB[p] > 0) {
+        int b1 = PAIR_B1[p], b2 = PAIR_BODY[p];
+        float3 c1 = tl3(k.xpos, b1) + rotq(tq(k.xquat, b1), ld3(PAIR_P1POS, p));
+        float3 c2 = tl3(k.xpos, b2) + rotq(tq(k.xquat, b2), ld3(PAIR_GPOS, p));
+        float3 dd = c1 - c2;
+        if (dot(dd, dd) > PAIR_RB[p] * PAIR_RB[p]) return;
+    }
+    float3 g1 = geom_pose(k, PAIR_B1[p], PAIR_P1POS, PAIR_P1QUAT, p, R1);
+    float3 g2 = geom_pose(k, PAIR_BODY[p], PAIR_GPOS, PAIR_GQUAT, p, R2);
+    float3 s1 = ld3(PAIR_SIZE1, p), s2 = ld3(PAIR_SIZE2, p);
+    float3 n1 = float3(R1[2], R1[5], R1[8]);   // plane normal / capsule axis of geom 1
+    float3 a2 = float3(R2[2], R2[5], R2[8]);   // capsule axis of geom 2
+    if (kind == K_PLANE_MESH) {
+        col_plane_mesh(p, g1, n1, g2, R2, mg, o, MI, MF);
+    } else if (kind == K_PLANE_SPHERE) {
+        raw_plane_sphere(g1, n1, g2, s2.x, mg, float3(0), o);
+    } else if (kind == K_PLANE_CAPSULE) {
+        raw_plane_sphere(g1, n1, g2 + s2.y * a2, s2.x, mg, a2, o);
+        raw_plane_sphere(g1, n1, g2 - s2.y * a2, s2.x, mg, a2, o);
+    } else if (kind == K_PLANE_BOX) {
+        float dist = dot(g2 - g1, n1);
+        for (int i = 0; i < 8 && o.n < 4; i++) {
+            float3 v = float3((i & 1) ? s2.x : -s2.x, (i & 2) ? s2.y : -s2.y, (i & 4) ? s2.z : -s2.z);
+            float3 corner = mulmat(R2, v);
+            float ld = dot(n1, corner);
+            if (dist + ld > mg || ld > 0) continue;
+            float cd = dist + ld;
+            pc_add(o, corner + g2 - n1 * (cd / 2), n1, float3(0), cd);
+        }
+    } else if (kind == K_SPHERE_SPHERE) {
+        raw_sphere_sphere(g1, s1.x, R1, g2, s2.x, R2, mg, o);
+    } else if (kind == K_SPHERE_CAPSULE) {
+        float x = clamp(dot(a2, g1 - g2), -s2.y, s2.y);
+        raw_sphere_sphere(g1, s1.x, R1, g2 + a2 * x, s2.x, R2, mg, o);
+    } else if (kind == K_CAPSULE_CAPSULE) {
+        float3 ax1 = n1 * s1.y, ax2 = a2 * s2.y;
+        float3 pa = g1 - ax1, pb = g1 + ax1, qa = g2 - ax2, qb = g2 + ax2;
+        float w[4];
+        int nw = seg_weights(w, pa, pb, qa, qb);
+        for (int i = 0; i < nw; i++)
+            raw_sphere_sphere(pa + w[2*i] * (pb - pa), s1.x, R1, qa + w[2*i + 1] * (qb - qa), s2.x, R2, mg, o);
+    }
+}
+
+inline float pw(float a, float b) { return b == 1 ? a : (b == 2 ? a * a : powr(a, b)); }
+// MuJoCo getimpedance (value only).
+inline float impedance(thread const float* si, float pos, float margin) {
+    if (si[0] == si[1] || si[2] <= 1e-15f) return 0.5f * (si[0] + si[1]);
+    float x = fabs((pos - margin) / si[2]);
+    if (x >= 1 || x <= 0) return x >= 1 ? si[1] : si[0];
+    float y;
+    if (si[4] == 1) y = x;
+    else if (x <= si[3]) y = (1 / pw(si[3], si[4] - 1)) * pw(x, si[4]);
+    else y = 1 - (1 / pw(1 - si[3], si[4] - 1)) * pw(1 - x, si[4]);
+    return si[0] + y * (si[1] - si[0]);
+}
+
+// Collisions into the contact list (MuJoCo's pair order, up to CMAX; overflow counted), the row
+// list, then one lane per row: Jacobian row, pos, R, D, aref, vel.
+inline void st_cons(ushort lane, threadgroup KS& k, device CS& c, threadgroup const float* qvel,
+                    threadgroup const float* floss, device const float* pf,
+                    device float* efc, device const int* MI, device const float* MF) {
+    if (lane == 0) { c.ncon = 0; c.nover = 0; }
+    BARD;
+    for (int p0 = 0; p0 < NPAIR; p0 += LANES) {
+        int p = p0 + lane;
+        PC o; o.n = 0;
+        if (p < NPAIR) collide_pair(p, k, o, MI, MF);
+        int off = c.ncon + team_prefix(o.n, lane);
+        int tot = team_sum(o.n);
+        for (int i = 0; i < o.n; i++) {
+            int s = off + i;
+            if (s >= CMAX) continue;
+            ds3(c.cpos, s, o.pos[i]); ds3(c.cnorm, s, o.nrm[i]); ds3(c.ctan, s, o.tan[i]);
+            c.cdist[s] = o.dist[i]; c.cpair[s] = p;
+        }
+        BARD;
+        if (lane == 0) { c.nover += max(0, c.ncon + tot - CMAX); c.ncon = min(CMAX, c.ncon + tot); }
+        BARD;
+    }
+    if (lane == 0) {
+        int n = 0;
+        for (int i = 0; i < NV; i++) if (floss[i] != 0) { c.rtype[n] = T_FRIC; c.rid[n] = i; n++; }
+        for (int j = 0; j < NJ; j++) {
+            if (!JNT_LIMITED[j] || JNT_TYPE[j] != 3) continue;
+            float q = k.qpos[JNT_QADR[j]];
+            for (int side = -1; side <= 1; side += 2) {
+                float dist = side * (JNT_RANGE[2*j + (side + 1) / 2] - q);
+                if (dist < JNT_MARGIN[j]) { c.rtype[n] = T_LIM; c.rid[n] = 2 * j + (side > 0); n++; }
+            }
+        }
+        for (int ci = 0; ci < c.ncon; ci++) {
+            int p = c.cpair[ci];
+            if (c.cdist[ci] >= PAIR_MARGIN[p]) continue;   // excluded: in the gap
+            int dim = PAIR_CONDIM[p], nr = dim == 1 ? 1 : 2 * (dim - 1);
+            for (int e = 0; e < nr; e++) { c.rtype[n] = T_CON; c.rid[n] = ci * 8 + e; n++; }
+        }
+        c.nefc = n;
+    }
+    BARD;
+    for (int r = lane; r < c.nefc; r += LANES) {
+        device float* row = efc + r * EFS;
+        for (int j = 0; j < NV; j++) row[j] = 0;
+        int ty = c.rtype[r], id = c.rid[r];
+        float pos = 0, margin = 0, fl = 0, diagA = 1, rscale = 1;
+        float sr[2], si[5];
+        bool fric = false;
+        if (ty == T_FRIC) {
+            row[id] = 1; fl = floss[id]; diagA = DOF_IW[id]; fric = true;
+            for (int t = 0; t < 2; t++) sr[t] = DOF_SOLREF[2*id + t];
+            for (int t = 0; t < 5; t++) si[t] = DOF_SOLIMP[5*id + t];
+        } else if (ty == T_LIM) {
+            int j = id >> 1; float side = (id & 1) ? 1.0f : -1.0f;
+            float q = k.qpos[JNT_QADR[j]];
+            pos = side * (JNT_RANGE[2*j + (id & 1)] - q);
+            row[JNT_DADR[j]] = -side; margin = JNT_MARGIN[j]; diagA = DOF_IW[JNT_DADR[j]];
+            for (int t = 0; t < 2; t++) sr[t] = JNT_SOLREF[2*j + t];
+            for (int t = 0; t < 5; t++) si[t] = JNT_SOLIMP[5*j + t];
+        } else {
+            int e = id & 7, ci = id >> 3, p = c.cpair[ci];
+            int dim = PAIR_CONDIM[p];
+            float3 cp = dl3(c.cpos, ci), n = dl3(c.cnorm, ci), tg = dl3(c.ctan, ci);
+            float f0 = pf[p];
+            // Contact frame (mju_makeFrame): the tangent if given, else (0,1,0) or (0,0,1).
+            float3 t1 = dot(tg, tg) >= 0.25f ? tg : ((n.y < 0.5f && n.y > -0.5f) ? float3(0, 1, 0) : float3(0, 0, 1));
+            t1 = t1 - n * dot(n, t1);
+            float tl = length(t1);
+            t1 = tl < 1e-15f ? float3(1, 0, 0) : t1 / tl;   // mju_normalize3 default
+            float3 t2 = cross(n, t1);
+            float3 dir = n;
+            if (dim > 1) dir = n + ((e & 1) ? -f0 : f0) * ((e >> 1) == 0 ? t1 : t2);
+            // J = dir . (jac(body 2, point) - jac(body 1, point)).
+            int b2 = PAIR_BODY[p], b1 = PAIR_B1[p];
+            for (int side = 0; side < 2; side++) {
+                int b = side == 0 ? b2 : b1;
+                float sg = side == 0 ? 1.0f : -1.0f;
+                if (b == 0) continue;
+                float3 doff = cross(cp - tl3(k.scom, BODY_ROOT[b]), dir);
+                for (int j = BODY_LDOF[b]; j >= 0; j = DOF_PARENT[j]) {
+                    threadgroup float* cd = k.cdof + 6 * j;
+                    row[j] += sg * (dot(dir, float3(cd[3], cd[4], cd[5])) + dot(float3(cd[0], cd[1], cd[2]), doff));
+                }
+            }
+            pos = c.cdist[ci]; margin = PAIR_MARGIN[p];
+            float tran = BODY_IW[2*b1] + BODY_IW[2*b2];
+            diagA = dim == 1 ? tran : tran + f0 * f0 * tran;
+            if (dim > 1) { float mu = f0 * sqrt(1 / IMPRATIO); rscale = 2 * mu * mu; }
+            for (int t = 0; t < 2; t++) sr[t] = PAIR_SOLREF[2*p + t];
+            for (int t = 0; t < 5; t++) si[t] = PAIR_SOLIMP[5*p + t];
+        }
+        float vel = 0;
+        for (int j = 0; j < NV; j++) vel += row[j] * qvel[j];
+        // getsolparam: refsafe and solimp clamps.
+        if (sr[0] > 0) sr[0] = max(sr[0], 2 * DT);
+        si[0] = clamp(si[0], 0.0001f, 0.9999f); si[1] = clamp(si[1], 0.0001f, 0.9999f);
+        si[2] = max(si[2], 0.0f); si[3] = clamp(si[3], 0.0001f, 0.9999f); si[4] = max(si[4], 1.0f);
+        float imp = impedance(si, pos, margin);
+        float R = max(1e-15f, (1 - imp) * diagA / imp) * rscale;
+        float K = fric ? 0.0f : (sr[0] > 0 ? 1 / max(1e-15f, si[1]*si[1]*sr[0]*sr[0]*sr[1]*sr[1]) : -sr[0] / max(1e-15f, si[1]*si[1]));
+        float B = sr[1] > 0 ? 2 / max(1e-15f, si[1] * sr[0]) : -sr[1] / max(1e-15f, si[1]);
+        row[NV] = pos; row[NV + 1] = margin; row[NV + 2] = fl; row[NV + 3] = R; row[NV + 4] = 1 / R;
+        row[NV + 5] = -B * vel - K * imp * (pos - margin); row[NV + 6] = vel; row[NV + 7] = ty;
+    }
+}
+
+// Check kernel: kinematics, collisions and constraint rows for given states.
+// info per world: nefc, ncon, overflow, then CMAX x (pair, pos x3, dist).
+#define INFO_STRIDE (3 + CMAX * 5)
+kernel void geas_cons(device const float* qpos_in [[buffer(0)]],
+                      device const float* qvel_in [[buffer(1)]],
+                      device const float* dofp [[buffer(2)]],   // per world: NV damping, NV armature, NV frictionloss
+                      device const float* pairf [[buffer(3)]],  // per world: NPAIR1 tangential friction
+                      device float* efc [[buffer(4)]],          // per world: NEFCMAX * EFS
+                      device float* info [[buffer(5)]],         // per world: INFO_STRIDE
+                      device const int* MI [[buffer(6)]],
+                      device const float* MF [[buffer(7)]],
+                      constant uint& nworld [[buffer(8)]],
+                      uint w [[threadgroup_position_in_grid]],
+                      ushort lane [[thread_index_in_threadgroup]])
+{
+    if (w >= nworld) return;
+    threadgroup KS k;
+    threadgroup float qv[NV], fl[NV];
+    device const float* pf = pairf + w * NPAIR1;
+    for (ushort i = lane; i < NQ; i += LANES) k.qpos[i] = qpos_in[w * NQ + i];
+    for (ushort i = lane; i < NV; i += LANES) {
+        qv[i] = qvel_in[w * NV + i];
+        k.arm[i] = dofp[w * 3 * NV + NV + i];
+        fl[i] = dofp[w * 3 * NV + 2 * NV + i];
+    }
+    BAR;
+    st_kin(lane, k);
+    device CS& c = *(device CS*)(efc + w * NEFCROWS * EFS + NEFCMAX * EFS);
+    st_cons(lane, k, c, qv, fl, pf, efc + w * NEFCROWS * EFS, MI, MF);
+    device float* o = info + w * INFO_STRIDE;
+    if (lane == 0) { o[0] = c.nefc; o[1] = c.ncon; o[2] = c.nover; }
+    for (int i = lane; i < c.ncon; i += LANES) {
+        o[3 + 5 * i] = c.cpair[i];
+        for (int t = 0; t < 3; t++) o[4 + 5 * i + t] = c.cpos[3 * i + t];
+        o[7 + 5 * i] = c.cdist[i];
+    }
+}

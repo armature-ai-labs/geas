@@ -1,0 +1,13 @@
+name = "HD-1910 walking on Geas GPU physics"
+notes = "Same as hd1910-walk (seed 3, the chosen CPU-trained policy) with physics, servo model and reward sensors on the Apple GPU. CPU baseline: runs/2026-12-16_walk_seed3_hd1910_4096 (86 min)."
+
+[train]
+task = "velocity"
+motor = "hd1910"
+learner = "mlx"
+envs = 4096
+iters = 3000
+seed = 3
+lr = 0.001
+save_interval = 250
+physics = "gpu"

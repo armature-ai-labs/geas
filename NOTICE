@@ -1,0 +1,45 @@
+Geas
+Copyright 2026 Armature Lab Spaces LLP (Armature AI Labs)
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It includes software ported from, or designed after, the following works. Each is licensed
+under the Apache License, Version 2.0, and keeps its own copyright notice.
+
+MuJoCo
+  Copyright 2021 DeepMind Technologies Limited
+  https://github.com/google-deepmind/mujoco
+  Geas GPU physics (crates/geas-gpu) re-implements MuJoCo 3.17 algorithms as Metal kernels:
+  kinematics, composite rigid body mass matrix, recursive Newton-Euler bias forces, passive and
+  actuator forces, primitive and convex-mesh collision functions, constraint rows and the Newton
+  solver (mj_solPrimal), checked against MuJoCo C. crates/geas-gpu/models/humanoid.xml is the
+  MuJoCo humanoid model, unchanged.
+
+MuJoCo Warp
+  Copyright 2025 The Newton Developers
+  https://github.com/google-deepmind/mujoco_warp
+  Including the Metal/MLX backend (mujoco_warp/mps) of the lucidrains fork,
+  https://github.com/lucidrains/mujoco_warp
+  Geas follows several of its designs: the two-kernel step with a compact per-world workspace,
+  one-wave subtree centres of mass and composite inertias, the spatial Hessian for world contacts,
+  and the solver start from the warmstart acceleration.
+
+BAM (Better Actuator Models)
+  Rhoban
+  https://github.com/Rhoban/bam
+  crates/geas-core/src/bam.rs ports the M6 actuator models and the mjlab integration;
+  params/xl330_m6.json is copied unchanged.
+
+microduck-replica (training software)
+  The microduck-replica authors
+  https://github.com/fanhao375/microduck-replica
+  crates/geas-core/src/task.rs and env.rs port the microDuck walking and stand-up tasks from its
+  mjlab configuration (software/training, Apache-2.0); studio/ patches its Training Studio.
+
+microduck_rl
+  Pollen Robotics
+  https://github.com/pollen-robotics/microduck_rl
+
+Not included: the microDuck 3D meshes (Pollen Robotics, CC BY-NC-SA 4.0, non-commercial). Geas
+reads them from third_party/ at run time; they are fetched separately and are not distributed
+with Geas.

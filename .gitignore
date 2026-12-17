@@ -1,0 +1,17 @@
+.venv-mlx/
+.venv/
+__pycache__/
+results/*/
+target/
+third_party/
+target-studio/
+runs/
+studio/state/
+MUJOCO_LOG.TXT
+*.pyc
+.DS_Store
+target-ci/
+.venv-smolvla*/
+apps/geas-desktop/src-tauri/target/
+apps/geas-desktop/src-tauri/gen/
+.venv-serve/
