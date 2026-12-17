@@ -6,7 +6,7 @@ rust-version = "1.95"
 license = "Apache-2.0"
 repository = "https://github.com/armature-ai-labs/geas"
 readme = "../../README.md"
-keywords = ["robotics", "reinforcement-learning", "mujoco", "simulation"]
+keywords = ["robotics", "reinforcement", "mujoco", "simulation"]
 categories = ["simulation", "science::robotics"]
 description = "Geas core: batched CPU MuJoCo envs, BAM M6 servo models, microDuck walking and stand-up tasks, C ABI"
 

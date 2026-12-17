@@ -6,7 +6,7 @@ rust-version = "1.95"
 license = "Apache-2.0"
 repository = "https://github.com/armature-ai-labs/geas"
 readme = "../../README.md"
-keywords = ["robotics", "reinforcement-learning", "mujoco", "cli"]
+keywords = ["robotics", "reinforcement", "mujoco", "cli"]
 categories = ["command-line-utilities", "science::robotics"]
 description = "The geas command: train, evaluate, export and validate robot policies"
 
