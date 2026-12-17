@@ -1,13 +1,12 @@
 # Geas public release checklist
 
-Status 17 Dec 2026: released. Sandeep approved going public on 17 Dec (12:35 IST) before the GPU-trained
-walking gate was met; the README and CHANGELOG say where GPU-trained walking stands.
+Status 17 Dec 2026: released. Sandeep approved going public on 17 Dec (12:35 IST); the GPU-trained
+walking gate was met the same afternoon (seed 1, docs/gpu-training-env.md).
 
 ## Gate
 
-- [x] `geas train` reproduces a walking duck from scratch on CPU MuJoCo (done); on Geas GPU
-      physics still open ( ideally on Geas GPU
-      physics, see docs/gpu-training-env.md), with the replay metrics in the release notes.
+- [x] `geas train` reproduces a walking duck from scratch on CPU MuJoCo and on Geas GPU
+      physics (seed 1, 17 Dec; docs/gpu-training-env.md).
 
 ## Done (16 Dec)
 

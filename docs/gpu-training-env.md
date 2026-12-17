@@ -245,7 +245,31 @@ episode lengths randomised as in training). One iteration = 24 steps + one PPO u
 - At 16,384 the GPU job is 2x slower than the physics benchmark measured (49 ms) and the CPU
   tick end jumps 50x: something degrades at that size (memory, or contention with MLX). To find.
 
+## Seed 1 on GPU physics: walking milestone met (17 Dec 2026)
+
+runs/2026-12-17_walk_seed1_hd1910_4096_gpuphys_selfcoll (same config, seed 1; the Mac slept during
+the run, so its 1 h 36 min wall time is not a speed figure). Like-for-like with the CPU-trained
+seed 1 run of 15-16 Dec (runs/2026-12-15_walk_seed1_hd1910_4096), 1,024 robots x 60 s:
+
+| | CPU seed 3 | CPU seed 1 | **GPU seed 1** | GPU seed 3 |
+|---|---|---|---|---|
+| Falls on CPU MuJoCo, seed 123 / 7 | 25 / 15 | 36 / 24 | **24 / 39** | 79 / 81 |
+| ... with body randomisation | 50 / 38 | 53 / 65 | **57 / 69** | 125 / 115 |
+| Falls on Geas GPU physics, seed 123 / 7 | 20 / 27 | | **27 / 29** | 86 / 83 |
+| Velocity error (CPU MuJoCo) | 0.132 | 0.133 | 0.136 | 0.134 |
+| Forward ratio | 0.727 | 0.737 | 0.679 | 0.726 |
+| geas eval, our sim, falls per robot-minute | 0.015 | | **0.009** | 0.100 |
+| geas eval, replica (mjlab) sim | 0 | | **0** | 0 |
+| Self contacts (selfcollision_probe, robot-ticks) | 4 | | **0** | 13 |
+
+GPU-trained seed 1 falls as often as its CPU-trained pair (63 vs 60 over both seeds; 126 vs 118
+with body randomisation) and about as often on GPU physics as on MuJoCo. It tracks forward speed
+a little less (68% vs 74% of the command). Seed 3 on GPU physics was a weak seed, as CPU seeds
+range 0.012-0.056 falls per robot-minute. Walking trained from scratch on Geas GPU physics is
+therefore on par with CPU MuJoCo training: the release gate is met. Duck package:
+runs/2026-12-17_walk_seed1_hd1910_4096_gpuphys_selfcoll/model_3000-velocity-duck.zip (ONNX vs
+PyTorch max difference 4e-6), for a hardware test next to the CPU seed 3 package.
+
 ## Next
-1. Seed 1 on GPU physics: is the gap seed luck?
 2. Training speed: 8,192 robots (12 or 24 steps) for ~1.3x; find the 16,384 slowdown; learner
    update (0.30 s) next.

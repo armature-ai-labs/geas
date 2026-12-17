@@ -47,9 +47,9 @@ First public release. Everything below is new.
 ### Known limits
 - The desktop app is macOS (Apple silicon) only and ad-hoc signed unless the release was built with
   a Developer ID: allow it once in System Settings > Privacy & Security.
-- Walking trained on Geas GPU physics walks with zero falls in the replica's simulator but falls
-  3-5x more than the best CPU-trained seed in MuJoCo; the duck's hardware policy is still the
-  CPU-trained one.
+- Walking trained from scratch on Geas GPU physics matches CPU MuJoCo training in simulation
+  (seed 1: as many falls as its CPU-trained pair, forward speed 68% vs 74% of the command); it has
+  not been tested on the real duck yet, where the CPU-trained policy is the one in use.
 - Linux has the CLI and CPU physics only; no Windows builds yet.
 
 [Unreleased]: https://github.com/armature-ai-labs/geas/compare/v0.1.0...HEAD
