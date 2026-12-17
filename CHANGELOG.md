@@ -7,6 +7,8 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-18
+
 ### Added
 - Desktop app: **Serve** screen for `geas serve` (preview). Pick a SmolVLA checkpoint, precision,
   control rate, port and camera mapping; start and stop the server; watch robot connection, model
@@ -69,5 +71,6 @@ First public release. Everything below is new.
   not been tested on the real duck yet, where the CPU-trained policy is the one in use.
 - Linux has the CLI and CPU physics only; no Windows builds yet.
 
-[Unreleased]: https://github.com/armature-ai-labs/geas/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/armature-ai-labs/geas/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/armature-ai-labs/geas/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/armature-ai-labs/geas/releases/tag/v0.1.0

@@ -394,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "geas-bench"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mujoco-rs",
  "rayon",
@@ -403,7 +403,7 @@ dependencies = [
 
 [[package]]
 name = "geas-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -416,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "geas-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "geas-gpu",
  "mujoco-rs",
@@ -427,7 +427,7 @@ dependencies = [
 
 [[package]]
 name = "geas-gpu"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mujoco-rs",
  "objc2",
