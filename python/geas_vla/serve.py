@@ -88,17 +88,61 @@ class Models:
             raise FileNotFoundError(f"model {name!r} not found{hint}: {e}") from e
 
     def get(self, name: str) -> SmolVLA:
-        if name not in self.cache:
-            path = self.resolve(name)
+        # Cached by folder, so "smolvla_base", its HF id and its path share one loaded (and warmed) model.
+        key = str(self.resolve(name).resolve())
+        if key not in self.cache:
             t0 = time.perf_counter()
-            self.cache[name] = SmolVLA.load(path, dtype=self.dtype, fuse=True)
-            LOG.info("loaded %s (%s) in %.1f s", path, self.dtype, time.perf_counter() - t0)
-        return self.cache[name]
+            self.cache[key] = SmolVLA.load(key, dtype=self.dtype, fuse=True)
+            LOG.info("loaded %s (%s) in %.1f s", key, self.dtype, time.perf_counter() - t0)
+        return self.cache[key]
+
+
+def parse_rename(text: str | None) -> dict[str, str]:
+    """'front=camera1,wrist=camera2' -> {'observation.images.front': 'observation.images.camera1', ...}."""
+    out = {}
+    for part in (text or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        a, sep, b = part.partition("=")
+        if not sep or not a.strip() or not b.strip():
+            raise ValueError(f"bad --rename entry {part!r}; use robot_camera=model_input")
+        full = lambda s: s if s.startswith("observation.") else f"observation.images.{s}"  # noqa: E731
+        out[full(a.strip())] = full(b.strip())
+    return out
+
+
+class Status:
+    """A small JSON file the desktop app reads: state, client, counters. Written atomically, at most
+    5 times a second unless forced."""
+
+    def __init__(self, path: Path | None, **fixed):
+        self.path, self.d, self.t = path, {"pid": os.getpid(), "started": time.time(), **fixed}, 0.0
+        self.lock = threading.Lock()
+
+    def set(self, force: bool = False, **kw):
+        with self.lock:
+            self.d.update(kw)
+            self.d["updated"] = time.time()
+            if self.path is None or (not force and time.time() - self.t < 0.2):
+                return
+            self.t = time.time()
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.d))
+            os.replace(tmp, self.path)
+
+    def add(self, key: str, n: int = 1, **kw):
+        with self.lock:
+            self.d[key] = self.d.get(key, 0) + n
+        self.set(**kw)
 
 
 class GeasPolicyServer(services_pb2_grpc.AsyncInferenceServicer):
-    def __init__(self, models: Models, fps: int, obs_timeout: float, seed: int | None, latency_log: Path | None):
+    def __init__(self, models: Models, fps: int, obs_timeout: float, seed: int | None, latency_log: Path | None,
+                 rename: dict[str, str] | None = None, status: Status | None = None):
         self.models, self.dt, self.obs_timeout, self.seed = models, 1.0 / fps, obs_timeout, seed
+        self.default_rename = dict(rename or {})
+        self.status = status or Status(None)
         self.lock = threading.RLock()
         self.infer_lock = threading.Lock()
         self.policy: SmolVLA | None = None
@@ -125,6 +169,7 @@ class GeasPolicyServer(services_pb2_grpc.AsyncInferenceServicer):
     def Ready(self, request, context):  # noqa: N802
         self._reset()
         LOG.info("client ready: %s", context.peer())
+        self.status.set(force=True, peer=context.peer(), client_since=time.time(), state="client connected")
         return services_pb2.Empty()
 
     def SendPolicyInstructions(self, request, context):  # noqa: N802
@@ -144,7 +189,8 @@ class GeasPolicyServer(services_pb2_grpc.AsyncInferenceServicer):
         n = int(spec.actions_per_chunk)
         if not 0 < n <= policy.chunk:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"actions_per_chunk must be 1..{policy.chunk}")
-        rename = dict(getattr(spec, "rename_map", None) or {})
+        # The client's rename map if it sent one (LeRobot 0.6.1's robot client sends none), else --rename.
+        rename = dict(getattr(spec, "rename_map", None) or {}) or dict(self.default_rename)
         images = {rename.get(k, k) for k, f in spec.lerobot_features.items()
                   if k.startswith("observation.images.") and f.get("dtype") in ("image", "video")}
         unknown = images - set(policy.image_keys)
@@ -156,6 +202,13 @@ class GeasPolicyServer(services_pb2_grpc.AsyncInferenceServicer):
             self.features, self.rename, self.actions_per_chunk = dict(spec.lerobot_features), rename, n
         self._reset()
         LOG.info("policy %s, %d actions per chunk, cameras %s", spec.pretrained_name_or_path, n, sorted(images))
+        cams = {k.removeprefix("observation.images."): rename.get(k, k).removeprefix("observation.images.")
+                for k, f in spec.lerobot_features.items()
+                if k.startswith("observation.images.") and f.get("dtype") in ("image", "video")}
+        st = spec.lerobot_features.get("observation.state", {})
+        self.status.set(force=True, state="serving", client_policy=spec.pretrained_name_or_path,
+                        actions_per_chunk=n, cameras=cams, joints=(list(st.get("shape") or [None])[0]),
+                        joint_names=st.get("names"))
         return services_pb2.Empty()
 
     # -- observations
@@ -193,6 +246,13 @@ class GeasPolicyServer(services_pb2_grpc.AsyncInferenceServicer):
                     except Empty:
                         pass
                 self.queue.put_nowait(obs)
+        task = None
+        try:
+            task = obs.get_observation().get("task")
+        except Exception:  # noqa: BLE001
+            pass
+        self.status.add("received", last_obs_at=time.time(), **({"task": str(task)} if task else {}))
+        self.status.add("used" if fresh else "skipped")
         return services_pb2.Empty()
 
     def _policy_image_features(self) -> dict:
@@ -250,12 +310,13 @@ class GeasPolicyServer(services_pb2_grpc.AsyncInferenceServicer):
             ]
             ms = (t1 - t0) * 1e3
             self.stats.append(ms)
+            self.status.add("chunks", last_chunk_at=time.time(), last_inference_ms=round(ms, 1))
             if len(self.stats) % 20 == 0:
                 s = sorted(self.stats[-100:])
                 LOG.info("chunks %d, inference median %.0f ms, p90 %.0f ms", len(self.stats), s[len(s) // 2], s[int(0.9 * (len(s) - 1))])
             if self.latency_log:
                 self.latency_log.write(json.dumps({
-                    "timestep": obs.timestep, "inference_ms": ms,
+                    "t": time.time(), "timestep": obs.timestep, "inference_ms": ms,
                     "receive_to_chunk_ms": (t1 - getattr(obs, "_geas_rx", t0)) * 1e3,
                     "client_to_chunk_ms": time.time() * 1e3 - obs.timestamp * 1e3,
                     "actions": len(actions), "policy": self.policy_name}) + "\n")
@@ -276,35 +337,70 @@ def main(argv=None):
     ap.add_argument("--obs-timeout", type=float, default=2.0)
     ap.add_argument("--seed", type=int, default=None, help="fixed noise seeds (repeatable chunks)")
     ap.add_argument("--latency-log", default=None, help="append one JSON line per action chunk")
+    ap.add_argument("--rename", default=None,
+                    help="robot camera -> model input, e.g. front=camera1,wrist=camera2 (used when the client sends none)")
+    ap.add_argument("--status-file", default=None, help="keep a small JSON status here (the desktop app reads it)")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s geas serve: %(message)s", datefmt="%H:%M:%S")
     if not is_loopback(a.host) and not a.allow_remote:
         ap.error("LeRobot's protocol is unauthenticated pickle: binding a non-loopback address needs --allow-remote")
+    try:
+        rename = parse_rename(a.rename)
+    except ValueError as e:
+        ap.error(str(e))
+    status = Status(Path(a.status_file) if a.status_file else None, model=a.model, dtype=a.dtype, host=a.host,
+                    port=a.port, fps=a.fps, rename={k.removeprefix("observation.images."): v.removeprefix("observation.images.")
+                                                    for k, v in rename.items()},
+                    received=0, used=0, skipped=0, chunks=0)
+    status.set(force=True, state="loading model")
     models = Models(Path(a.models_dir).expanduser() if a.models_dir else None, a.dtype, a.allow_download)
-    if a.model:
-        p = models.get(a.model)
-        # Warm up so the first robot chunk does not pay for kernel compilation.
-        dummy = {k: np.zeros((480, 640, 3), np.uint8) for k in p.image_keys}
-        dummy["observation.state"] = np.zeros(p.state_dim, np.float32)
-        dummy["task"] = "warm up"
-        for _ in range(2):
-            p.predict_chunk(dummy, seed=0)
+    try:
+        if a.model:
+            p = models.get(a.model)
+            status.set(force=True, state="warming up", model_path=str(models.resolve(a.model).resolve()),
+                       model_cameras=[k.removeprefix("observation.images.") for k in p.image_keys],
+                       model_joints=p.state_dim, chunk=p.chunk)
+            # Warm up so the first robot chunk does not pay for kernel compilation.
+            dummy = {k: np.zeros((480, 640, 3), np.uint8) for k in p.image_keys}
+            dummy["observation.state"] = np.zeros(p.state_dim, np.float32)
+            dummy["task"] = "warm up"
+            for _ in range(2):
+                p.predict_chunk(dummy, seed=0)
+    except Exception as e:
+        status.set(force=True, state="failed", error=f"{type(e).__name__}: {e}")
+        raise
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=4), options=[
         ("grpc.max_receive_message_length", MAX_MESSAGE_SIZE), ("grpc.max_send_message_length", MAX_MESSAGE_SIZE)])
-    svc = GeasPolicyServer(models, a.fps, a.obs_timeout, a.seed, Path(a.latency_log) if a.latency_log else None)
+    svc = GeasPolicyServer(models, a.fps, a.obs_timeout, a.seed, Path(a.latency_log) if a.latency_log else None,
+                           rename=rename, status=status)
     services_pb2_grpc.add_AsyncInferenceServicer_to_server(svc, server)
     host = f"[{a.host}]" if ":" in a.host and not a.host.startswith("[") else a.host
-    port = server.add_insecure_port(f"{host}:{a.port}")
+    try:
+        port = server.add_insecure_port(f"{host}:{a.port}")
+    except RuntimeError:
+        port = 0
     if port == 0:
+        status.set(force=True, state="failed", error=f"could not listen on {host}:{a.port} (port in use?)")
         raise SystemExit(f"could not bind {host}:{a.port}")
     server.start()
+    status.set(force=True, state="ready", address=f"{host}:{port}")
     LOG.info("serving SmolVLA on %s:%d for LeRobot clients (MLX %s, %s)%s", host, port, mx.__version__, a.dtype,
              "" if is_loopback(a.host) else "  WARNING: reachable from the network; trusted peers only")
+    import signal
+
+    def _term(*_):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, _term)
+    signal.signal(signal.SIGINT, _term)  # also when started with Ctrl-C ignored (a shell's background job)
     try:
-        server.wait_for_termination()
+        # Wake twice a second so Ctrl-C and SIGTERM reach Python (a bare wait blocks them).
+        while server.wait_for_termination(timeout=0.5):  # True = timed out, still serving
+            pass
     except KeyboardInterrupt:
         pass
     finally:
+        status.set(force=True, state="stopped")
         server.stop(grace=1).wait()
 
 

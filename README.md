@@ -20,7 +20,7 @@ Built by [Armature AI Labs](https://armatureailabs.com). Apache-2.0. Pronounced 
 | Training on Geas GPU physics | works, about 1.9x faster than CPU MuJoCo; a GPU-trained walking policy falls as often in MuJoCo as its CPU-trained pair (seed 1: 63 vs 60 falls in 2,048 robot-minutes) with slightly lower forward speed; hardware test pending ([details](docs/gpu-training-env.md)) |
 | Geas GPU physics engine | MuJoCo 3.17 pipeline for the supported features ([list](docs/geas-gpu.md)); 22 checks against MuJoCo C |
 | Cloud training (JarvisLabs) | works, on-demand and spot |
-| `geas serve` (SmolVLA, LeRobot protocol) | works; 134 ms per two-camera chunk on an M2 Max |
+| `geas serve` (SmolVLA, LeRobot protocol) | preview: works with LeRobot's client and a simulated SO-101 (134 ms per two-camera chunk on an M2 Max); not yet run on a real arm; Serve screen in the app on main |
 | Desktop app | macOS (Apple silicon) |
 | Linux | CLI and CPU physics; no desktop app yet. Windows: not yet |
 

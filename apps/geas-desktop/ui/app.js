@@ -414,6 +414,239 @@ async function viewDeploy(name) {
 }
 
 
+// ---------- Serve (geas serve: SmolVLA for LeRobot robot clients) ----------
+// Measured 17 Dec 2026 on an M2 Max, two 640x480 cameras (docs/geas-serve.md).
+const PREC = [
+  ["float16", "fp16", "recommended", 128, "0.09%"],
+  ["bfloat16", "bf16", "", 146, "0.55%"],
+  ["float32", "fp32", "reference", 154, "0"],
+];
+const srv = { model: null, dtype: "float16", fps: 30, port: 8080, remote: false, cams: {}, task: "", armPort: "", armId: "" };
+const base = (p) => String(p || "").split("/").filter(Boolean).pop() || "";
+const ago = (s) => (s < 60 ? `${Math.round(s)} s` : dur(s));
+
+async function serveDot() {
+  try {
+    const s = await call("serve_status");
+    const d = $("#servedot");
+    if (d) d.hidden = !s.running;
+  } catch (e) { /* the dot is a hint only */ }
+}
+
+async function viewServe() {
+  navOn("serve");
+  const s = await call("serve_status");
+  if (s.running) return viewServeRunning(s);
+  return viewServeSetup(s);
+}
+
+async function viewServeSetup(last) {
+  const [models, env] = await Promise.all([call("serve_models"), call("serve_env")]);
+  if (!srv.model || !models.some((m) => m.path === srv.model)) srv.model = models.length ? models[0].path : srv.model;
+  const m = models.find((x) => x.path === srv.model) || null;
+  const mcams = m ? m.cameras : [];
+  const defaults = ["front", "wrist", ""];
+  mcams.forEach((c, i) => { if (!(c in srv.cams)) srv.cams[c] = defaults[i] ?? ""; });
+  const envOk = env.python && env.lerobot && env.mlx;
+  if (!srv.portSet && env.free_port) srv.port = env.free_port;
+  const failed = last && last.status && last.status.state === "failed" ? last : null;
+  const ended = last && last.settings && !last.running && !last.settings.stopped && !failed ? last : null;
+  $("#view").innerHTML = `
+    <div><div class="kicker">Serve · preview</div><h1>Run a robot policy on this Mac</h1>
+      <div class="small soft" style="margin-top:8px;max-width:760px">The Mac's GPU runs the model; the robot's computer sends camera frames and joint positions and gets back the next ${m && m.chunk ? m.chunk : 50} actions. Any LeRobot robot client (LeRobot 0.6.1) works as it is.</div></div>
+    ${failed || ended ? `<div class="panel" style="border-color:#6B2E22"><h2>The last server stopped${failed ? ` with an error` : ""}</h2>
+      <div class="small" style="color:#F2B3A6">${esc((failed && failed.status.error) || "it exited; the log is below")}</div>
+      <details style="margin-top:10px"><summary class="small" style="cursor:pointer">Server log</summary><pre class="code" style="margin-top:8px">${esc((last.log || []).join("\n"))}</pre></details></div>` : ""}
+    <div class="row">
+      <div class="grow" style="display:flex;flex-direction:column;gap:20px">
+        <section class="panel" style="display:flex;flex-direction:column;gap:12px"><h2 style="margin:0">1 · Model</h2>
+          ${models.length ? `<div class="pick" style="grid-template-columns:1fr">${models.map((x) => `<button type="button" class="card${x.path === srv.model ? " on" : ""}" aria-pressed="${x.path === srv.model}" data-model="${esc(x.path)}">
+            <b>${esc(x.name)}</b><span class="sub">SmolVLA · ${x.cameras.length} camera input${x.cameras.length === 1 ? "" : "s"} (${esc(x.cameras.join(", "))}) · ${x.joints ?? "?"} joints · ${x.chunk ?? "?"} actions per chunk</span>
+            <span class="meta">${esc(x.path)} · ${n0(x.size_mb)} MB</span></button>`).join("")}</div>`
+            : `<div class="empty" style="padding:16px;text-align:left">No SmolVLA checkpoints found. Put one in a <b>models/</b> folder next to the workspace (for example <b>smolvla_base</b> from Hugging Face, lerobot/smolvla_base), or give its folder below.</div>`}
+          <label class="f">Or a checkpoint folder on this Mac<input id="mpath" type="text" spellcheck="false" placeholder="~/models/my_so101_policy"></label>
+        </section>
+        <section class="panel" style="display:flex;flex-direction:column;gap:12px"><h2 style="margin:0">2 · Speed and precision</h2>
+          <div class="small muted">Two cameras at 640 x 480, measured on an M2 Max. Difference = how far the actions move from full precision.</div>
+          <div class="pick" role="radiogroup" aria-label="Precision" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">${PREC.map(([k, n, note, ms, diff]) => `<button type="button" role="radio" class="card${srv.dtype === k ? " on" : ""}" aria-checked="${srv.dtype === k}" data-dtype="${k}">
+            <span><b>${n}</b>${note ? ` · <span class="soft small">${note}</span>` : ""}</span><span style="font-size:22px">${ms} ms</span><span class="meta">difference ${diff}</span></button>`).join("")}</div>
+        </section>
+        <section class="panel" style="display:flex;flex-direction:column;gap:12px"><h2 style="margin:0">3 · Robot and cameras</h2>
+          <div class="fields">
+            <label class="f">Robot control rate (Hz)<input id="sfps" type="number" min="1" max="200" value="${srv.fps}"><span>actions are 1/rate apart</span></label>
+            <label class="f">Port<input id="sport" type="number" min="1024" max="65535" value="${srv.port}"><span>a free one is suggested</span></label>
+          </div>
+          ${mcams.length ? `<div class="scroll"><table class="t"><thead><tr><th>Model input</th><th>Robot camera name</th></tr></thead><tbody>
+            ${mcams.map((c) => `<tr><th scope="row" style="font-weight:400">${esc(c)}</th><td><input data-cam="${esc(c)}" type="text" spellcheck="false" value="${esc(srv.cams[c] || "")}" placeholder="(not used)" aria-label="Robot camera for ${esc(c)}" style="width:100%;background:var(--deep);border:1px solid var(--line2);border-radius:6px;padding:7px 10px;color:var(--text)"></td></tr>`).join("")}
+          </tbody></table></div><div class="small muted">Use the names the robot client gives its cameras (its --robot.cameras keys). Inputs left empty are not used.</div>` : ""}
+        </section>
+      </div>
+      <aside class="side2" style="display:flex;flex-direction:column;gap:20px">
+        <section class="panel" style="display:flex;flex-direction:column;gap:12px"><h2 style="margin:0">Who can connect</h2>
+          <div class="seg" role="radiogroup" aria-label="Who can connect">
+            <button role="radio" aria-checked="${!srv.remote}" class="${!srv.remote ? "on" : ""}" data-remote="0">Only this Mac</button>
+            <button role="radio" aria-checked="${srv.remote}" class="${srv.remote ? "on" : ""}" data-remote="1">This network</button></div>
+          <div class="small muted">${srv.remote ? `Listens on all of this Mac's addresses, port ${srv.port}: for an arm on its own computer.` : `127.0.0.1:${srv.port}: the robot client runs on this Mac.`}</div>
+          <div class="small" style="color:#EAB779;line-height:1.6;border:1px solid #4A3A22;background:#1E1912;border-radius:6px;padding:10px 12px">LeRobot's protocol has no password, and anyone who can connect can run code on this Mac. Open it to the network only on a cable or a private lab network you trust.</div>
+        </section>
+        <section class="panel"><h2>Ready to serve</h2>
+          <div class="kv"><span>Serve environment</span><span style="color:${env.python ? "var(--ok)" : "var(--bad)"}">${env.python ? "installed" : "missing"}</span></div>
+          <div class="kv"><span>LeRobot protocol</span><span>${esc(env.lerobot || "missing")}</span></div>
+          <div class="kv"><span>MLX</span><span>${esc(env.mlx || "missing")}</span></div>
+          <div class="kv"><span>First chunk after start</span><span>after loading and warm-up</span></div>
+          ${envOk ? "" : `<div class="small muted" style="margin-top:10px">Set it up once in the workspace: <b>${esc(env.setup)}</b></div>`}
+          <button class="btn primary" id="sstart" style="margin-top:14px;justify-content:center;width:100%" ${envOk && (m || false) ? "" : "disabled"}>Start serving</button>
+        </section>
+      </aside>
+    </div>`;
+  const re = () => viewServeSetup(last);
+  const keep = () => {
+    srv.fps = Math.max(1, parseInt($("#sfps").value || "30", 10));
+    const pv = Math.max(1024, parseInt($("#sport").value || "8080", 10));
+    if (pv !== srv.port) srv.portSet = true;
+    srv.port = pv;
+    document.querySelectorAll("[data-cam]").forEach((i) => (srv.cams[i.dataset.cam] = i.value.trim()));
+  };
+  document.querySelectorAll("[data-model]").forEach((b) => (b.onclick = () => { keep(); srv.model = b.dataset.model; re(); }));
+  document.querySelectorAll("[data-dtype]").forEach((b) => (b.onclick = () => { keep(); srv.dtype = b.dataset.dtype; re(); }));
+  document.querySelectorAll("[data-remote]").forEach((b) => (b.onclick = () => { keep(); srv.remote = b.dataset.remote === "1"; re(); }));
+  $("#mpath").onchange = () => { const v = $("#mpath").value.trim(); if (v) { keep(); srv.model = v; toast("Using that folder; it is checked when the server starts"); $("#sstart").disabled = !envOk; } };
+  $("#sstart").onclick = async () => {
+    keep();
+    $("#sstart").disabled = true;
+    const rename = Object.entries(srv.cams).filter(([, r]) => r).map(([c, r]) => [r, c]);
+    try {
+      const s = await call("serve_start", { model: srv.model, dtype: srv.dtype, port: srv.port, fps: srv.fps, allowRemote: srv.remote, rename });
+      serveDot();
+      viewServeRunning(s);
+    } catch (e) { toast(String(e), 10000); $("#sstart").disabled = false; }
+  };
+  poll(null);
+}
+
+function serveCommand(s) {
+  const st = s.status || {}, set = s.settings || {};
+  const host = set.allow_remote ? (s.lan_ip || "[THIS MAC'S ADDRESS]") : "127.0.0.1";
+  const cams = Object.entries(set.rename || []).length ? set.rename : [];
+  let names = (Array.isArray(cams) ? cams : []).map((p) => p[0]).filter(Boolean);
+  if (!names.length) names = st.model_cameras || [];
+  const camCfg = names.map((n, i) => `${n}: {type: opencv, index_or_path: ${i}, width: 640, height: 480, fps: ${set.fps || 30}}`).join(", ");
+  return [
+    "python -m lerobot.async_inference.robot_client \\",
+    `  --server_address=${host}:${set.port || 8080} \\`,
+    `  --robot.type=so101_follower --robot.port=${srv.armPort || "[ARM SERIAL PORT]"} --robot.id=${srv.armId || "[ARM ID]"} \\`,
+    `  --robot.cameras="{${camCfg}}" \\`,
+    `  --task="${(srv.task || st.task || "[WHAT THE ARM SHOULD DO]").replace(/"/g, "'")}" \\`,
+    `  --policy_type=smolvla --pretrained_name_or_path="${String(set.model || "").replace(/"/g, '\\"')}" \\`,
+    `  --actions_per_chunk=${st.chunk || 50} --fps=${set.fps || 30}`,
+  ].join("\n");
+}
+
+function latencyChart(series) {
+  if (!series || series.length < 2) return `<div class="empty">The chart starts when the robot sends frames.</div>`;
+  const W = 760, H = 180, lo = Math.min(100, ...series) - 5, hi = Math.max(160, ...series) + 5;
+  const y = (v) => H - 20 - ((v - lo) / (hi - lo)) * (H - 40);
+  const x = (i) => 40 + (i * (W - 50)) / Math.max(1, series.length - 1);
+  const ticks = [lo, (lo + hi) / 2, hi].map((v) => Math.round(v / 10) * 10);
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Round trip per chunk, last ${series.length} chunks, median ${Math.round(series.slice().sort((a, b) => a - b)[series.length >> 1])} ms">
+    <g font-size="10" fill="#A7A49C">${ticks.map((t) => `<line x1="40" x2="${W}" y1="${y(t)}" y2="${y(t)}" stroke="#2C2C29"/><text x="0" y="${y(t) + 4}">${t}</text>`).join("")}
+    <line x1="40" x2="${W}" y1="${y(150)}" y2="${y(150)}" stroke="#E0703A" stroke-dasharray="4 4"/><text x="${W - 70}" y="${y(150) - 6}">150 target</text></g>
+    <polyline fill="none" stroke="#FFFFFF" stroke-width="1.6" points="${series.map((v, i) => `${x(i).toFixed(0)},${y(v).toFixed(0)}`).join(" ")}"/></svg>`;
+}
+
+function serveLive(s) {
+  const st = s.status || {}, set = s.settings || {}, L = s.latency || {};
+  const since = st.last_obs_at ? s.now - st.last_obs_at : null;
+  const connected = since != null && since < 3;
+  const state = st.state || "starting";
+  const cams = st.cameras ? Object.entries(st.cameras).map(([a, b]) => `${esc(a)} → ${esc(b)}`).join(", ") : "";
+  $("#srv-state").textContent = !s.running ? "stopped" : connected ? "serving a robot" : state;
+  $("#srv-sub").textContent = `${set.dtype === "float16" ? "fp16" : set.dtype === "bfloat16" ? "bf16" : "fp32"} · ${set.allow_remote ? `this network (${s.lan_ip || "?"}:${set.port})` : `only this Mac (127.0.0.1:${set.port})`} · up ${ago(s.now - (st.started || set.started))}`;
+  $("#srv-live").innerHTML = !s.running
+    ? `<span class="small" style="color:#F2B3A6">The server is not running${st.error ? `: ${esc(st.error)}` : ""}.</span>`
+    : connected
+      ? `<span style="display:flex;align-items:center;gap:8px"><span class="dot ok"></span><b>Robot connected</b></span><span class="small soft">${st.joints ?? "?"} joints · ${set.fps} Hz</span>${cams ? `<span class="small soft">cameras ${cams}</span>` : ""}${st.task ? `<span class="small soft">task "${esc(st.task)}"</span>` : ""}`
+      : ["loading model", "warming up"].includes(state)
+        ? `<span style="display:flex;align-items:center;gap:8px"><span class="dot"></span>${state === "loading model" ? "Loading the model" : "Warming up the GPU kernels"}...</span>`
+        : `<span style="display:flex;align-items:center;gap:8px"><span class="dot"></span>Waiting for a robot client${since != null ? ` (last frame ${ago(since)} ago)` : ""}</span>`;
+  const f = (v) => (v == null ? "—" : `${Math.round(v)} ms`);
+  $("#srv-tiles").innerHTML = `
+    <div class="tile"><div class="k">Model time, median</div><div class="v">${f(L.inference_median)}</div><div class="small muted">last ${Math.min(100, L.count || 0)} chunks</div></div>
+    <div class="tile"><div class="k">${s.round_trip_kind === "client" ? "Round trip, median" : "Frame in to actions, median"}</div><div class="v">${f(L.round_trip_median)}</div><div class="small muted">${L.round_trip_p90 != null ? `90% under ${Math.round(L.round_trip_p90)} ms · ` : ""}target 150</div></div>
+    <div class="tile"><div class="k">Chunks served</div><div class="v">${n0(st.chunks || 0)}</div><div class="small muted">${st.actions_per_chunk || st.chunk || 50} actions each</div></div>
+    <div class="tile"><div class="k">Frames skipped</div><div class="v">${n0(st.skipped || 0)}</div><div class="small muted">same as the last one used</div></div>`;
+  $("#srv-chart").innerHTML = latencyChart(L.series);
+  const inf = L.inference_median, srvm = L.server_median, rt = L.round_trip_median;
+  $("#srv-time").innerHTML = inf == null ? `<div class="small muted">After the first chunk.</div>` : `
+    <div class="kv"><span>Model on the GPU</span><span>${f(inf)}</span></div>
+    <div class="kv"><span>Waiting and preparing frames</span><span>${f(Math.max(0, srvm - inf))}</span></div>
+    ${s.round_trip_kind === "client" ? `<div class="kv"><span>Client and network</span><span>${f(Math.max(0, rt - srvm))}</span></div>` : `<div class="kv"><span>Network</span><span class="muted">measured on the robot side</span></div>`}`;
+  $("#srv-log").textContent = (s.log || []).join("\n");
+  $("#srv-cmd").textContent = serveCommand(s);
+}
+
+function viewServeRunning(s) {
+  const set = s.settings || {};
+  $("#view").innerHTML = `
+    <div class="head"><div><div class="kicker">Serve · <span id="srv-state"></span></div><h1>${esc(base(set.model))} on this Mac</h1>
+      <div class="small soft" id="srv-sub" style="margin-top:8px"></div></div>
+      <div class="btns"><button class="btn" id="srv-change">Change model</button><button class="btn primary" id="srv-stop">Stop serving</button></div></div>
+    <div class="live" id="srv-live"></div>
+    <div class="tiles" id="srv-tiles"></div>
+    <div class="row">
+      <section class="panel grow"><div style="display:flex;justify-content:space-between;gap:12px;align-items:baseline"><h2>${s.round_trip_kind === "client" ? "Round trip" : "Frame in to actions"} per chunk</h2><span class="small muted">last 60 chunks</span></div>
+        <div id="srv-chart"></div>
+        <div class="small muted" style="margin-top:8px">The arm keeps acting from the previous chunk while the next one is computed, so this time covers a few of its control steps.</div></section>
+      <aside class="side2" style="display:flex;flex-direction:column;gap:20px">
+        <section class="panel"><h2>Where the time goes</h2><div id="srv-time"></div></section>
+        <section class="panel"><h2>Record</h2>
+          <div class="kv"><span>Latency log</span><span>on</span></div>
+          <div class="small muted" style="word-break:break-all;margin-top:6px">${esc(set.latency || "")}</div>
+          <label class="kv" style="opacity:.6"><span>Save episodes for fine-tuning<br><span class="small muted">LeRobot dataset of frames, joints and actions: coming next</span></span><input type="checkbox" disabled></label>
+        </section>
+      </aside>
+    </div>
+    <section class="panel" style="display:flex;flex-direction:column;gap:12px">
+      <div class="head" style="align-items:center"><h2 style="margin:0">Start the arm (run this where the arm is plugged in, in a LeRobot 0.6.1 environment)</h2><div class="btns"><button class="btn" id="srv-sim">Test with a simulated arm (30 s)</button><button class="btn" id="srv-copy">Copy command</button></div></div>
+      <div class="fields">
+        <label class="f">Task<input id="srv-task" type="text" value="${esc(srv.task)}" placeholder="Pick up the red cube and place it in the box"></label>
+        <label class="f">Arm serial port<input id="srv-arm" type="text" spellcheck="false" value="${esc(srv.armPort)}" placeholder="/dev/tty.usbmodem..."></label>
+        <label class="f">Arm id (its calibration)<input id="srv-armid" type="text" spellcheck="false" value="${esc(srv.armId)}" placeholder="my_follower"></label>
+      </div>
+      <pre class="code" id="srv-cmd" style="white-space:pre;overflow-x:auto"></pre>
+    </section>
+    <section class="panel"><details><summary class="small" style="cursor:pointer">Server log</summary><pre class="code" id="srv-log" style="margin-top:8px"></pre></details></section>`;
+  let cur = s;
+  serveLive(cur);
+  const upd = () => { $("#srv-cmd").textContent = serveCommand(cur); };
+  $("#srv-task").oninput = (e) => { srv.task = e.target.value; upd(); };
+  $("#srv-arm").oninput = (e) => { srv.armPort = e.target.value.trim(); upd(); };
+  $("#srv-armid").oninput = (e) => { srv.armId = e.target.value.trim(); upd(); };
+  $("#srv-sim").onclick = async () => {
+    try { await call("serve_sim", { seconds: 30 }); toast("A simulated SO-101 is sending frames for 30 s"); } catch (e) { toast(String(e), 8000); }
+  };
+  $("#srv-copy").onclick = async () => {
+    try { await navigator.clipboard.writeText(serveCommand(cur)); toast("Command copied"); } catch (e) { toast("Could not copy: select the command and copy it"); }
+  };
+  const stop = async (thenSetup) => {
+    $("#srv-stop").disabled = $("#srv-change").disabled = true;
+    try { await call("serve_stop"); } catch (e) { toast(String(e)); }
+    serveDot();
+    if (thenSetup) viewServeSetup(null); else viewServe();
+  };
+  $("#srv-stop").onclick = () => stop(false);
+  $("#srv-change").onclick = () => stop(true);
+  poll(async () => {
+    try {
+      cur = await call("serve_status");
+      if (!$("#srv-live")) return;
+      serveLive(cur);
+      const d = $("#servedot");
+      if (d) d.hidden = !cur.running;
+    } catch (e) { /* keep the last view */ }
+  }, 1000);
+}
+
 // ---------- Workspace setup ----------
 let wsInfo = null;
 async function loadWs() {
@@ -464,6 +697,7 @@ async function route() {
     if (h === "#/setup" || !wsInfo || !wsInfo.valid || !wsInfo.geas_ok) await viewSetup();
     else if (h.startsWith("#/run/")) await viewRun(h.slice(6));
     else if (h === "#/new") await viewNew();
+    else if (h === "#/serve") await viewServe();
     else if (h.startsWith("#/deploy/")) await viewDeploy(h.slice(9));
     else if (h === "#/deploy") await viewDeploy(null);
     else await viewRuns();
@@ -474,3 +708,5 @@ async function route() {
 }
 window.addEventListener("hashchange", () => { poll(null); route(); });
 loadWs().then(() => { loadSys(); route(); });
+serveDot();
+setInterval(serveDot, 5000);

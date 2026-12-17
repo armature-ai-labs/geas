@@ -7,6 +7,18 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 
 ## [Unreleased]
 
+### Added
+- Desktop app: **Serve** screen for `geas serve` (preview). Pick a SmolVLA checkpoint, precision,
+  control rate, port and camera mapping; start and stop the server; watch robot connection, model
+  time, round trip, chunks and frames skipped live; copy the exact LeRobot robot client command;
+  test with a simulated SO-101 arm.
+- `geas serve --rename robot_camera=model_input,...` (LeRobot 0.6.1's client sends no rename map),
+  `--status-file`; `python -m geas_vla.serve_sim` (a simulated SO-101 client).
+
+### Fixed
+- `geas serve` now stops on Ctrl-C and SIGTERM (gRPC's wait blocked the signal) and shares one
+  loaded model between clients that name it by folder, Hugging Face id or path.
+
 ## [0.1.0] - 2026-12-17
 
 First public release. Everything below is new.

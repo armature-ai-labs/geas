@@ -555,13 +555,297 @@ fn reveal(path: String) -> Result<(), String> {
     Ok(())
 }
 
+// ---------- serve (`geas serve`: SmolVLA for LeRobot robot clients) ----------
+
+fn serve_dir() -> PathBuf {
+    runs_dir().join("serve")
+}
+fn serve_current() -> Option<Value> {
+    fs::read_to_string(serve_dir().join("current.json")).ok().and_then(|t| serde_json::from_str(&t).ok())
+}
+fn pid_running(pid: u64) -> bool {
+    Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+}
+/// Can a server listen on this port (on this Mac only, or on every address)?
+fn port_free(port: u16, all: bool) -> bool {
+    std::net::TcpListener::bind((if all { "0.0.0.0" } else { "127.0.0.1" }, port)).is_ok()
+}
+fn safe_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// SmolVLA checkpoints on this Mac: the workspace's and its parent's models/ folders, GEAS_MODELS,
+/// and the Hugging Face cache.
+#[tauri::command]
+fn serve_models() -> Value {
+    let mut dirs: Vec<(PathBuf, Option<String>)> = Vec::new();
+    let mut roots = vec![workspace().join("models")];
+    if let Some(p) = workspace().parent() {
+        roots.push(p.join("models"));
+    }
+    if let Ok(m) = std::env::var("GEAS_MODELS") {
+        roots.push(PathBuf::from(m));
+    }
+    for r in roots {
+        if let Ok(rd) = fs::read_dir(&r) {
+            dirs.extend(rd.flatten().map(|e| (e.path(), None)));
+        }
+    }
+    if let Ok(rd) = fs::read_dir(home().join(".cache/huggingface/hub")) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            let Some(id) = n.strip_prefix("models--") else { continue };
+            let id = id.replacen("--", "/", 1);
+            if let Ok(snaps) = fs::read_dir(e.path().join("snapshots")) {
+                for s in snaps.flatten() {
+                    dirs.push((s.path(), Some(id.clone())));
+                }
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (d, hf) in dirs {
+        let Ok(t) = fs::read_to_string(d.join("config.json")) else { continue };
+        let Ok(c) = serde_json::from_str::<Value>(&t) else { continue };
+        if c["type"].as_str() != Some("smolvla") || !d.join("model.safetensors").is_file() {
+            continue;
+        }
+        let real = d.canonicalize().unwrap_or(d.clone());
+        if !seen.insert(real.clone()) {
+            continue;
+        }
+        let feats = c["input_features"].as_object().cloned().unwrap_or_default();
+        let cams: Vec<String> = feats
+            .iter()
+            .filter(|(_, f)| f["type"].as_str() == Some("VISUAL"))
+            .map(|(k, _)| k.trim_start_matches("observation.images.").to_string())
+            .collect();
+        let size = fs::metadata(real.join("model.safetensors")).map(|m| m.len()).unwrap_or(0);
+        out.push(json!({
+            "name": hf.clone().unwrap_or_else(|| d.file_name().unwrap_or_default().to_string_lossy().to_string()),
+            "path": real, "hf": hf.is_some(), "cameras": cams,
+            "joints": feats.get("observation.state").and_then(|f| f["shape"][0].as_u64()),
+            "actions": c["output_features"]["action"]["shape"][0], "chunk": c["chunk_size"],
+            "size_mb": (size as f64 / 1048576.0).round(),
+        }));
+    }
+    Value::Array(out)
+}
+
+/// Is the serve environment set up (.venv-serve with LeRobot and MLX)?
+#[tauri::command]
+fn serve_env() -> Value {
+    let venv = workspace().join(".venv-serve");
+    let ver = |pkg: &str| -> Option<String> {
+        let lib = fs::read_dir(venv.join("lib")).ok()?.flatten().next()?.path().join("site-packages");
+        fs::read_dir(lib).ok()?.flatten().find_map(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            n.strip_prefix(&format!("{pkg}-")).and_then(|r| r.strip_suffix(".dist-info")).map(String::from)
+        })
+    };
+    let (lerobot, mlx) = (ver("lerobot"), ver("mlx"));
+    let free = [8080u16, 8090, 8091, 8092, 8097, 8098, 8099, 18080].into_iter().find(|p| port_free(*p, false));
+    json!({ "python": venv.join("bin/python").is_file(), "lerobot": lerobot, "mlx": mlx,
+            "setup": "scripts/setup.sh --serve", "free_port": free })
+}
+
+/// Start `geas serve` in its own process group; status, log and latency log go to runs/serve/.
+#[tauri::command]
+fn serve_start(model: String, dtype: String, port: u16, fps: u32, allow_remote: bool, rename: Vec<(String, String)>) -> Result<Value, String> {
+    if let Some(c) = serve_current() {
+        if c["pid"].as_u64().map(pid_running).unwrap_or(false) && !c["stopped"].as_bool().unwrap_or(false) {
+            return Err("a model is already being served; stop it first".into());
+        }
+    }
+    if !["float16", "bfloat16", "float32"].contains(&dtype.as_str()) {
+        return Err("precision must be float16, bfloat16 or float32".into());
+    }
+    if port < 1024 || !(1..=200).contains(&fps) {
+        return Err("port must be 1024 to 65535 and the control rate 1 to 200 Hz".into());
+    }
+    if !port_free(port, allow_remote) {
+        return Err(format!("port {port} is in use by another program on this Mac; pick another port"));
+    }
+    let mp = PathBuf::from(&model).canonicalize().map_err(|_| format!("{model} not found"))?;
+    if !mp.join("config.json").is_file() {
+        return Err(format!("{} is not a model folder", mp.display()));
+    }
+    let mut pairs = Vec::new();
+    for (a, b) in &rename {
+        if a.trim().is_empty() {
+            continue;
+        }
+        if !safe_name(a.trim()) || !safe_name(b.trim()) {
+            return Err("camera names may only use letters, digits, - and _".into());
+        }
+        pairs.push(format!("{}={}", a.trim(), b.trim()));
+    }
+    if !geas_bin().exists() {
+        return Err(format!("geas is not built: run scripts/setup.sh in {}", workspace().display()));
+    }
+    let dir = serve_dir();
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stamp = Command::new("date").arg("+%Y-%m-%d_%H-%M-%S").output().map_err(|e| e.to_string())?;
+    let stamp = String::from_utf8_lossy(&stamp.stdout).trim().to_string();
+    let (log, status, latency) = (dir.join(format!("{stamp}.log")), dir.join(format!("{stamp}.status.json")), dir.join(format!("{stamp}.latency.jsonl")));
+    let out = fs::File::create(&log).map_err(|e| e.to_string())?;
+    let err = out.try_clone().map_err(|e| e.to_string())?;
+    let mut cmd = Command::new(geas_bin());
+    cmd.arg("serve").arg("--model").arg(&mp).args(["--dtype", &dtype, "--port", &port.to_string(), "--fps", &fps.to_string()])
+        .arg("--latency-log").arg(&latency).arg("--status-file").arg(&status);
+    if !pairs.is_empty() {
+        cmd.args(["--rename", &pairs.join(",")]);
+    }
+    if allow_remote {
+        cmd.args(["--host", "0.0.0.0", "--allow-remote"]);
+    }
+    let child = cmd.current_dir(workspace()).stdin(Stdio::null()).stdout(out).stderr(err).process_group(0).spawn().map_err(|e| e.to_string())?;
+    let cur = json!({ "pid": child.id(), "started": SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0),
+                      "log": log, "status": status, "latency": latency, "model": mp, "dtype": dtype, "port": port, "fps": fps,
+                      "allow_remote": allow_remote, "rename": rename, "stopped": false });
+    fs::write(dir.join("current.json"), serde_json::to_string_pretty(&cur).unwrap()).map_err(|e| e.to_string())?;
+    Ok(serve_status())
+}
+
+fn tail_text(p: &Path, max: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = fs::File::open(p) else { return String::new() };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let _ = f.seek(SeekFrom::Start(len.saturating_sub(max)));
+    let mut s = String::new();
+    let _ = f.read_to_string(&mut s);
+    if len > max {
+        s = s.split_once('\n').map(|x| x.1.to_string()).unwrap_or_default();
+    }
+    s
+}
+
+/// Server state, counters, latency stats (last 100 chunks), the last 60 round trips, log tail.
+#[tauri::command]
+fn serve_status() -> Value {
+    let Some(cur) = serve_current() else { return json!({ "running": false }) };
+    let running = !cur["stopped"].as_bool().unwrap_or(false) && cur["pid"].as_u64().map(pid_running).unwrap_or(false);
+    let st: Value = cur["status"].as_str().and_then(|p| fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    let remote = cur["allow_remote"].as_bool().unwrap_or(false);
+    let rows: Vec<Value> = cur["latency"].as_str().map(|p| tail_text(Path::new(p), 256 * 1024)).unwrap_or_default()
+        .lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    // Round trip as the client sees it: the client's timestamp to chunk ready (same clock when local).
+    let rt_key = if remote { "receive_to_chunk_ms" } else { "client_to_chunk_ms" };
+    let last: Vec<&Value> = rows.iter().rev().take(100).collect();
+    let pick = |k: &str| -> Vec<f64> { let mut v: Vec<f64> = last.iter().filter_map(|r| r[k].as_f64()).collect(); v.sort_by(|a, b| a.total_cmp(b)); v };
+    let q = |v: &Vec<f64>, f: f64| -> Option<f64> { (!v.is_empty()).then(|| v[((v.len() - 1) as f64 * f).round() as usize]) };
+    let (inf, rt, srv) = (pick("inference_ms"), pick(rt_key), pick("receive_to_chunk_ms"));
+    let series: Vec<f64> = rows.iter().rev().take(60).filter_map(|r| r[rt_key].as_f64()).collect::<Vec<_>>().into_iter().rev().collect();
+    let lan = if remote {
+        ["en0", "en1"].iter().find_map(|i| Command::new("ipconfig").args(["getifaddr", i]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty()))
+    } else {
+        None
+    };
+    let log: Vec<String> = cur["log"].as_str().map(|p| tail_text(Path::new(p), 16 * 1024)).unwrap_or_default().lines().rev().take(40).map(String::from).collect::<Vec<_>>().into_iter().rev().collect();
+    json!({
+        "running": running, "settings": cur, "status": st, "lan_ip": lan, "round_trip_kind": if remote { "server" } else { "client" },
+        "now": SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0),
+        "latency": { "count": rows.len(), "inference_median": q(&inf, 0.5), "round_trip_median": q(&rt, 0.5), "round_trip_p90": q(&rt, 0.9),
+                     "server_median": q(&srv, 0.5), "series": series },
+        "log": log,
+    })
+}
+
+/// Stop the server: Ctrl-C to its process group, then SIGTERM if it has not exited in 5 s.
+#[tauri::command]
+async fn serve_stop() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let Some(mut cur) = serve_current() else { return Ok(json!({ "running": false })) };
+        if let Some(pid) = cur["pid"].as_u64() {
+            if pid_running(pid) {
+                let _ = Command::new("kill").args(["-INT", &format!("-{pid}")]).status();
+                for _ in 0..50 {
+                    if !pid_running(pid) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                if pid_running(pid) {
+                    let _ = Command::new("kill").args(["-TERM", &format!("-{pid}")]).status();
+                }
+            }
+        }
+        cur["stopped"] = json!(true);
+        fs::write(serve_dir().join("current.json"), serde_json::to_string_pretty(&cur).unwrap()).map_err(|e| e.to_string())?;
+        Ok(serve_status())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// A simulated SO-101 (python/geas_vla/serve_sim.py) talking to the running server for `seconds`,
+/// with the robot camera names the server maps. For trying the screen without an arm.
+#[tauri::command]
+fn serve_sim(seconds: u32) -> Result<(), String> {
+    let s = serve_status();
+    if !s["running"].as_bool().unwrap_or(false) {
+        return Err("start serving first".into());
+    }
+    let set = &s["settings"];
+    let mut cams: Vec<String> = set["rename"].as_array().cloned().unwrap_or_default().iter()
+        .filter_map(|p| p[0].as_str().map(String::from)).filter(|c| safe_name(c)).collect();
+    if cams.is_empty() {
+        cams = s["status"]["model_cameras"].as_array().cloned().unwrap_or_default().iter().filter_map(|c| c.as_str().map(String::from)).collect();
+    }
+    let py = workspace().join(".venv-serve/bin/python");
+    let log = fs::File::create(serve_dir().join("sim.log")).map_err(|e| e.to_string())?;
+    let err = log.try_clone().map_err(|e| e.to_string())?;
+    Command::new(py)
+        .args(["-m", "geas_vla.serve_sim", "--address", &format!("127.0.0.1:{}", set["port"].as_u64().unwrap_or(8080))])
+        .arg("--model").arg(set["model"].as_str().unwrap_or_default())
+        .args(["--cameras", &cams.join(","), "--seconds", &seconds.clamp(5, 600).to_string(), "--fps", &set["fps"].as_u64().unwrap_or(30).to_string()])
+        .current_dir(workspace().join("python")).stdin(Stdio::null()).stdout(log).stderr(err).process_group(0)
+        .spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod serve_tests {
+    use super::*;
+
+    /// Real server, real simulated arm, through the app's own commands. Needs the workspace's
+    /// .venv-serve and models/smolvla_base: GEAS_WORKSPACE=<workspace> cargo test --release -- --ignored
+    #[test]
+    #[ignore]
+    fn serve_round_trip() {
+        let models = serve_models();
+        let m = models.as_array().unwrap().iter().find(|m| m["name"].as_str().unwrap_or("").contains("smolvla_base")).expect("smolvla_base");
+        assert!(serve_env()["python"].as_bool().unwrap());
+        let s = serve_start(m["path"].as_str().unwrap().into(), "float16".into(), 8095, 30, false,
+                            vec![("front".into(), "camera1".into()), ("wrist".into(), "camera2".into())]).expect("start");
+        assert!(s["running"].as_bool().unwrap());
+        assert!(serve_start(m["path"].as_str().unwrap().into(), "float16".into(), 8096, 30, false, vec![]).is_err(), "second server refused");
+        for _ in 0..60 {
+            if serve_status()["status"]["state"].as_str() == Some("ready") { break; }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        serve_sim(8).expect("sim");
+        std::thread::sleep(Duration::from_secs(10));
+        let s = serve_status();
+        eprintln!("{}", serde_json::to_string_pretty(&json!({"status": s["status"], "latency": s["latency"]})).unwrap());
+        assert!(s["status"]["chunks"].as_u64().unwrap_or(0) >= 5, "chunks served");
+        assert_eq!(s["status"]["cameras"]["front"].as_str(), Some("camera1"));
+        assert!(s["latency"]["inference_median"].as_f64().unwrap() < 400.0);
+        assert!(s["latency"]["series"].as_array().unwrap().len() >= 5);
+        let s = tauri::async_runtime::block_on(serve_stop()).expect("stop");
+        assert!(!s["running"].as_bool().unwrap());
+        assert_eq!(s["status"]["state"].as_str(), Some("stopped"));
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
             allow_runs(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![overview, run_detail, start_run, stop_run, export_duck, evaluate, log_tail, system_info, reveal, cloud_status, cloud_gpus, cloud_login, workspace_info, set_workspace])
+        .invoke_handler(tauri::generate_handler![overview, run_detail, start_run, stop_run, export_duck, evaluate, log_tail, system_info, reveal, cloud_status, cloud_gpus, cloud_login, workspace_info, set_workspace, serve_models, serve_env, serve_start, serve_status, serve_stop, serve_sim])
         .run(tauri::generate_context!())
         .expect("error while running Geas");
 }

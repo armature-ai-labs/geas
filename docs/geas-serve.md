@@ -58,7 +58,37 @@ End to end through gRPC (serve_check, 30 chunks): **134 ms median, 141 ms p90** 
 
 Earlier (16 Dec): mlx-smolvla 0.1.2 reference 210 ms fp32 / 220 ms bf16; our first port 179 / 168 ms.
 
+## In the desktop app (Serve)
+
+Serve in the app's sidebar (a green dot while a model is being served):
+
+- **Setup:** pick a SmolVLA checkpoint (found in `models/` next to the workspace, `GEAS_MODELS`, or
+  the Hugging Face cache, or give a folder), precision (fp16 recommended), control rate, port (a
+  free one is suggested: Docker often holds 8080), and which robot camera feeds which model input.
+  Only this Mac can connect unless you choose "This network" (with the no-password warning).
+- **Running:** robot connected or waiting, model time and round trip (median and 90th percentile,
+  last 100 chunks), chunks served, frames skipped, the last 60 round trips against the 150 ms
+  target, where the time goes, and the exact `lerobot.async_inference.robot_client` command for the
+  arm (task, serial port and arm id filled in as you type). "Test with a simulated arm" runs
+  `python -m geas_vla.serve_sim` against the server for 30 s.
+- Files: `runs/serve/` (server log, status, latency log per start).
+
+Under the hood the app runs `geas serve --model <folder> --dtype ... --port ... --fps ...
+--latency-log ... --status-file ... [--rename front=camera1,wrist=camera2] [--host 0.0.0.0
+--allow-remote]`. `--rename` maps robot camera names to model inputs on the server, because
+LeRobot 0.6.1's robot client sends no rename map. The server now stops cleanly on Ctrl-C and
+SIGTERM and writes its state (loading model, warming up, ready, serving, failed, stopped) to the
+status file. Clients that name the model by folder name, Hugging Face id or path all share the
+one preloaded, warmed-up copy.
+
+Checked on the M2 Max: the app's own commands drive a real server and a simulated arm end to end
+(`cargo test --release -- --ignored` in apps/geas-desktop/src-tauri with GEAS_WORKSPACE set):
+9 chunks with front -> camera1 and wrist -> camera2, model time 128 ms, round trip 135 ms median
+and 145 ms p90, clean stop. Not yet run with a real SO-101.
+
 ## Next
 
+- First run on a real SO-101 arm in the lab.
+- Save served episodes as a LeRobot dataset (the app's "Save episodes for fine-tuning", shown as coming next).
 - Fine-tune on SO-101 recordings from the lab arms (LeRobot datasets; about 50 episodes per task).
 - A Rust front end for `geas serve` once the Python server has run on the arms.

@@ -47,6 +47,8 @@ h2 { margin: 0 0 10px; font-size: 13px; font-weight: 700; }
 .live { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 10px 14px; border: 1px solid #3A2A20; background: #1C1511; border-radius: 8px; color: var(--text); }
 .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--signal); display: inline-block; animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
+.dot.ok { background: var(--ok); }
+.dot[hidden] { display: none; }
 @media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
 .muted { color: var(--muted); } .soft { color: var(--soft); } .small { font-size: 11px; }
 table.t { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12px; }
