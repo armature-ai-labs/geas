@@ -3,7 +3,7 @@
 # out of the main one so CI on Linux does not need WebKitGTK.
 [package]
 name = "geas-desktop"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 license = "Apache-2.0"
 description = "Geas for Mac: train, compare, evaluate and deploy robot skills"

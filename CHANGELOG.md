@@ -7,6 +7,8 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-18
+
 ### Added
 - Homebrew: `brew install armature-ai-labs/tap/geas` (CLI) and `brew install --cask
   armature-ai-labs/tap/geas` (app); `scripts/update-tap.sh` points the tap at a release.
@@ -117,7 +119,8 @@ First public release. Everything below is new.
   not been tested on the real duck yet, where the CPU-trained policy is the one in use.
 - Linux has the CLI and CPU physics only; no Windows builds yet.
 
-[Unreleased]: https://github.com/armature-ai-labs/geas/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/armature-ai-labs/geas/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/armature-ai-labs/geas/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/armature-ai-labs/geas/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/armature-ai-labs/geas/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/armature-ai-labs/geas/releases/tag/v0.1.0

@@ -12,7 +12,7 @@ Built by [Armature AI Labs](https://armatureailabs.com). Apache-2.0. Pronounced 
 - **Serving**: `geas serve` runs SmolVLA on the Apple GPU for LeRobot robot clients (SO-101 arms).
 - **Geas for Mac**: a desktop app to start, watch, evaluate and deploy training runs.
 
-## Status (December 2026, v0.1.2)
+## Status (December 2026, v0.1.3)
 
 | | State |
 |---|---|
