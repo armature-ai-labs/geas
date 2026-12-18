@@ -7,6 +7,13 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-18
+
+### Changed
+- The Mac app and the macOS `geas` and `libgeas_core.dylib` are signed with a Developer ID and
+  notarised by Apple (the app's ticket is stapled), so macOS opens them without the Privacy &
+  Security step. Notarisation uses an App Store Connect API key (`scripts/set-apple-api-key.sh`).
+
 ### Added
 - `geas serve` safety limits (on by default): joint speed (180 deg/s body, 200 %/s gripper), first-step
   jump from the observed position (20), optional per-joint ranges (`--limits` JSON), counted in the
@@ -100,6 +107,7 @@ First public release. Everything below is new.
   not been tested on the real duck yet, where the CPU-trained policy is the one in use.
 - Linux has the CLI and CPU physics only; no Windows builds yet.
 
-[Unreleased]: https://github.com/armature-ai-labs/geas/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/armature-ai-labs/geas/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/armature-ai-labs/geas/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/armature-ai-labs/geas/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/armature-ai-labs/geas/releases/tag/v0.1.0

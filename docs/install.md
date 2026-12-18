@@ -14,9 +14,9 @@ Releases: https://github.com/armature-ai-labs/geas/releases
    ```
    Needs git and [uv](https://docs.astral.sh/uv/). `--no-torch` skips the PyTorch env;
    `--serve` adds the `geas serve` env.
-3. Open the .dmg and drag Geas to Applications. Unless the release was signed with a Developer ID,
-   macOS blocks the first launch: open it once, then System Settings > Privacy & Security > Open
-   Anyway.
+3. Open the .dmg and drag Geas to Applications. Releases from 0.1.2 on are signed and notarised,
+   so it opens normally. (Older or self-built copies: open once, then System Settings > Privacy &
+   Security > Open Anyway.)
 4. In the app, Setup asks for the workspace folder: paste the path of the folder from step 2.
 
 ## Linux (x86-64)

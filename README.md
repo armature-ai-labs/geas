@@ -12,7 +12,7 @@ Built by [Armature AI Labs](https://armatureailabs.com). Apache-2.0. Pronounced 
 - **Serving**: `geas serve` runs SmolVLA on the Apple GPU for LeRobot robot clients (SO-101 arms).
 - **Geas for Mac**: a desktop app to start, watch, evaluate and deploy training runs.
 
-## Status (December 2026, v0.1.1)
+## Status (December 2026, v0.1.2)
 
 | | State |
 |---|---|
@@ -20,8 +20,8 @@ Built by [Armature AI Labs](https://armatureailabs.com). Apache-2.0. Pronounced 
 | Training on Geas GPU physics | works, about 1.9x faster than CPU MuJoCo; a GPU-trained walking policy falls as often in MuJoCo as its CPU-trained pair (seed 1: 63 vs 60 falls in 2,048 robot-minutes) with slightly lower forward speed; hardware test pending ([details](docs/gpu-training-env.md)) |
 | Geas GPU physics engine | MuJoCo 3.17 pipeline for the supported features ([list](docs/geas-gpu.md)); 22 checks against MuJoCo C |
 | Cloud training (JarvisLabs) | works, on-demand and spot |
-| `geas serve` (SmolVLA, LeRobot protocol) | preview: works with LeRobot's client and a simulated SO-101 (134 ms per two-camera chunk on an M2 Max); not yet run on a real arm; Serve screen in the desktop app |
-| Desktop app | macOS (Apple silicon): runs, training, deploy to the duck, Serve |
+| `geas serve` (SmolVLA and pi0, LeRobot protocol) | preview: works with LeRobot's client and a simulated SO-101 (SmolVLA 134 ms, pi0 661 ms per two-camera chunk on an M2 Max), with joint speed and jump limits; not yet run on a real arm; Serve screen in the desktop app |
+| Desktop app | macOS (Apple silicon), signed and notarised: runs, training, deploy to the duck, Serve |
 | Linux | CLI and CPU physics; no desktop app yet. Windows: not yet |
 
 ## Install
