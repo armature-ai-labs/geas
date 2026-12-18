@@ -69,6 +69,25 @@ enum Cmd {
         #[command(subcommand)]
         cmd: CloudCmd,
     },
+    /// Several Macs training together (for `geas train --hosts`)
+    Cluster {
+        #[command(subcommand)]
+        cmd: ClusterCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum ClusterCmd {
+    /// Check the Macs (same Geas commit, SSH works) and measure the link: latency, all-reduce speed,
+    /// and what each sync mode costs per training iteration
+    Check {
+        /// Comma-separated hosts reachable over SSH (this Mac first), e.g. localhost,friends-mac.local
+        #[arg(long, required_unless_present = "procs")]
+        hosts: Option<String>,
+        /// Instead of hosts: this many processes on this Mac (to test the setup)
+        #[arg(long)]
+        procs: Option<u32>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -127,6 +146,11 @@ struct TrainCfg {
     cloud: Option<String>,
     /// Cloud GPU type (default L4: 28 vCPUs, the best value for our CPU physics)
     gpu: Option<String>,
+    /// Train across several Macs (MLX ring backend over SSH): comma-separated hosts, this Mac first
+    hosts: Option<String>,
+    /// Across Macs: "exact" (average gradients every minibatch; a cable or 10 GbE) or "light"
+    /// (average weights once per iteration; fine over Wi-Fi)
+    sync: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -192,6 +216,17 @@ struct TrainArgs {
     /// Cloud: new instances to try after a spot instance is taken back
     #[arg(long, default_value_t = 3)]
     spot_retries: u32,
+    /// Train across several Macs: comma-separated hosts reachable over SSH, this Mac first. Each
+    /// Mac runs --envs robots on its own GPU; the workspace must be at the same path on every Mac.
+    #[arg(long)]
+    hosts: Option<String>,
+    /// Instead of hosts: this many processes on this Mac (to test multi-Mac training on one Mac)
+    #[arg(long)]
+    procs: Option<u32>,
+    /// Across Macs: exact (average gradients every minibatch; cable or 10 GbE) or light (average
+    /// weights once per iteration; fine over Wi-Fi)
+    #[arg(long)]
+    sync: Option<String>,
     /// Print the resolved config and command without running
     #[arg(long)]
     dry_run: bool,
@@ -255,6 +290,7 @@ fn main() -> ExitCode {
             CloudCmd::Gpus { iters, envs, json: false } => cloud::gpus(iters, envs),
             CloudCmd::Destroy { id } => cloud::destroy(id),
         },
+        Cmd::Cluster { cmd: ClusterCmd::Check { hosts, procs } } => cluster_check(&root, hosts, procs),
     });
     match result {
         Ok(code) => ExitCode::from(code),
@@ -435,6 +471,8 @@ fn train(root: &Path, a: TrainArgs) -> Result<u8> {
         out: a.out.map(abs).or(f.out),
         cloud: cloud_on.clone(),
         gpu: if cloud_on.is_some() { Some(a.gpu.clone().or(f.gpu.clone()).unwrap_or_else(|| "L4".into())) } else { None },
+        hosts: a.hosts.clone().or(f.hosts.clone()).or(a.procs.map(|n| format!("local x{n}"))),
+        sync: a.sync.clone().or(f.sync.clone()),
     };
     let task = c
         .task
@@ -513,6 +551,31 @@ fn train(root: &Path, a: TrainArgs) -> Result<u8> {
         }
         cmd.args(["--physics", "gpu"]);
     }
+    // Several Macs: mlx.launch starts one trainer per Mac over SSH, joined by MLX's ring backend.
+    if let Some(h) = &c.hosts {
+        if c.cloud.is_some() || learner != Learner::Mlx {
+            bail!("--hosts trains with the MLX learner on Macs (not with --cloud or the PyTorch learner)");
+        }
+        let sync = c.sync.clone().unwrap_or_else(|| "exact".into());
+        check_choice("sync", &sync, &["exact", "light"])?;
+        cmd.args(["--sync", &sync]);
+        let launch = py.with_file_name("mlx.launch");
+        need_file(&launch, "MLX's launcher", "uv pip install --python .venv-mlx/bin/python mlx")?;
+        let mut l = Command::new(&launch);
+        l.args(["--backend", "ring"]);
+        match a.procs {
+            Some(n) => {
+                l.args(["--hosts", "127.0.0.1", "-n", &n.max(2).to_string()]);
+            }
+            None => {
+                l.args(["--hosts", h]);
+            }
+        }
+        l.arg("--cwd").arg(root).arg("--").arg(&py);
+        l.args(cmd.get_args());
+        l.current_dir(root);
+        cmd = l;
+    }
 
     let resolved = RunConfig {
         name: file.name,
@@ -573,6 +636,81 @@ fn train(root: &Path, a: TrainArgs) -> Result<u8> {
         out.display()
     );
     run(&mut cmd)
+}
+
+// ---------- cluster ----------
+
+/// Each host over SSH (same commit, geas built), then MLX's all-reduce timed across them.
+fn cluster_check(root: &Path, hosts: Option<String>, procs: Option<u32>) -> Result<u8> {
+    let py = mlx_python(root);
+    let launch = py.with_file_name("mlx.launch");
+    need_file(&launch, "MLX's launcher", "uv pip install --python .venv-mlx/bin/python mlx")?;
+    let here = git_commit(root).unwrap_or_else(|| "unknown".into());
+    let mut bad = 0;
+    if let Some(h) = &hosts {
+        for host in h.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+            let remote = format!(
+                "cd {} && git rev-parse --short HEAD && ./target/release/geas --version && test -x .venv-mlx/bin/python && echo mlx-ok",
+                shell_quote(&root.to_string_lossy())
+            );
+            let out = Command::new("ssh")
+                .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host, &remote])
+                .output();
+            match out {
+                Ok(o) if o.status.success() => {
+                    let t = String::from_utf8_lossy(&o.stdout);
+                    let commit = t.lines().next().unwrap_or("").trim().to_string();
+                    let same = commit == here;
+                    println!("  {host}: commit {commit}{}, {}", if same { "" } else { " (differs from this Mac)" },
+                             t.lines().nth(1).unwrap_or("geas missing").trim());
+                    bad += usize::from(!same || !t.contains("mlx-ok"));
+                }
+                Ok(o) => {
+                    println!("  {host}: FAILED: {}", String::from_utf8_lossy(&o.stderr).trim());
+                    bad += 1;
+                }
+                Err(e) => {
+                    println!("  {host}: could not run ssh: {e}");
+                    bad += 1;
+                }
+            }
+        }
+        if bad > 0 {
+            println!("geas: fix the hosts above first: passwordless SSH (ssh-copy-id), the workspace at {} on every Mac, the same commit, scripts/setup.sh run there", root.display());
+            return Ok(1);
+        }
+    }
+    let mut l = Command::new(&launch);
+    l.args(["--backend", "ring"]);
+    match (&hosts, procs) {
+        (_, Some(n)) => {
+            l.args(["--hosts", "127.0.0.1", "-n", &n.max(2).to_string()]);
+        }
+        (Some(h), None) => {
+            l.args(["--hosts", h]);
+        }
+        (None, None) => unreachable!(),
+    }
+    l.arg("--cwd").arg(root).arg("--").arg(&py).arg(root.join("python/dist_bench.py"));
+    let out = l.output().with_context(|| format!("could not start {}", show(&l)))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let Some(line) = text.lines().find(|x| x.trim_start().starts_with('{')) else {
+        println!("geas: the link test did not finish:\n{}{}", text, String::from_utf8_lossy(&out.stderr));
+        return Ok(1);
+    };
+    let v: serde_json::Value = serde_json::from_str(line)?;
+    let f = |k: &str| v[k].as_f64().unwrap_or(f64::NAN);
+    println!("geas cluster: {} processes, all-reduce check {}", v["ranks"], if v["sum_check"].as_bool() == Some(true) { "ok" } else { "FAILED" });
+    println!("  latency {:.2} ms; {:.1} MB policy update in {:.1} ms ({:.2} GB/s)", f("latency_ms"), f("policy_mb"), f("allreduce_ms"), f("effective_gb_s"));
+    println!("  per training iteration: exact sync {:.0} ms, light sync {:.0} ms (an iteration is about 850 ms on an M2 Max)",
+             f("exact_ms_per_iteration"), f("light_ms_per_iteration"));
+    let pick = if f("exact_ms_per_iteration") < 100.0 { "exact" } else { "light" };
+    println!("  suggested: --sync {pick}");
+    Ok(0)
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 // ---------- serve ----------

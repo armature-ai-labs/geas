@@ -778,6 +778,13 @@ fn load_and_prepare(
             sl(mm.dof_solimp.add(5 * d), 5).copy_from_slice(&SOLIMP_FRICTION);
         }
     }
+    // GEAS_SAVE_MODEL=<file.mjb>: write the model exactly as simulated (collision setup, servo
+    // edits, solver options), e.g. to benchmark another engine on the same model.
+    if let Ok(out) = std::env::var("GEAS_SAVE_MODEL") {
+        if let Ok(c) = CString::new(out) {
+            unsafe { mj_saveModel(m, c.as_ptr(), std::ptr::null_mut(), 0) };
+        }
+    }
     Ok(ModelPtr(m))
 }
 

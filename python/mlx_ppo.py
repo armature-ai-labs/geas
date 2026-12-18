@@ -46,6 +46,56 @@ SCENES = {"velocity": RB / "microduck/scene_walk.xml", "standup": RB / "microduc
 HIDDEN = (512, 256, 128)
 
 
+class Dist:
+    """Training across several Macs (or processes) with MLX's ring backend; started by mlx.launch.
+
+    One process per Mac, each with its own robots on its own GPU. Every Mac starts from the same
+    weights (same init seed) and keeps them identical:
+      exact: gradients are averaged after every minibatch (as one big batch on one machine);
+             about 1.8 MB per sync, 20 syncs per iteration: for a cable or 10 Gb Ethernet;
+      light: each Mac does its own update, then weights and Adam state are averaged once per
+             iteration: one sync per iteration, fine over Wi-Fi, slightly less exact.
+    Observation normalisers and advantage scaling use statistics over all Macs.
+    Without mlx.launch (one process) every call is a no-op."""
+
+    def __init__(self, sync: str = "exact"):
+        self.group = mx.distributed.init() if mx.distributed.is_available() else None
+        self.size = self.group.size() if self.group is not None else 1
+        self.rank = self.group.rank() if self.group is not None else 0
+        self.sync = sync
+        self.on = self.size > 1
+
+    def sum(self, x: mx.array) -> mx.array:
+        if not self.on:
+            return x
+        return mx.distributed.all_sum(x, group=self.group, stream=mx.cpu)
+
+    def mean(self, x: mx.array) -> mx.array:
+        return self.sum(x) / self.size if self.on else x
+
+    def mean_tree(self, tree):
+        """Average every array of a parameter tree in one all-reduce (one message, not one per array)."""
+        if not self.on:
+            return tree
+        flat = tree_flatten(tree)
+        shapes = [v.shape for _, v in flat]
+        vec = mx.concatenate([v.reshape(-1).astype(mx.float32) for _, v in flat])
+        vec = self.mean(vec)
+        mx.eval(vec)
+        out, i = [], 0
+        for (k, v), shp in zip(flat, shapes):
+            n = v.size
+            if len(shp) == 0:  # scalars (Adam's step, the learning rate): plain values, no 0-d GPU copy
+                out.append((k, mx.array(vec[i].item(), dtype=v.dtype)))
+            else:
+                out.append((k, vec[i:i + n].reshape(shp).astype(v.dtype)))
+            i += n
+        return tree_unflatten(out)
+
+
+DIST = Dist()  # replaced in main() with the chosen sync mode
+
+
 class Normalizer:
     """rsl_rl EmpiricalNormalization: running mean / population variance, (x - mean) / (std + eps)."""
 
@@ -58,10 +108,16 @@ class Normalizer:
 
     def update(self, x: mx.array):
         n = x.shape[0]
+        if DIST.on:  # statistics over every Mac's robots, so all normalisers stay identical
+            s = DIST.sum(mx.concatenate([mx.sum(x, axis=0, keepdims=True), mx.sum(x * x, axis=0, keepdims=True)]))
+            n = n * DIST.size
+            mean_x = s[0:1] / n
+            var_x = mx.maximum(s[1:2] / n - mean_x * mean_x, 0.0)
+        else:
+            mean_x = mx.mean(x, axis=0, keepdims=True)
+            var_x = mx.var(x, axis=0, keepdims=True)
         self.count += n
         rate = n / self.count
-        mean_x = mx.mean(x, axis=0, keepdims=True)
-        var_x = mx.var(x, axis=0, keepdims=True)
         delta = mean_x - self.mean
         self.mean = self.mean + rate * delta
         self.var = mx.maximum(self.var + rate * (var_x - self.var + delta * (mean_x - self.mean)), 0.0)
@@ -139,7 +195,8 @@ class PPO:
 
     def _build(self):
         self._state = [self._both.state, self.opt.state]
-        compile_ = os.environ.get("ARMATURE_MLX_COMPILE", "1") == "1"
+        # Collectives run on the CPU stream; keep the distributed step uncompiled.
+        compile_ = os.environ.get("ARMATURE_MLX_COMPILE", "1") == "1" and not DIST.on
         self._step = mx.compile(self._step_impl, inputs=self._state, outputs=self._state) if compile_ else self._step_impl
         self._act = mx.compile(self._act_impl, inputs=self._state) if compile_ else self._act_impl
 
@@ -182,6 +239,12 @@ class PPO:
         (_, (surr, vloss, ent, mean, std)), grads = self._grad_fn(
             self._both, obs, cobs, acts, old_logp, old_v, adv, ret, am, asd, cm, csd)
         k = kl(old_mean, old_std, mean, std).mean()
+        if DIST.on and DIST.sync == "exact":
+            # One all-reduce: gradients plus [kl, finite flag], so every Mac takes the same step.
+            fin = (mx.isfinite(surr) & mx.isfinite(vloss)).astype(mx.float32)
+            both = DIST.mean_tree({"g": grads, "s": mx.stack([k, fin])})
+            grads, k = both["g"], both["s"][0]
+            all_finite = both["s"][1] > 0.999
         lr = self.opt.learning_rate
         lr = mx.where(k > self.desired_kl * 2.0, mx.maximum(1e-5, lr / 1.5),
                       mx.where((k < self.desired_kl / 2.0) & (k > 0.0), mx.minimum(1e-2, lr * 1.5), lr))
@@ -189,6 +252,8 @@ class PPO:
         ga, na = optim.clip_grad_norm(grads["actor"], self.max_grad_norm)
         gc, nc = optim.clip_grad_norm(grads["critic"], self.max_grad_norm)
         ok = mx.isfinite(na) & mx.isfinite(nc) & mx.isfinite(surr) & mx.isfinite(vloss)
+        if DIST.on and DIST.sync == "exact":
+            ok = mx.isfinite(na) & mx.isfinite(nc) & all_finite  # the same decision on every Mac
         # A non-finite minibatch (inf/NaN loss or gradient) is skipped: parameters and Adam state are
         # kept as they were. rsl_rl has no such guard; it only triggers on a numerical blow-up.
         old_params = self._both.parameters()
@@ -215,7 +280,15 @@ class PPO:
             advantages[t] = adv
         returns = advantages + values
         raw_adv_max = float(np.abs(advantages).max())
-        advantages = (advantages - advantages.mean()) / (advantages.std(ddof=1) + 1e-8)
+        if DIST.on:
+            st = DIST.sum(mx.array([float(advantages.sum()), float((advantages.astype(np.float64) ** 2).sum()),
+                                    float(advantages.size)], dtype=mx.float32))
+            tot, sq, cnt = (float(v) for v in st.tolist())
+            m = tot / cnt
+            sd = math.sqrt(max(sq - cnt * m * m, 0.0) / max(cnt - 1, 1))
+            advantages = (advantages - m) / (sd + 1e-8)
+        else:
+            advantages = (advantages - advantages.mean()) / (advantages.std(ddof=1) + 1e-8)
 
         flat = lambda x: mx.array(x.reshape(T * N, *x.shape[2:]))  # noqa: E731
         data = [flat(b["obs"]), flat(b["critic"]), flat(b["actions"]), flat(b["logp"]), flat(values),
@@ -229,6 +302,13 @@ class PPO:
                 idx = perm[i * size:(i + 1) * size]
                 stats.append(self._step(*[d[idx] for d in data], *norm))
                 mx.eval(stats[-1], self._state)  # keep the graph per minibatch small
+        if DIST.on and DIST.sync == "light":
+            # One sync per iteration: average weights and Adam state, and the learning rate.
+            self._both.update(DIST.mean_tree(self._both.parameters()))
+            avg = DIST.mean_tree(self.opt.state)
+            for key in list(self.opt.state.keys()):
+                self.opt.state[key] = avg[key]
+            mx.eval(self._both.parameters(), self.opt.state)
         st = mx.stack(stats)
         s = mx.mean(st, axis=0).tolist()
         mx_ = mx.max(st, axis=0).tolist()
@@ -311,20 +391,34 @@ def main():
     ap.add_argument("--physics", default="cpu", choices=["cpu", "gpu"],
                     help="cpu: MuJoCo C per env; gpu: Geas GPU physics (Apple GPU, macOS)")
     ap.add_argument("--resume", default=None, help="model_N.npz (or the model_N.pt written next to it)")
+    ap.add_argument("--sync", default="exact", choices=["exact", "light"],
+                    help="across Macs (mlx.launch): exact = average gradients every minibatch (cable / 10 GbE); "
+                         "light = average weights once per iteration (Wi-Fi)")
     ap.add_argument("--torch-checkpoints", action="store_true",
                     help="also write model_N.pt (rsl_rl layout) next to each model_N.npz, for the Studio and eval tools")
     a = ap.parse_args()
 
     mx.set_default_device(mx.gpu if a.device == "gpu" else mx.cpu)
-    mx.random.seed(a.seed)
-    np.random.seed(a.seed)
+    global DIST
+    DIST = Dist(a.sync)
+    lead = DIST.rank == 0
+    mx.random.seed(a.seed)  # same seed on every Mac: identical initial weights
+    np.random.seed(a.seed + 1000 * DIST.rank)
     log_dir = Path(a.log_dir or ROOT / "runs" / f"{datetime.now():%Y-%m-%d_%H-%M-%S}_mlx_{a.task}_{a.motor}_{a.envs}")
     log_dir.mkdir(parents=True, exist_ok=True)
     env = ArmatureNumpyEnv(str(SCENES[a.task]), str(PARAMS[a.motor]), a.envs, motor=a.motor, task=a.task,
-                           num_threads=a.threads, seed=a.seed)
+                           num_threads=a.threads, seed=a.seed + 1000 * DIST.rank)  # different robots per Mac
     if a.physics == "gpu":
         env.enable_gpu()
     ppo = PPO(env.obs_dim, env.critic_dim, env.num_actions, lr=a.lr)
+    mx.random.seed(a.seed + 1000 * DIST.rank)  # different action noise per Mac
+    if DIST.on:
+        # Every Mac must hold the same weights; a mismatch here means different code or versions.
+        flat = mx.concatenate([v.reshape(-1) for _, v in tree_flatten(ppo._both.parameters())])
+        chk = mx.sum(flat * mx.arange(flat.size, dtype=mx.float32) / flat.size)
+        spread = float(mx.abs(DIST.mean(chk[None])[0] - chk).item())
+        if spread > 1e-4:
+            raise SystemExit(f"[armature-mlx] rank {DIST.rank}: initial weights differ across Macs ({spread:.3g})")
     start = 0
     if a.resume:
         src = Path(a.resume)
@@ -336,15 +430,21 @@ def main():
     end_it = start + a.iters
 
     def save(it):
+        if not lead:
+            return
         path = log_dir / f"model_{it}.npz"
         ppo.save(path, it)
         if a.torch_checkpoints:
             write_torch_checkpoint(path, a.task, a.motor)
-    (log_dir / "train_cfg.json").write_text(json.dumps({"args": vars(a), "learner": "mlx", "mlx": mx.__version__,
-                                                        "device": str(mx.default_device()), "obs_dim": env.obs_dim,
-                                                        "critic_dim": env.critic_dim}, indent=1))
+    if lead:
+        (log_dir / "train_cfg.json").write_text(json.dumps(
+            {"args": vars(a), "learner": "mlx", "mlx": mx.__version__, "ranks": DIST.size,
+             "sync": a.sync if DIST.on else None, "device": str(mx.default_device()), "obs_dim": env.obs_dim,
+             "critic_dim": env.critic_dim}, indent=1))
     print(f"[armature-mlx] task={a.task} motor={a.motor} envs={a.envs} device={mx.default_device()} "
-          f"obs={env.obs_dim} critic={env.critic_dim}", flush=True)
+          f"obs={env.obs_dim} critic={env.critic_dim}"
+          + (f" rank {DIST.rank}/{DIST.size} sync={a.sync} (robots in total {a.envs * DIST.size})" if DIST.on else ""),
+          flush=True)
     print(f"Logging experiment in directory: {log_dir.resolve()}", flush=True)
 
     env.reset()
@@ -405,10 +505,25 @@ def main():
         t1 = time.time()
         losses = ppo.update(buf)
         t2 = time.time()
-        steps = T * N
+        if DIST.on and (it % 50 == 0 or os.environ.get("GEAS_DIST_CHECK")):
+            # Every Mac must still hold the same weights (same code, same sync): stop loudly if not.
+            flat = mx.concatenate([v.reshape(-1) for _, v in tree_flatten(ppo._both.parameters())])
+            chk = mx.sum(flat * mx.arange(flat.size, dtype=mx.float32) / flat.size)
+            drift = float(mx.abs(DIST.mean(chk[None])[0] - chk).item())
+            if os.environ.get("GEAS_DIST_CHECK"):
+                print(f"[armature-mlx] rank {DIST.rank} it {it}: weight checksum {float(chk.item()):.6f} drift {drift:.2e}", flush=True)
+            if drift > 1e-3 * max(1.0, abs(float(chk.item()))):
+                raise SystemExit(f"[armature-mlx] rank {DIST.rank}: weights drifted apart across Macs ({drift:.3g})")
+        steps = T * N * DIST.size
         fps = steps / (t2 - t0)
         mean_rew = float(np.mean(finished_ret)) if finished_ret else 0.0
         mean_len = float(np.mean(finished_len)) if finished_len else 0.0
+        if DIST.on:  # report over all Macs
+            g = DIST.sum(mx.array([float(np.sum(finished_ret)), float(np.sum(finished_len)), float(len(finished_ret))]))
+            sr, sl, c = g.tolist()
+            mean_rew, mean_len = (sr / c, sl / c) if c else (0.0, 0.0)
+        if not lead:
+            continue
         elapsed = time.time() - t_start
         eta = elapsed / (it - start + 1) * (end_it - it - 1)
         print(f"Learning iteration {it}/{end_it}\n"

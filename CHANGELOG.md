@@ -13,6 +13,10 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   status and latency log; `--hold-file` holds the arm at its observed position. Desktop app: limits in
   Serve setup, a Hold the arm button, and the robot client command sets the arm's own
   `max_relative_target` as a second layer.
+- Training on several Macs: `geas train --hosts a,b [--sync exact|light]` (or `--procs N` on one Mac)
+  runs one trainer per Mac with MLX's ring backend; `geas cluster check` checks the Macs and measures
+  the link (docs/multi-mac.md).
+- `GEAS_SAVE_MODEL=<file.mjb>` writes the model exactly as Geas simulates it (for benchmarks).
 - Desktop app: the `lerobot-record` command for recording demonstrations with the leader arm
   (fine-tuning data is recorded on the arm's computer at the full control rate; LeRobot's robot client
   sends the server a frame only about once a second).
