@@ -46,6 +46,7 @@ from lerobot.configs import FeatureType, PolicyFeature
 from lerobot.transport import services_pb2, services_pb2_grpc
 from lerobot.transport.utils import MAX_MESSAGE_SIZE
 
+from geas_vla.safety import Limits
 from geas_vla.smolvla import SmolVLA
 
 LOG = logging.getLogger("geas.serve")
@@ -139,8 +140,11 @@ class Status:
 
 class GeasPolicyServer(services_pb2_grpc.AsyncInferenceServicer):
     def __init__(self, models: Models, fps: int, obs_timeout: float, seed: int | None, latency_log: Path | None,
-                 rename: dict[str, str] | None = None, status: Status | None = None):
+                 rename: dict[str, str] | None = None, status: Status | None = None,
+                 limits: Limits | None = None, hold_file: Path | None = None):
         self.models, self.dt, self.obs_timeout, self.seed = models, 1.0 / fps, obs_timeout, seed
+        self.limits = limits if limits is not None else Limits()
+        self.hold_file = hold_file
         self.default_rename = dict(rename or {})
         self.status = status or Status(None)
         self.lock = threading.RLock()
@@ -300,6 +304,13 @@ class GeasPolicyServer(services_pb2_grpc.AsyncInferenceServicer):
             except Exception as e:  # noqa: BLE001
                 LOG.exception("inference failed")
                 context.abort(grpc.StatusCode.INTERNAL, f"inference failed: {e}")
+            # Safety layer: joint ranges, first-step jump and speed limits, or hold (see safety.py).
+            st = native.get("observation.state")
+            names = (self.features or {}).get("observation.state", {}).get("names")
+            hold = bool(self.hold_file and self.hold_file.exists())
+            robot, changed = self.limits.apply(np.asarray(robot[: self.actions_per_chunk], np.float32),
+                                               None if st is None else np.asarray(st, np.float32).reshape(-1),
+                                               names, self.dt, hold=hold)
             t1 = time.perf_counter()
             if gen != self.generation:
                 context.abort(grpc.StatusCode.CANCELLED, "session changed during inference")
@@ -310,7 +321,10 @@ class GeasPolicyServer(services_pb2_grpc.AsyncInferenceServicer):
             ]
             ms = (t1 - t0) * 1e3
             self.stats.append(ms)
-            self.status.add("chunks", last_chunk_at=time.time(), last_inference_ms=round(ms, 1))
+            self.status.add("chunks", last_chunk_at=time.time(), last_inference_ms=round(ms, 1), hold=hold)
+            if changed and not hold:
+                self.status.add("chunks_limited")
+                self.status.add("values_limited", changed)
             if len(self.stats) % 20 == 0:
                 s = sorted(self.stats[-100:])
                 LOG.info("chunks %d, inference median %.0f ms, p90 %.0f ms", len(self.stats), s[len(s) // 2], s[int(0.9 * (len(s) - 1))])
@@ -319,7 +333,7 @@ class GeasPolicyServer(services_pb2_grpc.AsyncInferenceServicer):
                     "t": time.time(), "timestep": obs.timestep, "inference_ms": ms,
                     "receive_to_chunk_ms": (t1 - getattr(obs, "_geas_rx", t0)) * 1e3,
                     "client_to_chunk_ms": time.time() * 1e3 - obs.timestamp * 1e3,
-                    "actions": len(actions), "policy": self.policy_name}) + "\n")
+                    "actions": len(actions), "policy": self.policy_name, "limited": changed, "hold": hold}) + "\n")
             return services_pb2.Actions(data=pickle.dumps(actions))
 
 
@@ -340,6 +354,11 @@ def main(argv=None):
     ap.add_argument("--rename", default=None,
                     help="robot camera -> model input, e.g. front=camera1,wrist=camera2 (used when the client sends none)")
     ap.add_argument("--status-file", default=None, help="keep a small JSON status here (the desktop app reads it)")
+    ap.add_argument("--limits", default=None, help="safety limits JSON (max_speed, gripper_speed, max_jump, ranges)")
+    ap.add_argument("--max-speed", type=float, default=None, help="body joints, robot units per second (default 180)")
+    ap.add_argument("--max-jump", type=float, default=None, help="first action vs observed position (default 20)")
+    ap.add_argument("--no-limits", action="store_true", help="send chunks unchanged (hold still works)")
+    ap.add_argument("--hold-file", default=None, help="while this file exists every chunk holds the observed position")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s geas serve: %(message)s", datefmt="%H:%M:%S")
     if not is_loopback(a.host) and not a.allow_remote:
@@ -348,10 +367,20 @@ def main(argv=None):
         rename = parse_rename(a.rename)
     except ValueError as e:
         ap.error(str(e))
-    status = Status(Path(a.status_file) if a.status_file else None, model=a.model, dtype=a.dtype, host=a.host,
+    try:
+        limits = Limits.load(a.limits) if a.limits else Limits()
+    except (OSError, ValueError) as e:
+        ap.error(f"--limits: {e}")
+    if a.max_speed is not None:
+        limits.max_speed = a.max_speed
+    if a.max_jump is not None:
+        limits.max_jump = a.max_jump
+    if a.no_limits:
+        limits.enabled = False
+    status = Status(Path(a.status_file) if a.status_file else None, limits=limits.describe(), model=a.model, dtype=a.dtype, host=a.host,
                     port=a.port, fps=a.fps, rename={k.removeprefix("observation.images."): v.removeprefix("observation.images.")
                                                     for k, v in rename.items()},
-                    received=0, used=0, skipped=0, chunks=0)
+                    received=0, used=0, skipped=0, chunks=0, chunks_limited=0, values_limited=0)
     status.set(force=True, state="loading model")
     models = Models(Path(a.models_dir).expanduser() if a.models_dir else None, a.dtype, a.allow_download)
     try:
@@ -372,7 +401,8 @@ def main(argv=None):
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=4), options=[
         ("grpc.max_receive_message_length", MAX_MESSAGE_SIZE), ("grpc.max_send_message_length", MAX_MESSAGE_SIZE)])
     svc = GeasPolicyServer(models, a.fps, a.obs_timeout, a.seed, Path(a.latency_log) if a.latency_log else None,
-                           rename=rename, status=status)
+                           rename=rename, status=status, limits=limits,
+                           hold_file=Path(a.hold_file) if a.hold_file else None)
     services_pb2_grpc.add_AsyncInferenceServicer_to_server(svc, server)
     host = f"[{a.host}]" if ":" in a.host and not a.host.startswith("[") else a.host
     try:

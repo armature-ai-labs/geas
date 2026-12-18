@@ -421,7 +421,8 @@ const PREC = [
   ["bfloat16", "bf16", "", 146, "0.55%"],
   ["float32", "fp32", "reference", 154, "0"],
 ];
-const srv = { model: null, dtype: "float16", fps: 30, port: 8080, remote: false, cams: {}, task: "", armPort: "", armId: "" };
+const srv = { model: null, dtype: "float16", fps: 30, port: 8080, remote: false, cams: {}, task: "", armPort: "", armId: "",
+  limits: true, maxSpeed: 180, maxJump: 20, leadPort: "", leadId: "", dataset: "so101_demos", episodes: 50, epSeconds: 30 };
 const base = (p) => String(p || "").split("/").filter(Boolean).pop() || "";
 const ago = (s) => (s < 60 ? `${Math.round(s)} s` : dur(s));
 
@@ -480,6 +481,16 @@ async function viewServeSetup(last) {
             ${mcams.map((c) => `<tr><th scope="row" style="font-weight:400">${esc(c)}</th><td><input data-cam="${esc(c)}" type="text" spellcheck="false" value="${esc(srv.cams[c] || "")}" placeholder="(not used)" aria-label="Robot camera for ${esc(c)}" style="width:100%;background:var(--deep);border:1px solid var(--line2);border-radius:6px;padding:7px 10px;color:var(--text)"></td></tr>`).join("")}
           </tbody></table></div><div class="small muted">Use the names the robot client gives its cameras (its --robot.cameras keys). Inputs left empty are not used.</div>` : ""}
         </section>
+        <section class="panel" style="display:flex;flex-direction:column;gap:12px"><h2 style="margin:0">4 · Safety limits</h2>
+          <div class="seg" role="radiogroup" aria-label="Safety limits">
+            <button role="radio" aria-checked="${srv.limits}" class="${srv.limits ? "on" : ""}" data-limits="1">On</button>
+            <button role="radio" aria-checked="${!srv.limits}" class="${!srv.limits ? "on" : ""}" data-limits="0">Off</button></div>
+          ${srv.limits ? `<div class="fields">
+            <label class="f">Joint speed limit<input id="smax" type="number" min="1" max="2000" value="${srv.maxSpeed}"><span>degrees per second; gripper 200 %/s</span></label>
+            <label class="f">First-step jump limit<input id="sjump" type="number" min="1" max="360" value="${srv.maxJump}"><span>degrees from where the arm is</span></label>
+          </div>` : ""}
+          <div class="small muted">Every chunk is checked before it leaves this Mac: no joint moves faster than the limit, and a chunk cannot start far from where the arm is. Degrees are LeRobot 0.6.1's default for the SO-101. A Hold button stops the arm while serving. These are software limits: keep a hand on the arm's power switch.</div>
+        </section>
       </div>
       <aside class="side2" style="display:flex;flex-direction:column;gap:20px">
         <section class="panel" style="display:flex;flex-direction:column;gap:12px"><h2 style="margin:0">Who can connect</h2>
@@ -501,6 +512,8 @@ async function viewServeSetup(last) {
     </div>`;
   const re = () => viewServeSetup(last);
   const keep = () => {
+    if ($("#smax")) srv.maxSpeed = Math.max(1, parseFloat($("#smax").value || "180"));
+    if ($("#sjump")) srv.maxJump = Math.max(1, parseFloat($("#sjump").value || "20"));
     srv.fps = Math.max(1, parseInt($("#sfps").value || "30", 10));
     const pv = Math.max(1024, parseInt($("#sport").value || "8080", 10));
     if (pv !== srv.port) srv.portSet = true;
@@ -510,13 +523,15 @@ async function viewServeSetup(last) {
   document.querySelectorAll("[data-model]").forEach((b) => (b.onclick = () => { keep(); srv.model = b.dataset.model; re(); }));
   document.querySelectorAll("[data-dtype]").forEach((b) => (b.onclick = () => { keep(); srv.dtype = b.dataset.dtype; re(); }));
   document.querySelectorAll("[data-remote]").forEach((b) => (b.onclick = () => { keep(); srv.remote = b.dataset.remote === "1"; re(); }));
+  document.querySelectorAll("[data-limits]").forEach((b) => (b.onclick = () => { keep(); srv.limits = b.dataset.limits === "1"; re(); }));
   $("#mpath").onchange = () => { const v = $("#mpath").value.trim(); if (v) { keep(); srv.model = v; toast("Using that folder; it is checked when the server starts"); $("#sstart").disabled = !envOk; } };
   $("#sstart").onclick = async () => {
     keep();
     $("#sstart").disabled = true;
     const rename = Object.entries(srv.cams).filter(([, r]) => r).map(([c, r]) => [r, c]);
     try {
-      const s = await call("serve_start", { model: srv.model, dtype: srv.dtype, port: srv.port, fps: srv.fps, allowRemote: srv.remote, rename });
+      const s = await call("serve_start", { model: srv.model, dtype: srv.dtype, port: srv.port, fps: srv.fps, allowRemote: srv.remote, rename,
+        limits: srv.limits, maxSpeed: srv.maxSpeed, maxJump: srv.maxJump });
       serveDot();
       viewServeRunning(s);
     } catch (e) { toast(String(e), 10000); $("#sstart").disabled = false; }
@@ -536,9 +551,28 @@ function serveCommand(s) {
     `  --server_address=${host}:${set.port || 8080} \\`,
     `  --robot.type=so101_follower --robot.port=${srv.armPort || "[ARM SERIAL PORT]"} --robot.id=${srv.armId || "[ARM ID]"} \\`,
     `  --robot.cameras="{${camCfg}}" \\`,
+    `  --robot.max_relative_target=${set.limits === false ? 20 : Math.max(1, Math.round(Math.max(set.max_jump || 20, (set.max_speed || 180) / (set.fps || 30))))} \\`,
     `  --task="${(srv.task || st.task || "[WHAT THE ARM SHOULD DO]").replace(/"/g, "'")}" \\`,
     `  --policy_type=smolvla --pretrained_name_or_path="${String(set.model || "").replace(/"/g, '\\"')}" \\`,
     `  --actions_per_chunk=${st.chunk || 50} --fps=${set.fps || 30}`,
+  ].join("\n");
+}
+
+function recordCommand(s) {
+  const set = s.settings || {}, st = s.status || {};
+  let names = (Array.isArray(set.rename) ? set.rename : []).map((p) => p[0]).filter(Boolean);
+  if (!names.length) names = st.model_cameras || [];
+  const camCfg = names.map((n, i) => `${n}: {type: opencv, index_or_path: ${i}, width: 640, height: 480, fps: ${set.fps || 30}}`).join(", ");
+  const ds = (srv.dataset || "so101_demos").replace(/[^A-Za-z0-9_.-]/g, "_");
+  return [
+    "lerobot-record \\",
+    `  --robot.type=so101_follower --robot.port=${srv.armPort || "[ARM SERIAL PORT]"} --robot.id=${srv.armId || "[ARM ID]"} \\`,
+    `  --robot.cameras="{${camCfg}}" \\`,
+    `  --teleop.type=so101_leader --teleop.port=${srv.leadPort || "[LEADER ARM SERIAL PORT]"} --teleop.id=${srv.leadId || "[LEADER ARM ID]"} \\`,
+    `  --dataset.repo_id=armature/${ds} --dataset.root=./datasets/${ds} \\`,
+    `  --dataset.single_task="${(srv.task || st.task || "[WHAT THE ARM SHOULD DO]").replace(/"/g, "'")}" \\`,
+    `  --dataset.num_episodes=${srv.episodes || 50} --dataset.episode_time_s=${srv.epSeconds || 30} --dataset.reset_time_s=10 \\`,
+    `  --dataset.fps=${set.fps || 30} --dataset.push_to_hub=false --display_data=true`,
   ].join("\n");
 }
 
@@ -583,6 +617,7 @@ function serveLive(s) {
     ${s.round_trip_kind === "client" ? `<div class="kv"><span>Client and network</span><span>${f(Math.max(0, rt - srvm))}</span></div>` : `<div class="kv"><span>Network</span><span class="muted">measured on the robot side</span></div>`}`;
   $("#srv-log").textContent = (s.log || []).join("\n");
   $("#srv-cmd").textContent = serveCommand(s);
+  if ($("#rec-cmd")) $("#rec-cmd").textContent = recordCommand(s);
 }
 
 function viewServeRunning(s) {
@@ -599,10 +634,15 @@ function viewServeRunning(s) {
         <div class="small muted" style="margin-top:8px">The arm keeps acting from the previous chunk while the next one is computed, so this time covers a few of its control steps.</div></section>
       <aside class="side2" style="display:flex;flex-direction:column;gap:20px">
         <section class="panel"><h2>Where the time goes</h2><div id="srv-time"></div></section>
-        <section class="panel"><h2>Record</h2>
+        <section class="panel"><h2>Safety</h2>
+          <div class="kv"><span>Limits</span><span>${set.limits === false ? "off" : `${set.max_speed || 180} °/s · jump ${set.max_jump || 20}°`}</span></div>
+          <div class="kv"><span>Chunks limited</span><span id="srv-lim">0</span></div>
+          <button class="btn" id="srv-hold" style="margin-top:12px;justify-content:center;width:100%">Hold the arm</button>
+          <div class="small muted" style="margin-top:8px">Hold sends the arm's own position back, so it stops within about a second. Software only: keep a hand on the power switch.</div>
+        </section>
+        <section class="panel"><h2>Log</h2>
           <div class="kv"><span>Latency log</span><span>on</span></div>
           <div class="small muted" style="word-break:break-all;margin-top:6px">${esc(set.latency || "")}</div>
-          <label class="kv" style="opacity:.6"><span>Save episodes for fine-tuning<br><span class="small muted">LeRobot dataset of frames, joints and actions: coming next</span></span><input type="checkbox" disabled></label>
         </section>
       </aside>
     </div>
@@ -615,10 +655,38 @@ function viewServeRunning(s) {
       </div>
       <pre class="code" id="srv-cmd" style="white-space:pre;overflow-x:auto"></pre>
     </section>
+    <section class="panel" style="display:flex;flex-direction:column;gap:12px">
+      <div class="head" style="align-items:center"><h2 style="margin:0">Record demonstrations for fine-tuning (with the leader arm, where the arms are plugged in)</h2><div class="btns"><button class="btn" id="rec-copy">Copy command</button></div></div>
+      <div class="small muted">Fine-tuning needs every frame at the full control rate, so demos are recorded on the arm's computer with LeRobot, not by this server (the robot client sends it a frame only about once a second). About 50 demos of one task is a good start. Needs LeRobot with its dataset extra on that computer: <b>pip install 'lerobot[dataset]==0.6.1'</b>. The dataset folder is then used to fine-tune the model.</div>
+      <div class="fields">
+        <label class="f">Dataset name<input id="rec-ds" type="text" spellcheck="false" value="${esc(srv.dataset)}"></label>
+        <label class="f">Demos<input id="rec-n" type="number" min="1" max="1000" value="${srv.episodes}"></label>
+        <label class="f">Seconds per demo<input id="rec-sec" type="number" min="5" max="600" value="${srv.epSeconds}"></label>
+        <label class="f">Leader arm serial port<input id="rec-lp" type="text" spellcheck="false" value="${esc(srv.leadPort)}" placeholder="/dev/tty.usbmodem..."></label>
+        <label class="f">Leader arm id<input id="rec-lid" type="text" spellcheck="false" value="${esc(srv.leadId)}" placeholder="my_leader"></label>
+      </div>
+      <pre class="code" id="rec-cmd" style="white-space:pre;overflow-x:auto"></pre>
+    </section>
     <section class="panel"><details><summary class="small" style="cursor:pointer">Server log</summary><pre class="code" id="srv-log" style="margin-top:8px"></pre></details></section>`;
   let cur = s;
   serveLive(cur);
-  const upd = () => { $("#srv-cmd").textContent = serveCommand(cur); };
+  const upd = () => { $("#srv-cmd").textContent = serveCommand(cur); $("#rec-cmd").textContent = recordCommand(cur); };
+  const holdBtn = () => {
+    const h = !!cur.hold;
+    $("#srv-hold").textContent = h ? "Release the arm" : "Hold the arm";
+    $("#srv-hold").classList.toggle("primary", h);
+    $("#srv-lim").textContent = n0((cur.status || {}).chunks_limited || 0);
+  };
+  holdBtn();
+  upd();
+  $("#srv-hold").onclick = async () => {
+    try { cur = await call("serve_hold", { on: !cur.hold }); holdBtn(); toast(cur.hold ? "Holding: the arm stays where it is" : "Released: the model drives the arm again"); } catch (e) { toast(String(e), 8000); }
+  };
+  [["#rec-ds", "dataset"], ["#rec-lp", "leadPort"], ["#rec-lid", "leadId"]].forEach(([id, k]) => ($(id).oninput = (e) => { srv[k] = e.target.value.trim(); upd(); }));
+  [["#rec-n", "episodes"], ["#rec-sec", "epSeconds"]].forEach(([id, k]) => ($(id).oninput = (e) => { srv[k] = Math.max(1, parseInt(e.target.value || "1", 10)); upd(); }));
+  $("#rec-copy").onclick = async () => {
+    try { await navigator.clipboard.writeText(recordCommand(cur)); toast("Command copied"); } catch (e) { toast("Could not copy: select the command and copy it"); }
+  };
   $("#srv-task").oninput = (e) => { srv.task = e.target.value; upd(); };
   $("#srv-arm").oninput = (e) => { srv.armPort = e.target.value.trim(); upd(); };
   $("#srv-armid").oninput = (e) => { srv.armId = e.target.value.trim(); upd(); };
@@ -641,6 +709,7 @@ function viewServeRunning(s) {
       cur = await call("serve_status");
       if (!$("#srv-live")) return;
       serveLive(cur);
+      holdBtn();
       const d = $("#servedot");
       if (d) d.hidden = !cur.running;
     } catch (e) { /* keep the last view */ }

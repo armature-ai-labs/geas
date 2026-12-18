@@ -15,6 +15,8 @@ import argparse
 import pickle
 import socket
 import threading
+import tempfile
+from pathlib import Path
 import time
 
 import grpc
@@ -54,7 +56,8 @@ def main():
     cams = ["camera1", "camera2"]
     fps = 30
     models = S.Models(None, a.dtype, False)
-    svc = S.GeasPolicyServer(models, fps, 2.0, seed=1000, latency_log=None)
+    hold_file = Path(tempfile.mkdtemp()) / "hold"
+    svc = S.GeasPolicyServer(models, fps, 2.0, seed=1000, latency_log=None, hold_file=hold_file)
     server = grpc.server(S.futures.ThreadPoolExecutor(max_workers=4))
     services_pb2_grpc.add_AsyncInferenceServicer_to_server(svc, server)
     server.add_insecure_port(f"127.0.0.1:{port}")
@@ -73,6 +76,10 @@ def main():
     rng = np.random.default_rng(3)
     rt, inf, ok = [], [], True
     for step in range(a.steps):
+        if step == 1:
+            hold_file.touch()  # step 1: hold must return the observed joint positions
+        elif step == 2:
+            hold_file.unlink()
         raw = {f"{j}.pos": float(rng.uniform(-30, 30)) for j in JOINTS}
         for c in cams:
             raw[c] = rng.integers(0, 256, (480, 640, 3), dtype=np.uint8)
@@ -91,10 +98,26 @@ def main():
             # The same observation, the same prepared inputs and noise seed, straight into the model.
             native = svc._prepare(obs)
             _, direct = svc.policy.predict_chunk(native, seed=1000)
+            state = np.asarray(native["observation.state"], np.float32).reshape(-1)
+            names = feats["observation.state"]["names"]
+            limited, n_lim = svc.limits.apply(direct[:50], state, names, 1 / fps)
             served = np.stack([x.get_action().numpy() for x in acts])
-            diff = float(np.abs(served - direct[:50]).max())
-            print(f"chunk 0: {len(acts)} actions x {served.shape[1]} joints; served vs direct model max |diff| {diff:.2e}")
-            good = good and diff < 1e-5
+            diff = float(np.abs(served - limited).max())
+            steps = np.abs(np.diff(np.vstack([state[None], served]), axis=0))
+            body_ok = steps[1:, :5].max() <= svc.limits.max_speed / fps + 1e-3
+            grip_ok = steps[1:, 5].max() <= svc.limits.gripper_speed / fps + 1e-3
+            jump_ok = steps[0].max() <= max(svc.limits.max_jump, svc.limits.max_speed / fps) + 1e-3
+            raw_diff = float(np.abs(direct[:50] - limited).max())
+            print(f"chunk 0: {len(acts)} actions x {served.shape[1]} joints; served vs direct model + safety limits "
+                  f"max |diff| {diff:.2e}; limits changed {n_lim} values (up to {raw_diff:.1f}); "
+                  f"speed ok {body_ok and grip_ok}, first-step jump ok {jump_ok}")
+            good = good and diff < 1e-4 and body_ok and grip_ok and jump_ok
+        if step == 1:
+            served = np.stack([x.get_action().numpy() for x in acts])
+            want = np.array([raw[f"{j}.pos"] for j in JOINTS], np.float32)
+            hold_ok = bool(np.abs(served - want[None]).max() < 1e-4)
+            print(f"chunk 1 with hold on: every action equals the observed position: {hold_ok}")
+            good = good and hold_ok
         ok = ok and good
     rt_s, inf_s = sorted(rt[2:]), sorted(inf[2:])
     print(f"{a.steps} chunks ({a.dtype}, 2 cameras 640x480): round trip median {rt_s[len(rt_s)//2]:.0f} ms, "

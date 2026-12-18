@@ -7,6 +7,16 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 
 ## [Unreleased]
 
+### Added
+- `geas serve` safety limits (on by default): joint speed (180 deg/s body, 200 %/s gripper), first-step
+  jump from the observed position (20), optional per-joint ranges (`--limits` JSON), counted in the
+  status and latency log; `--hold-file` holds the arm at its observed position. Desktop app: limits in
+  Serve setup, a Hold the arm button, and the robot client command sets the arm's own
+  `max_relative_target` as a second layer.
+- Desktop app: the `lerobot-record` command for recording demonstrations with the leader arm
+  (fine-tuning data is recorded on the arm's computer at the full control rate; LeRobot's robot client
+  sends the server a frame only about once a second).
+
 ## [0.1.1] - 2026-12-18
 
 ### Added

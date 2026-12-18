@@ -669,7 +669,9 @@ fn serve_env() -> Value {
 
 /// Start `geas serve` in its own process group; status, log and latency log go to runs/serve/.
 #[tauri::command]
-fn serve_start(model: String, dtype: String, port: u16, fps: u32, allow_remote: bool, rename: Vec<(String, String)>) -> Result<Value, String> {
+#[allow(clippy::too_many_arguments)]
+fn serve_start(model: String, dtype: String, port: u16, fps: u32, allow_remote: bool, rename: Vec<(String, String)>,
+               limits: Option<bool>, max_speed: Option<f64>, max_jump: Option<f64>) -> Result<Value, String> {
     if let Some(c) = serve_current() {
         if c["pid"].as_u64().map(pid_running).unwrap_or(false) && !c["stopped"].as_bool().unwrap_or(false) {
             return Err("a model is already being served; stop it first".into());
@@ -680,6 +682,14 @@ fn serve_start(model: String, dtype: String, port: u16, fps: u32, allow_remote: 
     }
     if port < 1024 || !(1..=200).contains(&fps) {
         return Err("port must be 1024 to 65535 and the control rate 1 to 200 Hz".into());
+    }
+    let limits = limits.unwrap_or(true);
+    for (name, v) in [("max speed", max_speed), ("first-step jump", max_jump)] {
+        if let Some(v) = v {
+            if !(v.is_finite() && v > 0.0 && v <= 10_000.0) {
+                return Err(format!("{name} must be a positive number"));
+            }
+        }
     }
     if !port_free(port, allow_remote) {
         return Err(format!("port {port} is in use by another program on this Mac; pick another port"));
@@ -717,12 +727,40 @@ fn serve_start(model: String, dtype: String, port: u16, fps: u32, allow_remote: 
     if allow_remote {
         cmd.args(["--host", "0.0.0.0", "--allow-remote"]);
     }
+    if limits {
+        if let Some(v) = max_speed {
+            cmd.args(["--max-speed", &v.to_string()]);
+        }
+        if let Some(v) = max_jump {
+            cmd.args(["--max-jump", &v.to_string()]);
+        }
+    } else {
+        cmd.arg("--no-limits");
+    }
+    // Hold switch for the arm (see serve_hold); always starts released.
+    let hold = dir.join("hold");
+    let _ = fs::remove_file(&hold);
+    cmd.arg("--hold-file").arg(&hold);
     let child = cmd.current_dir(workspace()).stdin(Stdio::null()).stdout(out).stderr(err).process_group(0).spawn().map_err(|e| e.to_string())?;
     let pid = reap(child);
     let cur = json!({ "pid": pid, "started": SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0),
                       "log": log, "status": status, "latency": latency, "model": mp, "dtype": dtype, "port": port, "fps": fps,
-                      "allow_remote": allow_remote, "rename": rename, "stopped": false });
+                      "allow_remote": allow_remote, "rename": rename, "stopped": false,
+                      "limits": limits, "max_speed": max_speed, "max_jump": max_jump, "hold_file": hold });
     fs::write(dir.join("current.json"), serde_json::to_string_pretty(&cur).unwrap()).map_err(|e| e.to_string())?;
+    Ok(serve_status())
+}
+
+/// Hold the arm (every chunk repeats the observed joint positions) or release it.
+#[tauri::command]
+fn serve_hold(on: bool) -> Result<Value, String> {
+    let cur = serve_current().ok_or("nothing is being served")?;
+    let p = cur["hold_file"].as_str().map(PathBuf::from).unwrap_or_else(|| serve_dir().join("hold"));
+    if on {
+        fs::write(&p, b"hold\n").map_err(|e| e.to_string())?;
+    } else if p.exists() {
+        fs::remove_file(&p).map_err(|e| e.to_string())?;
+    }
     Ok(serve_status())
 }
 
@@ -762,7 +800,8 @@ fn serve_status() -> Value {
     };
     let log: Vec<String> = cur["log"].as_str().map(|p| tail_text(Path::new(p), 16 * 1024)).unwrap_or_default().lines().rev().take(40).map(String::from).collect::<Vec<_>>().into_iter().rev().collect();
     json!({
-        "running": running, "settings": cur, "status": st, "lan_ip": lan, "round_trip_kind": if remote { "server" } else { "client" },
+        "running": running, "settings": cur, "status": st, "lan_ip": lan,
+        "hold": cur["hold_file"].as_str().map(|p| Path::new(p).exists()).unwrap_or(false), "round_trip_kind": if remote { "server" } else { "client" },
         "now": SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0),
         "latency": { "count": rows.len(), "inference_median": q(&inf, 0.5), "round_trip_median": q(&rt, 0.5), "round_trip_p90": q(&rt, 0.9),
                      "server_median": q(&srv, 0.5), "series": series },
@@ -844,9 +883,11 @@ mod serve_tests {
         let m = models.as_array().unwrap().iter().find(|m| m["name"].as_str().unwrap_or("").contains("smolvla_base")).expect("smolvla_base");
         assert!(serve_env()["python"].as_bool().unwrap());
         let s = serve_start(m["path"].as_str().unwrap().into(), "float16".into(), 8095, 30, false,
-                            vec![("front".into(), "camera1".into()), ("wrist".into(), "camera2".into())]).expect("start");
+                            vec![("front".into(), "camera1".into()), ("wrist".into(), "camera2".into())],
+                            None, Some(1.0), None).expect("start");
         assert!(s["running"].as_bool().unwrap());
-        assert!(serve_start(m["path"].as_str().unwrap().into(), "float16".into(), 8096, 30, false, vec![]).is_err(), "second server refused");
+        assert!(serve_start(m["path"].as_str().unwrap().into(), "float16".into(), 8096, 30, false, vec![], None, None, None).is_err(),
+                "second server refused");
         for _ in 0..60 {
             if serve_status()["status"]["state"].as_str() == Some("ready") { break; }
             std::thread::sleep(Duration::from_millis(500));
@@ -859,6 +900,18 @@ mod serve_tests {
         assert_eq!(s["status"]["cameras"]["front"].as_str(), Some("camera1"));
         assert!(s["latency"]["inference_median"].as_f64().unwrap() < 400.0);
         assert!(s["latency"]["series"].as_array().unwrap().len() >= 5);
+        assert_eq!(s["status"]["limits"]["max_speed"].as_f64(), Some(1.0), "max speed passed to the server");
+        // 1 degree per second: any real motion in a chunk is over the limit, so values must be changed.
+        assert!(s["status"]["values_limited"].as_u64().unwrap_or(0) > 0, "safety limits applied");
+        // Hold: chunks after this repeat the observed position.
+        let before = s["status"]["chunks"].as_u64().unwrap_or(0);
+        assert!(serve_hold(true).expect("hold")["hold"].as_bool().unwrap());
+        serve_sim(5).expect("sim again");
+        std::thread::sleep(Duration::from_secs(7));
+        let s = serve_status();
+        assert!(s["status"]["chunks"].as_u64().unwrap_or(0) > before, "chunks while holding");
+        assert_eq!(s["status"]["hold"].as_bool(), Some(true), "last chunk was a hold");
+        assert!(!serve_hold(false).expect("release")["hold"].as_bool().unwrap());
         let pid = s["settings"]["pid"].as_u64().unwrap();
         let s = tauri::async_runtime::block_on(serve_stop()).expect("stop");
         assert!(!s["running"].as_bool().unwrap());
@@ -884,7 +937,7 @@ fn main() {
             allow_runs(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![overview, run_detail, start_run, stop_run, export_duck, evaluate, log_tail, system_info, reveal, cloud_status, cloud_gpus, cloud_login, workspace_info, set_workspace, serve_models, serve_env, serve_start, serve_status, serve_stop, serve_sim])
+        .invoke_handler(tauri::generate_handler![overview, run_detail, start_run, stop_run, export_duck, evaluate, log_tail, system_info, reveal, cloud_status, cloud_gpus, cloud_login, workspace_info, set_workspace, serve_models, serve_env, serve_start, serve_status, serve_stop, serve_sim, serve_hold])
         .run(tauri::generate_context!())
         .expect("error while running Geas");
 }

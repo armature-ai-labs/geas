@@ -69,7 +69,8 @@ Serve in the app's sidebar (a green dot while a model is being served):
 - **Running:** robot connected or waiting, model time and round trip (median and 90th percentile,
   last 100 chunks), chunks served, frames skipped, the last 60 round trips against the 150 ms
   target, where the time goes, and the exact `lerobot.async_inference.robot_client` command for the
-  arm (task, serial port and arm id filled in as you type). "Test with a simulated arm" runs
+  arm (task, serial port and arm id filled in as you type), safety limits with a Hold button, and the
+  `lerobot-record` command for demonstrations. "Test with a simulated arm" runs
   `python -m geas_vla.serve_sim` against the server for 30 s.
 - Files: `runs/serve/` (server log, status, latency log per start).
 
@@ -86,9 +87,58 @@ Checked on the M2 Max: the app's own commands drive a real server and a simulate
 9 chunks with front -> camera1 and wrist -> camera2, model time 128 ms, round trip 135 ms median
 and 145 ms p90, clean stop. Not yet run with a real SO-101.
 
+## Safety limits and hold
+
+Every chunk passes through `python/geas_vla/safety.py` before it leaves the server (on by default):
+
+| Limit | Default | Meaning |
+|---|---|---|
+| `--max-speed` | 180 | body joints, robot units per second (degrees/s with LeRobot 0.6.1's SO-101 default `use_degrees=True`) |
+| gripper speed | 200 | gripper, 0..100 scale per second |
+| `--max-jump` | 20 | the first action vs the joint positions in the frame the chunk was computed from |
+| ranges | none | per joint `[lo, hi]` in a `--limits` JSON file |
+
+`--limits limits.json` (`{"max_speed": 120, "gripper_speed": 150, "max_jump": 15, "ranges": {"elbow_flex": [-90, 90]}}`)
+sets them all; `--no-limits` turns them off. The status file counts `chunks_limited` and
+`values_limited`, and the latency log has `limited` per chunk.
+
+Hold: while the `--hold-file` exists, every chunk is the observed joint positions repeated, so the
+arm stays where it was. The app's "Hold the arm" button creates and removes it. LeRobot's client
+asks for a chunk about once per half chunk and blends it into its queue (0.3 old + 0.7 new by
+default; `--aggregate_fn_name=latest_only` replaces the queue), so a hold takes effect within about
+a second. These are software limits. As a second layer the app's robot client command sets the
+robot's own `--robot.max_relative_target` (the largest step the arm accepts per action, here the
+larger of the jump limit and one step at the speed limit). Keep a hand on the power switch.
+
+Checked: `serve_check` (served chunk = model output + limits exactly; speed and first-step jump
+within limits; hold returns the observed position) and the app test `serve_round_trip` (limits
+passed through the app, values changed at a 1 deg/s limit, hold and release through the app's
+`serve_hold` command). The app's two LeRobot commands parse with LeRobot 0.6.1's own config parser.
+
+## Recording demonstrations for fine-tuning
+
+LeRobot's robot client sends the server a frame only when its action queue is half empty (about
+once a second at 30 Hz with 50-action chunks), so the server never sees the full-rate stream a
+fine-tuning dataset needs. Demonstrations are therefore recorded where the arm is plugged in, with
+the leader arm and `lerobot-record` (needs `pip install 'lerobot[dataset]==0.6.1'` on that
+computer). The Serve screen builds the command from the same arm, cameras and task:
+
+```bash
+lerobot-record \
+  --robot.type=so101_follower --robot.port=<follower port> --robot.id=<follower id> \
+  --robot.cameras="{front: {type: opencv, index_or_path: 0, width: 640, height: 480, fps: 30}, ...}" \
+  --teleop.type=so101_leader --teleop.port=<leader port> --teleop.id=<leader id> \
+  --dataset.repo_id=armature/so101_demos --dataset.root=./datasets/so101_demos \
+  --dataset.single_task="Pick up the red cube and place it in the box" \
+  --dataset.num_episodes=50 --dataset.episode_time_s=30 --dataset.reset_time_s=10 \
+  --dataset.fps=30 --dataset.push_to_hub=false --display_data=true
+```
+
 ## Next
 
 - First run on a real SO-101 arm in the lab.
-- Save served episodes as a LeRobot dataset (the app's "Save episodes for fine-tuning", shown as coming next).
-- Fine-tune on SO-101 recordings from the lab arms (LeRobot datasets; about 50 episodes per task).
+- Fine-tune SmolVLA on the recorded demos (LeRobot's trainer on a cloud GPU through `geas train
+  --cloud`, or on the Mac), then serve the fine-tuned checkpoint: it has the same format as
+  smolvla_base, so `geas serve` loads it as is.
+- pi0 / pi0.5 on MLX (see the plan doc; 14 GB checkpoints, Gemma licence).
 - A Rust front end for `geas serve` once the Python server has run on the arms.
