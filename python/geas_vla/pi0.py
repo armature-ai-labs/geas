@@ -31,6 +31,7 @@ CHUNK, MAX_DIM, STEPS, TOKENS = 50, 32, 10, 48
 EPS, THETA = 1e-6, 10000.0
 MASK_VALUE = -2.3819763e38  # openpi's additive mask value (scores are float32)
 FAST = True  # fused MLX attention / rms_norm; False = step-by-step float32 reference path
+TRIM_TEXT = True  # drop the masked padding after the task tokens (same result, shorter prefix)
 
 
 def gelu_tanh(x):
@@ -309,9 +310,12 @@ class Pi0(nn.Module):
         task = str(obs.get("task") or "")
         task = task if task.endswith("\n") else task + "\n"
         ids = self.tokenizer.encode(task, add_special_tokens=True).ids[:TOKENS]
-        tok = np.full((1, TOKENS), self.pad_id, np.int32)
+        # Padded text tokens are masked out and sit after the real ones, so dropping them gives the
+        # same actions. Rounded up to 8 so a new task rarely means recompiling the GPU kernels.
+        width = min(TOKENS, max(8, -(-len(ids) // 8) * 8)) if TRIM_TEXT else TOKENS
+        tok = np.full((1, width), self.pad_id, np.int32)
         tok[0, :len(ids)] = ids
-        tmask = np.zeros((1, TOKENS), bool)
+        tmask = np.zeros((1, width), bool)
         tmask[0, :len(ids)] = True
         st = np.asarray(obs["observation.state"], np.float32).reshape(-1)
         n = st.shape[0]

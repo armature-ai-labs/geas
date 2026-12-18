@@ -5,7 +5,7 @@ Speaks LeRobot's async-inference protocol like `lerobot.async_inference.robot_cl
 instructions (6 joints, the cameras you name, 640x480), then one observation and one action chunk
 about every half second, with changing camera frames and joint positions. Prints each round trip.
 
-  .venv-serve/bin/python -m geas_vla.serve_sim --address 127.0.0.1:8080 --model <checkpoint> --cameras front,wrist
+  .venv-serve/bin/python -m geas_vla.serve_sim --address 127.0.0.1:8080 --model <checkpoint> --cameras front,wrist [--policy-type pi0]
 """
 
 import argparse
@@ -26,6 +26,7 @@ def main():
     ap.add_argument("--address", default="127.0.0.1:8080")
     ap.add_argument("--model", required=True, help="what the client asks the server to run (name or path)")
     ap.add_argument("--cameras", default="front,wrist")
+    ap.add_argument("--policy-type", default="smolvla", choices=["smolvla", "pi0"])
     ap.add_argument("--seconds", type=float, default=30)
     ap.add_argument("--fps", type=int, default=30)
     ap.add_argument("--task", default="Pick up the red cube and place it in the box")
@@ -37,7 +38,7 @@ def main():
     stub = services_pb2_grpc.AsyncInferenceStub(grpc.insecure_channel(a.address))
     stub.Ready(services_pb2.Empty(), timeout=10)
     stub.SendPolicyInstructions(services_pb2.PolicySetup(data=pickle.dumps(
-        RemotePolicyConfig("smolvla", a.model, feats, 50, "cpu"))), timeout=120)
+        RemotePolicyConfig(a.policy_type, a.model, feats, 50, "cpu"))), timeout=120)
     print(f"simulated SO-101 connected to {a.address}, cameras {cams}", flush=True)
     rng = np.random.default_rng(0)
     q = np.zeros(6)

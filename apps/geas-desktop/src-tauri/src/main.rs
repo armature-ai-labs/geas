@@ -625,7 +625,8 @@ fn serve_models() -> Value {
     for (d, hf) in dirs {
         let Ok(t) = fs::read_to_string(d.join("config.json")) else { continue };
         let Ok(c) = serde_json::from_str::<Value>(&t) else { continue };
-        if c["type"].as_str() != Some("smolvla") || !d.join("model.safetensors").is_file() {
+        let kind = c["type"].as_str().unwrap_or("");
+        if !["smolvla", "pi0"].contains(&kind) || !d.join("model.safetensors").is_file() {
             continue;
         }
         let real = d.canonicalize().unwrap_or(d.clone());
@@ -641,7 +642,7 @@ fn serve_models() -> Value {
         let size = fs::metadata(real.join("model.safetensors")).map(|m| m.len()).unwrap_or(0);
         out.push(json!({
             "name": hf.clone().unwrap_or_else(|| d.file_name().unwrap_or_default().to_string_lossy().to_string()),
-            "path": real, "hf": hf.is_some(), "cameras": cams,
+            "path": real, "hf": hf.is_some(), "cameras": cams, "kind": kind,
             "joints": feats.get("observation.state").and_then(|f| f["shape"][0].as_u64()),
             "actions": c["output_features"]["action"]["shape"][0], "chunk": c["chunk_size"],
             "size_mb": (size as f64 / 1048576.0).round(),
@@ -698,6 +699,10 @@ fn serve_start(model: String, dtype: String, port: u16, fps: u32, allow_remote: 
     if !mp.join("config.json").is_file() {
         return Err(format!("{} is not a model folder", mp.display()));
     }
+    let kind = fs::read_to_string(mp.join("config.json")).ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|c| c["type"].as_str().map(String::from))
+        .unwrap_or_else(|| "smolvla".into());
     let mut pairs = Vec::new();
     for (a, b) in &rename {
         if a.trim().is_empty() {
@@ -745,7 +750,7 @@ fn serve_start(model: String, dtype: String, port: u16, fps: u32, allow_remote: 
     let pid = reap(child);
     let cur = json!({ "pid": pid, "started": SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0),
                       "log": log, "status": status, "latency": latency, "model": mp, "dtype": dtype, "port": port, "fps": fps,
-                      "allow_remote": allow_remote, "rename": rename, "stopped": false,
+                      "allow_remote": allow_remote, "rename": rename, "stopped": false, "kind": kind,
                       "limits": limits, "max_speed": max_speed, "max_jump": max_jump, "hold_file": hold });
     fs::write(dir.join("current.json"), serde_json::to_string_pretty(&cur).unwrap()).map_err(|e| e.to_string())?;
     Ok(serve_status())
@@ -863,6 +868,7 @@ fn serve_sim(seconds: u32) -> Result<(), String> {
     let child = Command::new(py)
         .args(["-m", "geas_vla.serve_sim", "--address", &format!("127.0.0.1:{}", set["port"].as_u64().unwrap_or(8080))])
         .arg("--model").arg(set["model"].as_str().unwrap_or_default())
+        .args(["--policy-type", if set["kind"].as_str() == Some("pi0") { "pi0" } else { "smolvla" }])
         .args(["--cameras", &cams.join(","), "--seconds", &seconds.clamp(5, 600).to_string(), "--fps", &set["fps"].as_u64().unwrap_or(30).to_string()])
         .current_dir(workspace().join("python")).stdin(Stdio::null()).stdout(log).stderr(err).process_group(0)
         .spawn().map_err(|e| e.to_string())?;

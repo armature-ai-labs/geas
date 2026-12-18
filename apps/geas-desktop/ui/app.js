@@ -416,11 +416,21 @@ async function viewDeploy(name) {
 
 // ---------- Serve (geas serve: SmolVLA for LeRobot robot clients) ----------
 // Measured 17 Dec 2026 on an M2 Max, two 640x480 cameras (docs/geas-serve.md).
-const PREC = [
-  ["float16", "fp16", "recommended", 128, "0.09%"],
-  ["bfloat16", "bf16", "", 146, "0.55%"],
-  ["float32", "fp32", "reference", 154, "0"],
-];
+const PRECS = {
+  smolvla: [
+    ["float16", "fp16", "recommended", 128, "0.09%"],
+    ["bfloat16", "bf16", "", 146, "0.55%"],
+    ["float32", "fp32", "reference", 154, "0"],
+  ],
+  // pi0 (18 Dec 2026): float32 is the fastest on an M2 Max for this model, and the reference.
+  pi0: [
+    ["float32", "fp32", "recommended", 661, "0"],
+    ["float16", "fp16", "", 839, "0.1%"],
+    ["bfloat16", "bf16", "", 864, "1.4%"],
+  ],
+};
+const TARGET = { smolvla: 150, pi0: 800 }; // ms per chunk; pi0 fits LeRobot's ~0.83 s window at 30 Hz
+const KIND = { smolvla: "SmolVLA", pi0: "pi0" };
 const srv = { model: null, dtype: "float16", fps: 30, port: 8080, remote: false, cams: {}, task: "", armPort: "", armId: "",
   limits: true, maxSpeed: 180, maxJump: 20, leadPort: "", leadId: "", dataset: "so101_demos", episodes: 50, epSeconds: 30 };
 const base = (p) => String(p || "").split("/").filter(Boolean).pop() || "";
@@ -445,6 +455,9 @@ async function viewServeSetup(last) {
   const [models, env] = await Promise.all([call("serve_models"), call("serve_env")]);
   if (!srv.model || !models.some((m) => m.path === srv.model)) srv.model = models.length ? models[0].path : srv.model;
   const m = models.find((x) => x.path === srv.model) || null;
+  const kind = (m && m.kind) || "smolvla";
+  const PREC = PRECS[kind] || PRECS.smolvla;
+  if (srv.kind !== kind) { srv.kind = kind; srv.dtype = PREC[0][0]; }
   const mcams = m ? m.cameras : [];
   const defaults = ["front", "wrist", ""];
   mcams.forEach((c, i) => { if (!(c in srv.cams)) srv.cams[c] = defaults[i] ?? ""; });
@@ -462,9 +475,9 @@ async function viewServeSetup(last) {
       <div class="grow" style="display:flex;flex-direction:column;gap:20px">
         <section class="panel" style="display:flex;flex-direction:column;gap:12px"><h2 style="margin:0">1 · Model</h2>
           ${models.length ? `<div class="pick" style="grid-template-columns:1fr">${models.map((x) => `<button type="button" class="card${x.path === srv.model ? " on" : ""}" aria-pressed="${x.path === srv.model}" data-model="${esc(x.path)}">
-            <b>${esc(x.name)}</b><span class="sub">SmolVLA · ${x.cameras.length} camera input${x.cameras.length === 1 ? "" : "s"} (${esc(x.cameras.join(", "))}) · ${x.joints ?? "?"} joints · ${x.chunk ?? "?"} actions per chunk</span>
+            <b>${esc(x.name)}</b><span class="sub">${KIND[x.kind] || x.kind} · ${x.cameras.length} camera input${x.cameras.length === 1 ? "" : "s"} (${esc(x.cameras.join(", "))}) · ${x.kind === "pi0" && x.joints === 32 ? "up to 32" : (x.joints ?? "?")} joints · ${x.chunk ?? "?"} actions per chunk</span>
             <span class="meta">${esc(x.path)} · ${n0(x.size_mb)} MB</span></button>`).join("")}</div>`
-            : `<div class="empty" style="padding:16px;text-align:left">No SmolVLA checkpoints found. Put one in a <b>models/</b> folder next to the workspace (for example <b>smolvla_base</b> from Hugging Face, lerobot/smolvla_base), or give its folder below.</div>`}
+            : `<div class="empty" style="padding:16px;text-align:left">No SmolVLA or pi0 checkpoints found. Put one in a <b>models/</b> folder next to the workspace (for example <b>smolvla_base</b> or <b>pi0_base</b> from Hugging Face: lerobot/smolvla_base, lerobot/pi0_base), or give its folder below.</div>`}
           <label class="f">Or a checkpoint folder on this Mac<input id="mpath" type="text" spellcheck="false" placeholder="~/models/my_so101_policy"></label>
         </section>
         <section class="panel" style="display:flex;flex-direction:column;gap:12px"><h2 style="margin:0">2 · Speed and precision</h2>
@@ -528,7 +541,8 @@ async function viewServeSetup(last) {
   $("#sstart").onclick = async () => {
     keep();
     $("#sstart").disabled = true;
-    const rename = Object.entries(srv.cams).filter(([, r]) => r).map(([c, r]) => [r, c]);
+    // Only the selected model's cameras: srv.cams also remembers names typed for other models.
+    const rename = Object.entries(srv.cams).filter(([c, r]) => r && mcams.includes(c)).map(([c, r]) => [r, c]);
     try {
       const s = await call("serve_start", { model: srv.model, dtype: srv.dtype, port: srv.port, fps: srv.fps, allowRemote: srv.remote, rename,
         limits: srv.limits, maxSpeed: srv.maxSpeed, maxJump: srv.maxJump });
@@ -553,7 +567,8 @@ function serveCommand(s) {
     `  --robot.cameras="{${camCfg}}" \\`,
     `  --robot.max_relative_target=${set.limits === false ? 20 : Math.max(1, Math.round(Math.max(set.max_jump || 20, (set.max_speed || 180) / (set.fps || 30))))} \\`,
     `  --task="${(srv.task || st.task || "[WHAT THE ARM SHOULD DO]").replace(/"/g, "'")}" \\`,
-    `  --policy_type=smolvla --pretrained_name_or_path="${String(set.model || "").replace(/"/g, '\\"')}" \\`,
+    `  --policy_type=${set.kind || "smolvla"} --pretrained_name_or_path="${String(set.model || "").replace(/"/g, '\\"')}" \\`,
+    ...(set.kind === "pi0" ? ["  --chunk_size_threshold=0.7 \\"] : []),
     `  --actions_per_chunk=${st.chunk || 50} --fps=${set.fps || 30}`,
   ].join("\n");
 }
@@ -576,15 +591,15 @@ function recordCommand(s) {
   ].join("\n");
 }
 
-function latencyChart(series) {
+function latencyChart(series, target = 150) {
   if (!series || series.length < 2) return `<div class="empty">The chart starts when the robot sends frames.</div>`;
-  const W = 760, H = 180, lo = Math.min(100, ...series) - 5, hi = Math.max(160, ...series) + 5;
+  const W = 760, H = 180, lo = Math.min(target * 0.66, ...series) - 5, hi = Math.max(target * 1.07, ...series) + 5;
   const y = (v) => H - 20 - ((v - lo) / (hi - lo)) * (H - 40);
   const x = (i) => 40 + (i * (W - 50)) / Math.max(1, series.length - 1);
   const ticks = [lo, (lo + hi) / 2, hi].map((v) => Math.round(v / 10) * 10);
   return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Round trip per chunk, last ${series.length} chunks, median ${Math.round(series.slice().sort((a, b) => a - b)[series.length >> 1])} ms">
     <g font-size="10" fill="#A7A49C">${ticks.map((t) => `<line x1="40" x2="${W}" y1="${y(t)}" y2="${y(t)}" stroke="#2C2C29"/><text x="0" y="${y(t) + 4}">${t}</text>`).join("")}
-    <line x1="40" x2="${W}" y1="${y(150)}" y2="${y(150)}" stroke="#E0703A" stroke-dasharray="4 4"/><text x="${W - 70}" y="${y(150) - 6}">150 target</text></g>
+    <line x1="40" x2="${W}" y1="${y(target)}" y2="${y(target)}" stroke="#E0703A" stroke-dasharray="4 4"/><text x="${W - 70}" y="${y(target) - 6}">${target} target</text></g>
     <polyline fill="none" stroke="#FFFFFF" stroke-width="1.6" points="${series.map((v, i) => `${x(i).toFixed(0)},${y(v).toFixed(0)}`).join(" ")}"/></svg>`;
 }
 
@@ -606,10 +621,10 @@ function serveLive(s) {
   const f = (v) => (v == null ? "—" : `${Math.round(v)} ms`);
   $("#srv-tiles").innerHTML = `
     <div class="tile"><div class="k">Model time, median</div><div class="v">${f(L.inference_median)}</div><div class="small muted">last ${Math.min(100, L.count || 0)} chunks</div></div>
-    <div class="tile"><div class="k">${s.round_trip_kind === "client" ? "Round trip, median" : "Frame in to actions, median"}</div><div class="v">${f(L.round_trip_median)}</div><div class="small muted">${L.round_trip_p90 != null ? `90% under ${Math.round(L.round_trip_p90)} ms · ` : ""}target 150</div></div>
+    <div class="tile"><div class="k">${s.round_trip_kind === "client" ? "Round trip, median" : "Frame in to actions, median"}</div><div class="v">${f(L.round_trip_median)}</div><div class="small muted">${L.round_trip_p90 != null ? `90% under ${Math.round(L.round_trip_p90)} ms · ` : ""}target ${TARGET[set.kind] || 150}</div></div>
     <div class="tile"><div class="k">Chunks served</div><div class="v">${n0(st.chunks || 0)}</div><div class="small muted">${st.actions_per_chunk || st.chunk || 50} actions each</div></div>
     <div class="tile"><div class="k">Frames skipped</div><div class="v">${n0(st.skipped || 0)}</div><div class="small muted">same as the last one used</div></div>`;
-  $("#srv-chart").innerHTML = latencyChart(L.series);
+  $("#srv-chart").innerHTML = latencyChart(L.series, TARGET[set.kind] || 150);
   const inf = L.inference_median, srvm = L.server_median, rt = L.round_trip_median;
   $("#srv-time").innerHTML = inf == null ? `<div class="small muted">After the first chunk.</div>` : `
     <div class="kv"><span>Model on the GPU</span><span>${f(inf)}</span></div>

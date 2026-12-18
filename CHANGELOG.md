@@ -16,6 +16,11 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 - `geas serve` runs pi0 (preview): MLX port of LeRobot 0.6.1's pi0, checked stage by stage against
   its PyTorch model (final chunk within 5e-6 in float32), 661 ms per two-camera chunk on an M2 Max;
   `python -m geas_vla.pi0_check`. `--dtype` now defaults per model (SmolVLA float16, pi0 float32).
+  Desktop app: pi0 checkpoints appear in Serve with their own precision cards (fp32 recommended),
+  latency target (800 ms) and robot client command (`--policy_type=pi0 --chunk_size_threshold=0.7`);
+  the simulated arm test works with pi0. The task's padding tokens are dropped (same actions).
+- Release workflow signs and notarises the macOS `geas` and `libgeas_core.dylib` when the Apple
+  secrets exist; `scripts/set-apple-secrets.sh` sets the six secrets with hidden prompts.
 - Training on several Macs: `geas train --hosts a,b [--sync exact|light]` (or `--procs N` on one Mac)
   runs one trainer per Mac with MLX's ring backend; `geas cluster check` checks the Macs and measures
   the link (docs/multi-mac.md).
@@ -25,6 +30,7 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   sends the server a frame only about once a second).
 
 ### Fixed
+- Desktop app: camera names typed for one model no longer leak into another model's server.
 - Desktop app: Runs and run detail reload when the window comes back to the front (macOS slows a
   background app's timers, so a run's progress could show minutes-old numbers).
 

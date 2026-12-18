@@ -43,7 +43,8 @@ Without secrets the app is ad-hoc signed; users allow it once in System Settings
 notarized app, add these repository secrets (Apple Developer Program membership needed); the
 workflow uses them when present: `APPLE_CERTIFICATE` (base64 .p12 of a Developer ID Application
 certificate), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`
-(app-specific password), `APPLE_TEAM_ID`.
+(app-specific password), `APPLE_TEAM_ID`. `scripts/set-apple-secrets.sh <cert.p12>` sets all six from your terminal (hidden
+prompts for the two passwords). With them the workflow also signs and notarises the CLI binaries.
 
 5. Publish the crates, in dependency order, from a clean checkout of the tag:
    ```bash
