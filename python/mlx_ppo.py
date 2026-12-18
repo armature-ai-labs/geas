@@ -394,6 +394,11 @@ def main():
     ap.add_argument("--sync", default="exact", choices=["exact", "light"],
                     help="across Macs (mlx.launch): exact = average gradients every minibatch (cable / 10 GbE); "
                          "light = average weights once per iteration (Wi-Fi)")
+    ap.add_argument("--curriculum-envs", type=int, default=4096,
+                    help="the curriculum advances by robot-steps / this (4,096 = the reference setting); "
+                         "0 = by steps per robot, the behaviour before 0.1.3")
+    ap.add_argument("--minibatches", type=int, default=0,
+                    help="minibatches per epoch (default: 4 per 4,096 robots, so the minibatch size stays fixed)")
     ap.add_argument("--torch-checkpoints", action="store_true",
                     help="also write model_N.pt (rsl_rl layout) next to each model_N.npz, for the Studio and eval tools")
     a = ap.parse_args()
@@ -410,7 +415,16 @@ def main():
                            num_threads=a.threads, seed=a.seed + 1000 * DIST.rank)  # different robots per Mac
     if a.physics == "gpu":
         env.enable_gpu()
-    ppo = PPO(env.obs_dim, env.critic_dim, env.num_actions, lr=a.lr)
+    total_envs = a.envs * DIST.size
+    minibatches = a.minibatches or max(4, round(4 * total_envs / 4096))
+    ppo = PPO(env.obs_dim, env.critic_dim, env.num_actions, lr=a.lr, minibatches=minibatches)
+
+    def curriculum_tick(it):
+        # Same curriculum per sample at any batch size: with 16,384 robots a stage comes after
+        # a quarter of the iterations it takes with 4,096.
+        if a.curriculum_envs <= 0:
+            return it * a.steps
+        return int(it * a.steps * total_envs / a.curriculum_envs)
     mx.random.seed(a.seed + 1000 * DIST.rank)  # different action noise per Mac
     if DIST.on:
         # Every Mac must hold the same weights; a mismatch here means different code or versions.
@@ -425,8 +439,8 @@ def main():
         src = src.with_suffix(".npz") if src.suffix == ".pt" else src
         start = ppo.load(src)
         # Keep the curriculum where the checkpoint left it, not back at stage 0.
-        env.set_common_step(start * a.steps)
-        print(f"[armature-mlx] resumed from {src} at iteration {start} (curriculum tick {start * a.steps})", flush=True)
+        env.set_common_step(curriculum_tick(start))
+        print(f"[armature-mlx] resumed from {src} at iteration {start} (curriculum tick {curriculum_tick(start)})", flush=True)
     end_it = start + a.iters
 
     def save(it):
@@ -440,7 +454,7 @@ def main():
         (log_dir / "train_cfg.json").write_text(json.dumps(
             {"args": vars(a), "learner": "mlx", "mlx": mx.__version__, "ranks": DIST.size,
              "sync": a.sync if DIST.on else None, "device": str(mx.default_device()), "obs_dim": env.obs_dim,
-             "critic_dim": env.critic_dim}, indent=1))
+             "critic_dim": env.critic_dim, "minibatches": minibatches, "curriculum_ticks_per_iteration": curriculum_tick(1)}, indent=1))
     print(f"[armature-mlx] task={a.task} motor={a.motor} envs={a.envs} device={mx.default_device()} "
           f"obs={env.obs_dim} critic={env.critic_dim}"
           + (f" rank {DIST.rank}/{DIST.size} sync={a.sync} (robots in total {a.envs * DIST.size})" if DIST.on else ""),
@@ -462,6 +476,8 @@ def main():
     t_start = time.time()
     for it in range(start, end_it):
         t0 = time.time()
+        if a.curriculum_envs > 0 and total_envs != a.curriculum_envs:
+            env.set_common_step(curriculum_tick(it))
         nonfinite = {"obs": 0, "critic": 0, "rew": 0}
         rew_absmax = 0.0
         for t in range(T):

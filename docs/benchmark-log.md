@@ -183,6 +183,23 @@ iteration pays only with a curriculum keyed to total samples and a larger learni
 epochs; until then 4,096 robots (or 8,192) is the better setting on one Mac. (`geas eval` scores at
 the checkpoint's own curriculum stage, so it is not comparable across these checkpoints.)
 
+Fix (same day): the curriculum now advances per sample (robot-steps / 4,096) and minibatches scale
+with the batch (16 at 16,384 robots, so each gradient step sees the same 24,576 samples).
+runs/2026-12-18_walk_seed1_hd1910_16384_gpuphys_cursample (resumed from model_250 into ..._from250
+after the job was ended with the remote session that started it; long jobs now start through
+scripts/detach.py), same seed and settings otherwise, scored the same way:
+
+| Checkpoint | Training time | Robot-steps | Falls | Forward ratio | Reward per tick |
+|---|---|---|---|---|---|
+| 4,096, iteration 3,000 | about 44 min | 295M | 63 | 0.680 | 0.161 |
+| 16,384 fixed, iteration 375 | 21 min | 147M | 414 | 0.673 | 0.140 |
+| 16,384 fixed, iteration 500 | 28 min | 197M | 97 | 0.691 | 0.155 |
+| 16,384 fixed, iteration 750 | 44 min | 295M | **59** | 0.677 | 0.161 |
+
+At equal time and data the two batch sizes now train equally well (59 vs 63 falls); before the fix
+the 16,384 run had 1,753. Larger batches are no longer a penalty, but on one M2 Max they are not a
+gain either, since throughput per robot-step is only 1.55x and each iteration is 3.8x longer.
+
 Same day, with the GPU free: the desktop app's serve round trip test passes (SmolVLA); pi0 float32
 two-camera chunk 685 ms (689 ms with the task padding dropped: no measurable gain), three cameras
 about 950 ms.

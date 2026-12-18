@@ -7,6 +7,17 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 
 ## [Unreleased]
 
+### Changed
+- MLX training scales with the number of robots: the curriculum advances per sample (robot-steps /
+  4,096) and minibatches grow with the batch (4 per 4,096 robots), so each gradient step sees the
+  same amount of data. 4,096-robot runs are unchanged. Walking with 16,384 robots now matches 4,096
+  at equal time and data (59 vs 63 falls on CPU MuJoCo; before: 1,753). `--curriculum-envs 0` and
+  `--minibatches N` in python/mlx_ppo.py restore the old behaviour.
+
+### Added
+- scripts/detach.py: start a long job in its own session, so closing the shell or remote session
+  that started it does not end it.
+
 ## [0.1.3] - 2026-12-18
 
 ### Added
