@@ -44,7 +44,10 @@ notarized app, add these repository secrets (Apple Developer Program membership 
 workflow uses them when present: `APPLE_CERTIFICATE` (base64 .p12 of a Developer ID Application
 certificate), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`
 (app-specific password), `APPLE_TEAM_ID`. `scripts/set-apple-secrets.sh <cert.p12>` sets all six from your terminal (hidden
-prompts for the two passwords). With them the workflow also signs and notarises the CLI binaries.
+prompts for the two passwords). With them the workflow also signs and notarises the CLI binaries. Notarisation can use an App Store
+Connect API key instead of the Apple ID and app-specific password: `scripts/set-apple-api-key.sh
+AuthKey_<KEYID>.p8` checks the key with Apple and sets `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID` and
+`APPLE_API_ISSUER`; the workflow prefers the key when those exist.
 
 5. Publish the crates, in dependency order, from a clean checkout of the tag:
    ```bash
