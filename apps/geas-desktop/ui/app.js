@@ -781,5 +781,11 @@ serveDot();
 setInterval(serveDot, 5000);
 // WKWebView can leave a window that opened behind others unpainted: force a repaint when it comes back.
 const repaint = () => { document.body.style.transform = "translateZ(0)"; requestAnimationFrame(() => { document.body.style.transform = ""; }); };
-window.addEventListener("focus", repaint);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) repaint(); });
+// macOS slows timers in background apps (App Nap), so a view's polling can fall far behind while the
+// window is not in front: when it comes back, reload views that only show data (not forms being typed in).
+const refresh = () => {
+  const h = decodeURIComponent(location.hash || "#/runs");
+  if (h === "#/runs" || h.startsWith("#/run/")) { poll(null); route(); }
+};
+window.addEventListener("focus", () => { repaint(); refresh(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { repaint(); refresh(); } });

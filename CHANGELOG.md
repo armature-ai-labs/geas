@@ -17,6 +17,10 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   (fine-tuning data is recorded on the arm's computer at the full control rate; LeRobot's robot client
   sends the server a frame only about once a second).
 
+### Fixed
+- Desktop app: Runs and run detail reload when the window comes back to the front (macOS slows a
+  background app's timers, so a run's progress could show minutes-old numbers).
+
 ## [0.1.1] - 2026-12-18
 
 ### Added
