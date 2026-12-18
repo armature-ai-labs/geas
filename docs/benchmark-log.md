@@ -156,3 +156,33 @@ Training step on Geas GPU physics (python/profile_step.py, MLX policy, 24-step r
 
 The 17 Dec profile's 125 ms at 16,384 (a 2x slowdown) does not reproduce; it was most likely
 measured while another GPU job ran. 16,384 robots is now the most efficient size (1.55x 4,096).
+
+## Walking with 16,384 robots vs 4,096 (18 Dec 2026, M2 Max, GPU physics, seed 1)
+
+runs/2026-12-18_walk_seed1_hd1910_16384_gpuphys (iterations 0-945; macOS ended the process at 945
+with no error, so it was resumed from model_750 into ..._from750) vs
+runs/2026-12-17_walk_seed1_hd1910_4096_gpuphys_selfcoll. Same config and learner (24 steps per robot
+per iteration, 5 epochs). Iteration time: 3.3 s at 16,384 (collection about 1.6 s, learning about
+1.7 s) vs 0.87 s at 4,096. Scored on CPU MuJoCo (gpu_replay.py --which cpu, 1,024 robots x 60 s,
+curriculum at its final stage), falls at seeds 123 + 7:
+
+| Checkpoint | Training time | Robot-steps | Falls | Forward ratio | Reward per tick |
+|---|---|---|---|---|---|
+| 4,096, iteration 3,000 | about 44 min | 295M | **63** | 0.680 | 0.161 |
+| 16,384, iteration 500 | 31 min | 197M | 72,878 | 0.613 | 0.085 |
+| 16,384, iteration 750 | 45 min | 295M | 1,753 | 0.638 | 0.127 |
+| 16,384, iteration 1,000 | 59 min | 394M | 1,798 | 0.635 | 0.134 |
+| 16,384, iteration 1,500 | 87 min | 590M | 201 | 0.710 | 0.158 |
+
+At equal training time and equal samples (iteration 750 vs 3,000) the 16,384 run is far behind
+(1,753 vs 63 falls); after twice the samples and time it is still worse on falls (201 vs 63), though
+it walks a little faster (forward ratio 0.71 vs 0.68). Two reasons: the curriculum advances per step
+of each robot, so 16,384 robots reach a given stage only after the same number of iterations (which
+take 3.8x longer), and each iteration makes one policy update from 4x the data. More robots per
+iteration pays only with a curriculum keyed to total samples and a larger learning rate or fewer
+epochs; until then 4,096 robots (or 8,192) is the better setting on one Mac. (`geas eval` scores at
+the checkpoint's own curriculum stage, so it is not comparable across these checkpoints.)
+
+Same day, with the GPU free: the desktop app's serve round trip test passes (SmolVLA); pi0 float32
+two-camera chunk 685 ms (689 ms with the task padding dropped: no measurable gain), three cameras
+about 950 ms.
