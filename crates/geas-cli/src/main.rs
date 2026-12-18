@@ -33,7 +33,7 @@ const ROBOTS: &str = "third_party/microduck-replica/software/training/src/mjlab_
     about = "Train, evaluate, export and validate robot policies (Geas, Armature AI Labs)"
 )]
 struct Cli {
-    /// Geas workspace folder (default: GEAS_ROOT, else found from the current folder or the geas binary)
+    /// Geas workspace folder (default: GEAS_ROOT, else found from the current folder, else ~/geas, else the geas binary's)
     #[arg(long, global = true)]
     root: Option<PathBuf>,
     #[command(subcommand)]
@@ -57,6 +57,21 @@ enum Cmd {
     },
     /// Check the setup: workspace, env library, Python environments, robot files
     Doctor,
+    /// Create a workspace you can write to (default ~/geas) from the one geas was installed with
+    /// (Homebrew or a release bundle), then run its setup
+    Init {
+        /// Where to create it (default ~/geas)
+        dir: Option<PathBuf>,
+        /// Skip the PyTorch environment (about 2 GB); training on a Mac still works
+        #[arg(long)]
+        no_torch: bool,
+        /// Also set up the `geas serve` environment
+        #[arg(long)]
+        serve: bool,
+        /// Only copy the files; run scripts/setup.sh later
+        #[arg(long)]
+        no_setup: bool,
+    },
     /// Serve SmolVLA to LeRobot robot clients (async inference over gRPC), inference on MLX.
     /// Options go to the server: geas serve --model <folder or HF id> [--port 8080] [--dtype ...]
     #[command(disable_help_flag = true)]
@@ -273,6 +288,15 @@ struct ExportArgs {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Cmd::Init { dir, no_torch, serve, no_setup } = cli.cmd {
+        return match init(dir, no_torch, serve, no_setup) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("geas: {e:#}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let result = find_root(cli.root.clone()).and_then(|root| match cli.cmd {
         Cmd::Train(a) => train(&root, a),
         Cmd::Eval(a) => eval(&root, a),
@@ -280,6 +304,7 @@ fn main() -> ExitCode {
         Cmd::Validate => validate(&root),
         Cmd::Runs { limit } => runs(&root, limit),
         Cmd::Doctor => doctor(&root),
+        Cmd::Init { .. } => unreachable!(),
         Cmd::Serve { args } => serve(&root, args),
         Cmd::Cloud { cmd } => match cmd {
             CloudCmd::Login { token_stdin: true } => cloud::login_stdin(),
@@ -303,8 +328,21 @@ fn main() -> ExitCode {
 
 // ---------- workspace and tools ----------
 
+fn is_root(p: &Path) -> bool {
+    p.join("crates/geas-core/Cargo.toml").is_file()
+}
+
+/// The geas binary's real path: Homebrew runs it through a symlink in its bin folder.
+fn this_exe() -> Result<PathBuf> {
+    let p = std::env::current_exe()?;
+    Ok(p.canonicalize().unwrap_or(p))
+}
+
+fn home_workspace() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join("geas"))
+}
+
 fn find_root(given: Option<PathBuf>) -> Result<PathBuf> {
-    let is_root = |p: &Path| p.join("crates/geas-core/Cargo.toml").is_file();
     if let Some(r) = given.or_else(|| std::env::var_os("GEAS_ROOT").map(PathBuf::from)) {
         if !is_root(&r) {
             bail!(
@@ -314,13 +352,16 @@ fn find_root(given: Option<PathBuf>) -> Result<PathBuf> {
         }
         return Ok(r.canonicalize()?);
     }
-    let starts = [std::env::current_dir().ok(), std::env::current_exe().ok()];
-    for start in starts.into_iter().flatten() {
-        if let Some(r) = start.ancestors().find(|a| is_root(a)) {
-            return Ok(r.to_path_buf());
-        }
+    if let Some(r) = std::env::current_dir().ok().and_then(|d| d.ancestors().find(|a| is_root(a)).map(Path::to_path_buf)) {
+        return Ok(r);
     }
-    bail!("could not find the Geas workspace; run inside it, pass --root or set GEAS_ROOT")
+    if let Some(h) = home_workspace().filter(|h| is_root(h)) {
+        return Ok(h);
+    }
+    if let Some(r) = this_exe().ok().and_then(|e| e.ancestors().find(|a| is_root(a)).map(Path::to_path_buf)) {
+        return Ok(r);
+    }
+    bail!("could not find the Geas workspace; run `geas init`, run inside a workspace, pass --root or set GEAS_ROOT")
 }
 
 fn env_path(vars: &[&str]) -> Option<PathBuf> {
@@ -350,7 +391,7 @@ fn numpy_python(root: &Path) -> PathBuf {
 }
 
 fn exe_dir() -> Result<PathBuf> {
-    Ok(std::env::current_exe()?
+    Ok(this_exe()?
         .parent()
         .context("geas binary has no folder")?
         .to_path_buf())
@@ -894,6 +935,77 @@ fn export(root: &Path, mut a: ExportArgs) -> Result<u8> {
     }
     println!("geas: packaging for the duck: {}", zip.display());
     run(&mut cmd)
+}
+
+// ---------- init ----------
+
+/// Copy `src` to `dst` (files, folders, symlinks), making everything writable by the user.
+fn copy_tree(src: &Path, dst: &Path) -> Result<u64> {
+    fs::create_dir_all(dst)?;
+    let mut n = 0;
+    for e in fs::read_dir(src)? {
+        let e = e?;
+        let (from, to) = (e.path(), dst.join(e.file_name()));
+        let ft = e.file_type()?;
+        if ft.is_symlink() {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(fs::read_link(&from)?, &to)?;
+        } else if ft.is_dir() {
+            n += copy_tree(&from, &to)?;
+        } else {
+            fs::copy(&from, &to)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut p = fs::metadata(&to)?.permissions();
+                p.set_mode(p.mode() | 0o200);
+                fs::set_permissions(&to, p)?;
+            }
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+fn init(dir: Option<PathBuf>, no_torch: bool, serve: bool, no_setup: bool) -> Result<u8> {
+    let dst = match dir.or_else(home_workspace) {
+        Some(d) => d,
+        None => bail!("no HOME; pass the folder: geas init <folder>"),
+    };
+    if is_root(&dst) {
+        println!("geas: {} is already a Geas workspace", dst.display());
+    } else {
+        if dst.exists() && fs::read_dir(&dst)?.next().is_some() {
+            bail!("{} exists and is not empty; pick another folder", dst.display());
+        }
+        let src = this_exe()?
+            .ancestors()
+            .find(|a| is_root(a))
+            .map(Path::to_path_buf)
+            .context("this geas was not installed with a workspace (Homebrew or a release bundle)")?;
+        if src.join(".git").exists() {
+            bail!("this geas runs from a source checkout ({}); use that folder as the workspace", src.display());
+        }
+        let n = copy_tree(&src, &dst)?;
+        println!("geas: copied {n} files from {} to {}", src.display(), dst.display());
+    }
+    if no_setup {
+        println!("geas: next: {}/scripts/setup.sh", dst.display());
+        return Ok(0);
+    }
+    let mut cmd = Command::new(dst.join("scripts/setup.sh"));
+    if no_torch {
+        cmd.arg("--no-torch");
+    }
+    if serve {
+        cmd.arg("--serve");
+    }
+    cmd.current_dir(&dst);
+    let code = run(&mut cmd)?;
+    if code == 0 {
+        println!("geas: workspace ready at {}; geas finds it from any folder", dst.display());
+    }
+    Ok(code)
 }
 
 // ---------- validate ----------

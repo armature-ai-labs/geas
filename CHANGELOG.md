@@ -7,6 +7,16 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 
 ## [Unreleased]
 
+### Added
+- Homebrew: `brew install armature-ai-labs/tap/geas` (CLI) and `brew install --cask
+  armature-ai-labs/tap/geas` (app); `scripts/update-tap.sh` points the tap at a release.
+- `geas init [folder]`: creates a workspace you can write to (default ~/geas) from the one geas was
+  installed with, then runs its setup. geas now also finds ~/geas from any folder.
+
+### Fixed
+- geas run through a symlink (as Homebrew installs it) looked for libgeas_core and the check
+  binaries next to the symlink, so `geas doctor` and `geas validate` failed.
+
 ## [0.1.2] - 2026-12-18
 
 ### Changed

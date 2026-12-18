@@ -26,7 +26,15 @@ Built by [Armature AI Labs](https://armatureailabs.com). Apache-2.0. Pronounced 
 
 ## Install
 
-Download the Mac app and the workspace bundle for your platform from
+With Homebrew (macOS Apple silicon, Linux x86-64):
+
+```bash
+brew trust armature-ai-labs/tap
+brew install armature-ai-labs/tap/geas && geas init      # CLI, then your workspace in ~/geas
+brew install --cask armature-ai-labs/tap/geas            # desktop app (signed and notarised)
+```
+
+Or download the Mac app and the workspace bundle for your platform from
 [Releases](https://github.com/armature-ai-labs/geas/releases), then follow
 [docs/install.md](docs/install.md). In short:
 

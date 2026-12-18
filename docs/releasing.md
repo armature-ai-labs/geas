@@ -49,7 +49,9 @@ Connect API key instead of the Apple ID and app-specific password: `scripts/set-
 AuthKey_<KEYID>.p8` checks the key with Apple and sets `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID` and
 `APPLE_API_ISSUER`; the workflow prefers the key when those exist.
 
-5. Publish the crates, in dependency order, from a clean checkout of the tag:
+5. Point the Homebrew tap at the release: `scripts/update-tap.sh 0.1.1` (updates and pushes
+   armature-ai-labs/homebrew-tap; `brew upgrade geas` then installs it).
+6. Publish the crates, in dependency order, from a clean checkout of the tag:
    ```bash
    cargo publish -p geas-gpu && cargo publish -p geas-core && cargo publish -p geas-cli
    ```

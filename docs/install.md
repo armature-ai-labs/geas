@@ -2,7 +2,20 @@
 
 Releases: https://github.com/armature-ai-labs/geas/releases
 
-## Mac (Apple silicon)
+## Homebrew (Mac and Linux)
+
+```bash
+brew trust armature-ai-labs/tap                   # Homebrew 7 asks before using a third-party tap
+brew install armature-ai-labs/tap/geas            # the geas CLI (macOS arm64, Linux x86-64)
+geas init                                         # your workspace in ~/geas, then its setup
+brew install --cask armature-ai-labs/tap/geas     # the desktop app (macOS)
+```
+
+`geas init --no-torch` skips the PyTorch env (about 2 GB); `--serve` adds the `geas serve` env;
+`geas init <folder>` puts the workspace elsewhere (then run geas inside it or set GEAS_ROOT).
+`geas init` needs 0.1.3 or later; with 0.1.2 follow the commands the formula prints.
+
+## Mac (Apple silicon), from the release files
 
 1. Download `geas-<version>-macos-arm64.tar.gz` and `Geas-<version>-macos-arm64.dmg`.
 2. Unpack the workspace where you want your runs to live, and set it up once:
