@@ -49,11 +49,14 @@ def main():
     ap.add_argument("--model", required=True)
     ap.add_argument("--steps", type=int, default=20)
     ap.add_argument("--dtype", default="float16")
+    ap.add_argument("--policy-type", default="smolvla", choices=["smolvla", "pi0"])
     a = ap.parse_args()
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    cams = ["camera1", "camera2"]
+    import json as _json
+    feats_cfg = _json.loads((S.Models(None, a.dtype, False).resolve(a.model) / "config.json").read_text())["input_features"]
+    cams = [k.removeprefix("observation.images.") for k, f in feats_cfg.items() if f["type"] == "VISUAL"][:2]
     fps = 30
     models = S.Models(None, a.dtype, False)
     hold_file = Path(tempfile.mkdtemp()) / "hold"
@@ -67,7 +70,7 @@ def main():
 
     stub.Ready(services_pb2.Empty())
     feats = features(cams)
-    cfg = RemotePolicyConfig(policy_type="smolvla", pretrained_name_or_path=a.model, lerobot_features=feats,
+    cfg = RemotePolicyConfig(policy_type=a.policy_type, pretrained_name_or_path=a.model, lerobot_features=feats,
                              actions_per_chunk=50, device="mps")
     t0 = time.perf_counter()
     stub.SendPolicyInstructions(services_pb2.PolicySetup(data=pickle.dumps(cfg)))

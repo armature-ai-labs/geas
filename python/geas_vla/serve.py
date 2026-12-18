@@ -93,7 +93,16 @@ class Models:
         key = str(self.resolve(name).resolve())
         if key not in self.cache:
             t0 = time.perf_counter()
-            self.cache[key] = SmolVLA.load(key, dtype=self.dtype, fuse=True)
+            kind = json.loads((Path(key) / "config.json").read_text()).get("type")
+            if kind == "pi0":
+                from geas_vla.pi0 import Pi0
+
+                self.cache[key] = Pi0.load(key, dtype=self.dtype or "float32")
+            elif kind == "smolvla":
+                self.cache[key] = SmolVLA.load(key, dtype=self.dtype or "float16", fuse=True)
+            else:
+                raise ValueError(f"{key} is a {kind!r} checkpoint; geas serve runs smolvla and pi0")
+            self.cache[key].kind = kind
             LOG.info("loaded %s (%s) in %.1f s", key, self.dtype, time.perf_counter() - t0)
         return self.cache[key]
 
@@ -183,13 +192,16 @@ class GeasPolicyServer(services_pb2_grpc.AsyncInferenceServicer):
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"bad policy instructions: {e}")
         if not isinstance(spec, RemotePolicyConfig):
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"expected RemotePolicyConfig, got {type(spec).__name__}")
-        if spec.policy_type != "smolvla":
-            context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"geas serve runs smolvla, not {spec.policy_type!r}")
+        if spec.policy_type not in ("smolvla", "pi0"):
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"geas serve runs smolvla and pi0, not {spec.policy_type!r}")
         try:
             with self.infer_lock:
                 policy = self.models.get(spec.pretrained_name_or_path)
         except Exception as e:  # noqa: BLE001
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"could not load {spec.pretrained_name_or_path!r}: {e}")
+        if getattr(policy, "kind", spec.policy_type) != spec.policy_type:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT,
+                          f"{spec.pretrained_name_or_path!r} is a {policy.kind} checkpoint, not {spec.policy_type}")
         n = int(spec.actions_per_chunk)
         if not 0 < n <= policy.chunk:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"actions_per_chunk must be 1..{policy.chunk}")
@@ -345,8 +357,9 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--allow-remote", action="store_true", help="bind a non-loopback address (trusted networks only)")
     ap.add_argument("--allow-download", action="store_true", help="fetch checkpoints from Hugging Face when missing")
-    ap.add_argument("--dtype", choices=["float16", "bfloat16", "float32"], default="float16",
-                    help="float16 is fastest on Apple GPUs and closest to float32 (0.09%% mean difference)")
+    ap.add_argument("--dtype", choices=["float16", "bfloat16", "float32"], default=None,
+                    help="default per model on the M2 Max: SmolVLA float16 (fastest, 0.09%% mean difference from "
+                         "float32), pi0 float32 (fastest for pi0: 661 ms vs 839 ms float16 with two cameras)")
     ap.add_argument("--fps", type=int, default=30, help="robot control rate; action timestamps are 1/fps apart")
     ap.add_argument("--obs-timeout", type=float, default=2.0)
     ap.add_argument("--seed", type=int, default=None, help="fixed noise seeds (repeatable chunks)")
@@ -395,6 +408,9 @@ def main(argv=None):
             dummy["task"] = "warm up"
             for _ in range(2):
                 p.predict_chunk(dummy, seed=0)
+            if len(p.image_keys) > 2:  # robots usually have two cameras: compile that shape too
+                two = {k: v for k, v in dummy.items() if k not in p.image_keys[2:]}
+                p.predict_chunk(two, seed=0)
     except Exception as e:
         status.set(force=True, state="failed", error=f"{type(e).__name__}: {e}")
         raise
@@ -414,7 +430,7 @@ def main(argv=None):
         raise SystemExit(f"could not bind {host}:{a.port}")
     server.start()
     status.set(force=True, state="ready", address=f"{host}:{port}")
-    LOG.info("serving SmolVLA on %s:%d for LeRobot clients (MLX %s, %s)%s", host, port, mx.__version__, a.dtype,
+    LOG.info("serving on %s:%d for LeRobot clients (MLX %s, %s)%s", host, port, mx.__version__, a.dtype or "per-model default",
              "" if is_loopback(a.host) else "  WARNING: reachable from the network; trusted peers only")
     import signal
 

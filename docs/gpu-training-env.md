@@ -270,6 +270,40 @@ therefore on par with CPU MuJoCo training: the release gate is met. Duck package
 runs/2026-12-17_walk_seed1_hd1910_4096_gpuphys_selfcoll/model_3000-velocity-duck.zip (ONNX vs
 PyTorch max difference 4e-6), for a hardware test next to the CPU seed 3 package.
 
+## Seed 2: three GPU-trained seeds (18 Dec 2026)
+
+runs/2026-12-18_walk_seed2_hd1910_4096_gpuphys_selfcoll (same config, seed 2; 3,000 iterations at
+0.87-0.93 s each), against its CPU-trained pair runs/2026-12-16_walk_seed2_hd1910_4096. 1,024 robots
+x 60 s, test seeds 123 / 7:
+
+| | CPU seed 2 | **GPU seed 2** |
+|---|---|---|
+| Falls on CPU MuJoCo, seed 123 / 7 | 47 / 52 | **42 / 48** |
+| ... with body randomisation | 100 / 101 | **92 / 87** |
+| Falls on Geas GPU physics, seed 123 / 7 | | **48 / 55** |
+| Velocity error (CPU MuJoCo) | 0.135 | 0.134 |
+| Forward ratio | 0.742 | 0.703 |
+| geas eval, our sim, falls per robot-minute | 0.056 | **0.047** |
+| geas eval, replica (mjlab) sim | | **0** |
+| Self contacts (selfcollision_probe, robot-ticks) | | **2** (foot vs foot) |
+
+All three seeds, falls on CPU MuJoCo over both test seeds (with body randomisation in brackets):
+
+| Seed | CPU-trained | GPU-trained |
+|---|---|---|
+| 1 | 60 (118) | 63 (126) |
+| 2 | 99 (201) | 90 (179) |
+| 3 | 40 (88) | 160 (240) |
+
+Two of three GPU-trained seeds match or beat their CPU-trained pair; seed 3 on GPU physics is a
+weak seed (CPU seeds also range 0.012-0.056 falls per robot-minute). Every GPU-trained policy tracks
+forward speed a little less (0.68-0.73 of the command vs 0.73-0.74). Median falls: GPU 90, CPU 60;
+mean GPU 104, CPU 66, both driven by seed 3. More seeds would tell whether GPU training has a wider
+spread or seed 3 was chance; until then the hardware candidates are GPU seed 1 and seed 2 next to
+CPU seed 3.
+
 ## Next
-2. Training speed: 8,192 robots (12 or 24 steps) for ~1.3x; find the 16,384 slowdown; learner
-   update (0.30 s) next.
+2. Training speed: the 16,384 slowdown does not reproduce (18 Dec: 64 ms per step, 1.55x the
+   throughput of 4,096; see docs/benchmark-log.md). Next: train walking at 16,384 robots and count
+   the iterations it needs. The learner update (0.30 s, already compiled MLX) stays in Python: a Rust
+   port would run the same GPU kernels.

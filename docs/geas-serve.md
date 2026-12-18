@@ -134,6 +134,41 @@ lerobot-record \
   --dataset.fps=30 --dataset.push_to_hub=false --display_data=true
 ```
 
+## pi0 (preview, 18 Dec 2026)
+
+`geas serve --model <pi0 checkpoint>` also serves pi0 (Physical Intelligence's openpi model as
+packaged by LeRobot 0.6.1; client `--policy_type=pi0`). Port: `python/geas_vla/pi0.py` (SigLIP
+So400m/14 + Gemma 2B prefix with a cached key/value per layer, Gemma 300M action expert, 10 Euler
+steps of flow matching). Checkpoint `lerobot/pi0_base` (13 GB, float32; weights under Google's
+Gemma terms of use, not Apache-2.0). Its tokenizer is PaliGemma's, gated by Google on Hugging Face:
+accept the licence at huggingface.co/google/paligemma-3b-pt-224 and `hf auth login`; Geas looks for
+it in `models/paligemma-tokenizer` (or `GEAS_PALIGEMMA_TOKENIZER`), else downloads it.
+
+Checked against LeRobot's PyTorch pi0 (`python -m geas_vla.pi0_check`, reference float32 on the
+CPU from `.venv-piref`: transformers 5.5, scipy, tokenizers 0.22), same images, state, task tokens
+and noise, three cameras:
+
+| Stage | float32 mean rel. diff | float16 |
+|---|---|---|
+| image tokens | 1.4e-6 | 1.7e-4 |
+| task embeddings | 0 | 1.8e-4 |
+| prefix keys / values, last layer | 1.1e-5 / 1.4e-5 | 1.1e-3 / 1.5e-3 |
+| first velocity (t = 1) | 1.2e-6 | 3.0e-4 |
+| final 50-action chunk | 5e-6 | 9e-4 |
+
+PaliGemma's tokenizer through the `tokenizers` library gives the same ids as LeRobot's
+(`<bos>` + text + newline, padded to 48). serve_check with pi0 (two cameras, six SO-101 joints, real
+gRPC): served chunk = model + safety limits exactly, hold works, PASS.
+
+Speed on the M2 Max, one chunk of 50 actions, two cameras: **float32 661 ms** (peak memory 13.8 GB),
+float16 839 ms, bfloat16 864 ms (19.4 GB: the float32 file is converted at load), so pi0 defaults to
+float32 (SmolVLA stays float16). Three cameras 943 ms. Gemma 2B over the 560-token prefix is about
+430 ms of it and runs at roughly a third of the GPU's peak; 10 expert steps are 16 ms each. With
+LeRobot's client asking for a new chunk when half the queue is left (25 actions = 0.83 s at 30 Hz)
+this is just inside the budget; `--chunk_size_threshold=0.7` gives more headroom. Missing cameras
+are skipped (identical result: LeRobot masks them). Not in the desktop app yet (its model list is
+SmolVLA's); not run on a real arm.
+
 ## Next
 
 - First run on a real SO-101 arm in the lab.

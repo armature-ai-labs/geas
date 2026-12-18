@@ -13,6 +13,9 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   status and latency log; `--hold-file` holds the arm at its observed position. Desktop app: limits in
   Serve setup, a Hold the arm button, and the robot client command sets the arm's own
   `max_relative_target` as a second layer.
+- `geas serve` runs pi0 (preview): MLX port of LeRobot 0.6.1's pi0, checked stage by stage against
+  its PyTorch model (final chunk within 5e-6 in float32), 661 ms per two-camera chunk on an M2 Max;
+  `python -m geas_vla.pi0_check`. `--dtype` now defaults per model (SmolVLA float16, pi0 float32).
 - Training on several Macs: `geas train --hosts a,b [--sync exact|light]` (or `--procs N` on one Mac)
   runs one trainer per Mac with MLX's ring backend; `geas cluster check` checks the Macs and measures
   the link (docs/multi-mac.md).

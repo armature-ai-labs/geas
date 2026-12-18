@@ -120,3 +120,39 @@ Standard mjlab on an RTX PRO 6000 vs our Rust env on the same GPU box and on an 
 motors. Rust env + GPU learner: 0.80 s per iteration vs 0.98 s for the standard pipeline; M2 Max:
 2.0 to 2.1 s. Policy quality is comparable in the replica's own simulator. Full table:
 [docs/six-run-benchmark.md](docs/six-run-benchmark.md).
+
+
+## MuJoCo-MLX-Metal on our duck model (18 Dec 2026, M2 Max)
+
+The Python MuJoCo-MLX package behind MuJoCo-MLX-Cpp's 73K steps/s headline
+(arghyasur1991/MuJoCo-MLX) is no longer on GitHub, so that figure cannot be reproduced. Instead:
+Tom-Michiels/MuJoCo-MLX-Metal (34e3ae3, Apache-2.0), a fused Metal fork that reports 7.43M microDuck
+physics steps/s at 8,192 robots on an M4 Max (its own model, 2 ms timestep, 10 substeps). Built in
+`bench/MuJoCo-MLX-Metal` against MLX 0.32.5 and MuJoCo 3.17 with a local patch (array member
+initialisers and `fast::` names for this MLX, `.mjb` loading). Our training model as Geas simulates
+it was written with `GEAS_SAVE_MODEL` (5 ms timestep, 10 Newton iterations, collision setup, servo
+edits); its fused kernel needs the Euler integrator, so the copy uses Euler (identical here: no joint
+damping, torque motors). Both from fallen robots, 4 physics substeps per control step:
+
+| Robots | Geas (full_check, v4 step) | MuJoCo-MLX-Metal (fused) |
+|---|---|---|
+| 4,096 | 1.09M physics steps/s | 0.56M |
+| 8,192 | 1.15M | 0.94M |
+| 16,384 | 1.24M | 1.19M |
+
+(Their run includes the 4 mesh-mesh self-collision pairs, which Geas runs in a separate kernel not
+in this figure, about +8% in training; their bench flagged the runs as slightly contended.) On the
+same Mac and model the two engines are level at 16,384 robots and Geas is about 2x faster at 4,096.
+Their 7.43M figure is for different settings on an M4 Max. Without the fused path (any non-Euler
+model) the same library runs about 6,000 steps/s.
+
+Training step on Geas GPU physics (python/profile_step.py, MLX policy, 24-step rollout), same day:
+
+| Robots | ms per control step | robot-steps per second |
+|---|---|---|
+| 4,096 | 24.9 | 164,000 |
+| 8,192 | 41.0 | 200,000 |
+| 16,384 | 64.2 | 255,000 |
+
+The 17 Dec profile's 125 ms at 16,384 (a 2x slowdown) does not reproduce; it was most likely
+measured while another GPU job ran. 16,384 robots is now the most efficient size (1.55x 4,096).
