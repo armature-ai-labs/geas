@@ -215,3 +215,31 @@ Run `runs/2026-12-18_standup-roll2_hd1910_4096_gpuphys` (`configs/hd1910-standup
 | 4500 | Geas CPU env | 100%, 0.32 s | 100%, 0.44 s | 100%, 0.18 s | 100% |
 
 Self contact (64 robots x 20 s): 0.40% of robot-ticks, deepest 9.3 mm, mostly a hip against the other foot while rolling. The earlier CPU-physics get-up policy (model_14999) measures 0.31% and 9.3 mm on the same probe. Duck package: `model_6000-standup-roll2-duck.zip`.
+
+## 19 Dec 2026: pi0.5 in Rust on ggml (geas-vla) against PyTorch
+
+`lerobot/pi05_base` converted with QVAC's `convert_pi05_to_gguf.py`; same fixed inputs for both sides
+(3 cameras 224x224 in [-1, 1], 64 of 200 token ids valid, unit Gaussian noise, 10 Euler steps,
+seed 0). Reference: LeRobot 0.6.1 `PI05Pytorch`, float32 on CPU, prefix built with its own
+`embed_prefix`. Checked with `python/geas_vla/pi05_parity.py diff` (cosine over every value).
+
+| Stage | f16 GGUF (6.9 GB) | q_aggressive GGUF (3.9 GB) |
+|---|---|---|
+| Vision tower (3 x 256 x 2048) | 1.000000 | 0.999577 |
+| Token embeddings | 1.000000 | 0.999972 |
+| K cache, all 18 layers (worst layer) | 0.999999 (0.999998) | 0.993773 (0.987836) |
+| V cache, all 18 layers | 0.999997 | 0.977005 |
+| Velocity at the first step | 1.000000 | 0.999997 |
+| Final 50 x 32 action chunk | **1.000000** (max abs 6.8e-4) | **0.999671** (max abs 2.9e-2) |
+
+The port matches PyTorch at full precision. The compressed file's intermediate gaps come from its
+Q5/Q8 weights; its final actions stay above 0.999, as QVAC reports for that profile.
+
+Latency on the M2 Max, Metal, warm (mean of 6 calls):
+
+| Cameras | f16 | q_aggressive | For comparison |
+|---|---|---|---|
+| 3 | 933 ms (vision 231, prefill 521, 10 steps 181) | 986 ms | |
+| 2 | 675 ms | 636 ms | MLX pi0 fp32, 2 cameras: 685 ms |
+
+One Rust binary and a model file; no Python at inference time.

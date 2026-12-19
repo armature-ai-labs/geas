@@ -38,7 +38,6 @@ def ref(ckpt: Path, inp: Path, out: Path):
     import torch
     import torch.nn.functional as F
     from lerobot.policies.pi05.modeling_pi05 import PI05Policy, create_sinusoidal_pos_embedding, make_att_2d_masks
-    from lerobot.utils.constants import OPENPI_ATTENTION_MASK_VALUE
     import copy
 
     torch.manual_seed(0)
@@ -55,19 +54,20 @@ def ref(ckpt: Path, inp: Path, out: Path):
     noise = torch.from_numpy(np.fromfile(inp / "noise.f32", np.float32).reshape(HORIZON, ADIM))[None]
 
     with torch.no_grad():
-        feats = [pawe.embed_image(torch.from_numpy(images[i])[None]) for i in range(CAMS)]
-        lang = pawe.embed_language_tokens(tokens)
-        lang = lang * math.sqrt(lang.shape[-1])
-        embs = torch.cat([*feats, lang], 1)
-        pad = torch.cat([torch.ones(1, f.shape[1], dtype=torch.bool) for f in feats] + [mask], 1)
-        att2d = make_att_2d_masks(pad, torch.zeros_like(pad))
+        # Exactly as PI05Pytorch.sample_actions builds the prefix (the embedding layer already
+        # scales tokens by sqrt(hidden); images are not scaled).
+        from lerobot.policies.pi05.modeling_pi05 import prepare_attention_masks_4d
+        imgs = [torch.from_numpy(images[i])[None] for i in range(CAMS)]
+        img_masks = [torch.ones(1, dtype=torch.bool) for _ in range(CAMS)]
+        embs, pad, att = m.embed_prefix(imgs, img_masks, tokens, mask)
+        att4 = prepare_attention_masks_4d(make_att_2d_masks(pad, att))
         pos = torch.cumsum(pad, 1) - 1
-        att4 = torch.where(att2d[:, None], torch.zeros(1), torch.tensor(OPENPI_ATTENTION_MASK_VALUE, dtype=torch.float32))
         _, pkv = pawe.forward(attention_mask=att4, position_ids=pos, past_key_values=None, inputs_embeds=[embs, None], use_cache=True)
 
+        n_img = embs.shape[1] - tokens.shape[1]
         valid = int(pad.sum())  # images + valid tokens; the pads sit at the end and are masked out
-        np.concatenate([f[0].numpy() for f in feats]).astype(np.float32).tofile(out / "vision.f32")
-        lang[0, :VALID].numpy().astype(np.float32).tofile(out / "lang.f32")
+        embs[0, :n_img].numpy().astype(np.float32).tofile(out / "vision.f32")
+        embs[0, n_img:n_img + VALID].numpy().astype(np.float32).tofile(out / "lang.f32")
         ks = np.stack([pkv.layers[i].keys[0, 0, :valid].numpy() for i in range(len(pkv.layers))])
         vs = np.stack([pkv.layers[i].values[0, 0, :valid].numpy() for i in range(len(pkv.layers))])
         ks.astype(np.float32).tofile(out / "keys.f32")

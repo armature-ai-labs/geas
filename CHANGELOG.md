@@ -15,6 +15,9 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   `--minibatches N` in python/mlx_ppo.py restore the old behaviour.
 
 ### Added
+- crates/geas-vla: pi0.5 in Rust on ggml, following QVAC's vla-ggml (Apache-2.0). Matches LeRobot's
+  PyTorch pi0.5 at every stage (final actions cosine 1.000000 at f16); 675 ms per action chunk with 2
+  cameras on an M2 Max (Metal). `pi05_check` and python/geas_vla/pi05_parity.py run the comparison.
 - crates/geas-ggml-sys: Rust bindings to ggml 1.3.0 (MIT, pinned as a git submodule), built from
   source with Metal on macOS and optional CUDA or Vulkan. The base for `geas-vla`, robot models
   (pi0.5, SmolVLA, GR00T N1.7, MolmoAct2, Diffusion Policy) written in Rust on ggml. Every ggml call
