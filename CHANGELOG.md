@@ -15,6 +15,10 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   `--minibatches N` in python/mlx_ppo.py restore the old behaviour.
 
 ### Added
+- crates/geas-ggml-sys: Rust bindings to ggml 1.3.0 (MIT, pinned as a git submodule), built from
+  source with Metal on macOS and optional CUDA or Vulkan. The base for `geas-vla`, robot models
+  (pi0.5, SmolVLA, GR00T N1.7, MolmoAct2, Diffusion Policy) written in Rust on ggml. Every ggml call
+  those models need is bound. Clone with `--recurse-submodules`, or run `git submodule update --init`.
 - scripts/detach.py: start a long job in its own session, so closing the shell or remote session
   that started it does not end it.
 

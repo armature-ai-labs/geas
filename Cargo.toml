@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/geas-bench", "crates/geas-cli", "crates/geas-core", "crates/geas-gpu"]
+members = ["crates/geas-bench", "crates/geas-cli", "crates/geas-core", "crates/geas-ggml-sys", "crates/geas-gpu"]
 
 [profile.release]
 opt-level = 3

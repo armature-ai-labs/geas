@@ -12,6 +12,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Portable ggml builds (geas-ggml-sys); local builds tune for the host CPU.
+  GEAS_GGML_NATIVE: "0"
   # Robot models and HD-1910 servo parameters come from the microDuck replica, pinned.
   REPLICA_REPO: fanhao375/microduck-replica
   REPLICA_SHA: 034bb0c9a12cd82867e8a00a6d3684e001b37814
@@ -27,6 +29,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: true
 
       - name: Fetch the microDuck replica (pinned)
         uses: actions/checkout@v5
