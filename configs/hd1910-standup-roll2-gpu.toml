@@ -1,0 +1,13 @@
+name = "HD-1910 get-up, roll then kneel, GPU physics"
+notes = "The XL330 roll-then-kneel task (progress-only shaping: roll to a side, tuck the legs, kneel, stand) on the HD-1910 duck, trained on Geas GPU physics. Score it on CPU MuJoCo with python/eval_standup.py before packaging."
+
+[train]
+task = "standup-roll2"
+motor = "hd1910"
+learner = "mlx"
+physics = "gpu"
+envs = 4096
+iters = 6000
+seed = 42
+lr = 0.001
+save_interval = 250

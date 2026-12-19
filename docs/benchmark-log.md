@@ -203,3 +203,15 @@ gain either, since throughput per robot-step is only 1.55x and each iteration is
 Same day, with the GPU free: the desktop app's serve round trip test passes (SmolVLA); pi0 float32
 two-camera chunk 685 ms (689 ms with the task padding dropped: no measurable gain), three cameras
 about 950 ms.
+
+## 19 Dec 2026: get-up (roll then kneel) on GPU physics, HD-1910
+
+Run `runs/2026-12-18_standup-roll2_hd1910_4096_gpuphys` (`configs/hd1910-standup-roll2-gpu.toml`): 4,096 robots, 6,000 iterations, 9,615 s (2 h 40 min) on the M2 Max. Scored with `python/eval_standup.py`, 256 robots per start pose, 6 s.
+
+| Checkpoint | Sim | Face down | Face up | Sitting | Standing |
+|---|---|---|---|---|---|
+| 6000 | Geas CPU env | 100%, 0.34 s | 100%, 0.42 s | 100%, 0.18 s | 100% |
+| 6000 | MuJoCo replica | 100%, 0.34 s | 100%, 0.43 s | 100%, 0.19 s | 100% |
+| 4500 | Geas CPU env | 100%, 0.32 s | 100%, 0.44 s | 100%, 0.18 s | 100% |
+
+Self contact (64 robots x 20 s): 0.40% of robot-ticks, deepest 9.3 mm, mostly a hip against the other foot while rolling. The CPU-physics get-up policy now on the duck (model_14999) measures 0.31% and 9.3 mm on the same probe. Duck package: `model_6000-standup-roll2-duck.zip`.
