@@ -21,7 +21,8 @@ fn reference(a: &[f32], b: &[f32]) -> Vec<f32> {
     c
 }
 
-unsafe fn run(backend: ggml_backend_t) -> Vec<f32> {
+/// None when the backend cannot run the op (e.g. the paravirtual GPU on CI Macs).
+unsafe fn run(backend: ggml_backend_t) -> Option<Vec<f32>> {
     let params = ggml_init_params { mem_size: ggml_tensor_overhead() * 8 + ggml_graph_overhead(), mem_buffer: null_mut(), no_alloc: true };
     let ctx = ggml_init(params);
     let ta = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, M);
@@ -29,6 +30,10 @@ unsafe fn run(backend: ggml_backend_t) -> Vec<f32> {
     let tc = ggml_mul_mat(ctx, ta, tb);
     let gf = ggml_new_graph(ctx);
     ggml_build_forward_expand(gf, tc);
+    if !ggml_backend_supports_op(backend, tc) {
+        ggml_free(ctx);
+        return None;
+    }
     let buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
     assert!(!buf.is_null());
     let (a, b) = inputs();
@@ -39,7 +44,7 @@ unsafe fn run(backend: ggml_backend_t) -> Vec<f32> {
     ggml_backend_tensor_get(tc, out.as_mut_ptr().cast(), 0, ggml_nbytes(tc));
     ggml_backend_buffer_free(buf);
     ggml_free(ctx);
-    out
+    Some(out)
 }
 
 fn max_err(x: &[f32], y: &[f32]) -> f32 { x.iter().zip(y).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max) }
@@ -50,7 +55,7 @@ fn matmul_matches_on_cpu_and_gpu() {
     let want = reference(&a, &b);
     unsafe {
         let cpu = ggml_backend_cpu_init();
-        let got = run(cpu);
+        let got = run(cpu).expect("CPU must run mul_mat");
         eprintln!("cpu ({}): max abs error {:.2e}", std::ffi::CStr::from_ptr(ggml_backend_name(cpu)).to_string_lossy(), max_err(&got, &want));
         assert!(max_err(&got, &want) < 1e-3);
         ggml_backend_free(cpu);
@@ -59,10 +64,15 @@ fn matmul_matches_on_cpu_and_gpu() {
         if gpu.is_null() {
             eprintln!("no GPU backend in this build");
         } else {
-            let got = run(gpu);
-            let e = max_err(&got, &want);
-            eprintln!("gpu ({}): max abs error {:.2e}", std::ffi::CStr::from_ptr(ggml_backend_name(gpu)).to_string_lossy(), e);
-            assert!(e < 5e-2, "GPU result differs: {e}");
+            let name = std::ffi::CStr::from_ptr(ggml_backend_name(gpu)).to_string_lossy().into_owned();
+            match run(gpu) {
+                Some(got) => {
+                    let e = max_err(&got, &want);
+                    eprintln!("gpu ({name}): max abs error {e:.2e}");
+                    assert!(e < 5e-2, "GPU result differs: {e}");
+                }
+                None => eprintln!("gpu ({name}) cannot run mul_mat here; skipped"),
+            }
             ggml_backend_free(gpu);
         }
     }
