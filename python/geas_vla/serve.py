@@ -98,10 +98,14 @@ class Models:
                 from geas_vla.pi0 import Pi0
 
                 self.cache[key] = Pi0.load(key, dtype=self.dtype or "float32")
+            elif kind == "pi05":
+                from geas_vla.pi05 import Pi05
+
+                self.cache[key] = Pi05.load(key)  # Rust on ggml (geas-vla); dtype is fixed by the GGUF
             elif kind == "smolvla":
                 self.cache[key] = SmolVLA.load(key, dtype=self.dtype or "float16", fuse=True)
             else:
-                raise ValueError(f"{key} is a {kind!r} checkpoint; geas serve runs smolvla and pi0")
+                raise ValueError(f"{key} is a {kind!r} checkpoint; geas serve runs smolvla, pi0 and pi05")
             self.cache[key].kind = kind
             LOG.info("loaded %s (%s) in %.1f s", key, self.dtype, time.perf_counter() - t0)
         return self.cache[key]
@@ -192,8 +196,8 @@ class GeasPolicyServer(services_pb2_grpc.AsyncInferenceServicer):
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"bad policy instructions: {e}")
         if not isinstance(spec, RemotePolicyConfig):
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"expected RemotePolicyConfig, got {type(spec).__name__}")
-        if spec.policy_type not in ("smolvla", "pi0"):
-            context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"geas serve runs smolvla and pi0, not {spec.policy_type!r}")
+        if spec.policy_type not in ("smolvla", "pi0", "pi05"):
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"geas serve runs smolvla, pi0 and pi05, not {spec.policy_type!r}")
         try:
             with self.infer_lock:
                 policy = self.models.get(spec.pretrained_name_or_path)

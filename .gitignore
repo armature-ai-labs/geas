@@ -15,3 +15,6 @@ target-ci/
 apps/geas-desktop/src-tauri/target/
 apps/geas-desktop/src-tauri/gen/
 .venv-serve/
+
+# Built by scripts/build-native.sh
+python/geas_vla/geas_vla_native.abi3.so

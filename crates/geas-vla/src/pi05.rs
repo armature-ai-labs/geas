@@ -56,6 +56,10 @@ pub struct Pi05 {
     time_in_w: T, time_in_b: T, time_out_w: T, time_out_b: T,
 }
 
+// The model owns its ggml contexts, buffers and backends outright; moving it to another thread is
+// fine. It is not Sync: run one inference at a time (callers lock).
+unsafe impl Send for Pi05 {}
+
 /// Timings of one call, in milliseconds.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Timing { pub vision_ms: f64, pub prefill_ms: f64, pub ode_ms: f64, pub total_ms: f64 }

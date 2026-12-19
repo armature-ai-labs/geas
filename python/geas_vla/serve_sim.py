@@ -26,7 +26,7 @@ def main():
     ap.add_argument("--address", default="127.0.0.1:8080")
     ap.add_argument("--model", required=True, help="what the client asks the server to run (name or path)")
     ap.add_argument("--cameras", default="front,wrist")
-    ap.add_argument("--policy-type", default="smolvla", choices=["smolvla", "pi0"])
+    ap.add_argument("--policy-type", default="smolvla", choices=["smolvla", "pi0", "pi05"])
     ap.add_argument("--seconds", type=float, default=30)
     ap.add_argument("--fps", type=int, default=30)
     ap.add_argument("--task", default="Pick up the red cube and place it in the box")

@@ -72,7 +72,7 @@ enum Cmd {
         #[arg(long)]
         no_setup: bool,
     },
-    /// Serve SmolVLA to LeRobot robot clients (async inference over gRPC), inference on MLX.
+    /// Serve SmolVLA, pi0 (MLX) or pi0.5 (Rust on ggml) to LeRobot robot clients (async inference over gRPC).
     /// Options go to the server: geas serve --model <folder or HF id> [--port 8080] [--dtype ...]
     #[command(disable_help_flag = true)]
     Serve {

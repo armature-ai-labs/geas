@@ -1,0 +1,24 @@
+[package]
+name = "geas-vla-py"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Python module (_native) exposing geas-vla to geas serve"
+publish = false
+
+[lib]
+name = "geas_vla_native"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[features]
+cuda = ["geas-vla/cuda"]
+vulkan = ["geas-vla/vulkan"]
+
+[dependencies]
+geas-vla = { path = "../geas-vla" }
+pyo3 = { version = "0.25", features = ["extension-module", "abi3-py39"] }
+
+[build-dependencies]
+pyo3-build-config = "0.25"

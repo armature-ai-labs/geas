@@ -605,7 +605,16 @@ fn serve_models() -> Value {
     }
     for r in roots {
         if let Ok(rd) = fs::read_dir(&r) {
-            dirs.extend(rd.flatten().map(|e| (e.path(), None)));
+            for e in rd.flatten() {
+                let p = e.path();
+                // A model folder, or a folder of model folders (models/pi05/base).
+                if !p.join("config.json").is_file() {
+                    if let Ok(sub) = fs::read_dir(&p) {
+                        dirs.extend(sub.flatten().map(|s| (s.path(), None)));
+                    }
+                }
+                dirs.push((p, None));
+            }
         }
     }
     if let Ok(rd) = fs::read_dir(home().join(".cache/huggingface/hub")) {
@@ -626,7 +635,11 @@ fn serve_models() -> Value {
         let Ok(t) = fs::read_to_string(d.join("config.json")) else { continue };
         let Ok(c) = serde_json::from_str::<Value>(&t) else { continue };
         let kind = c["type"].as_str().unwrap_or("");
-        if !["smolvla", "pi0"].contains(&kind) || !d.join("model.safetensors").is_file() {
+        if !["smolvla", "pi0", "pi05"].contains(&kind) || !d.join("model.safetensors").is_file() {
+            continue;
+        }
+        // pi0.5 runs in Rust on ggml from a converted GGUF: list it only when one is there.
+        if kind == "pi05" && pi05_gguf(&d).is_none() {
             continue;
         }
         let real = d.canonicalize().unwrap_or(d.clone());
@@ -641,7 +654,11 @@ fn serve_models() -> Value {
             .collect();
         let size = fs::metadata(real.join("model.safetensors")).map(|m| m.len()).unwrap_or(0);
         out.push(json!({
-            "name": hf.clone().unwrap_or_else(|| d.file_name().unwrap_or_default().to_string_lossy().to_string()),
+            "name": hf.clone().unwrap_or_else(|| {
+                let n = d.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let parent = d.parent().and_then(|p| p.file_name()).map(|p| p.to_string_lossy().to_string());
+                match parent { Some(p) if p != "models" => format!("{p}/{n}"), _ => n }
+            }),
             "path": real, "hf": hf.is_some(), "cameras": cams, "kind": kind,
             "joints": feats.get("observation.state").and_then(|f| f["shape"][0].as_u64()),
             "actions": c["output_features"]["action"]["shape"][0], "chunk": c["chunk_size"],
@@ -649,6 +666,22 @@ fn serve_models() -> Value {
         }));
     }
     Value::Array(out)
+}
+
+/// The GGUF that `geas serve` would use for a pi0.5 checkpoint (same order as python/geas_vla/pi05.py).
+fn pi05_gguf(ck: &Path) -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("GEAS_PI05_GGUF") {
+        return Some(PathBuf::from(p));
+    }
+    for dir in [ck.to_path_buf(), ck.join("gguf"), ck.parent().map(|p| p.join("gguf")).unwrap_or_default()] {
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "gguf")).collect();
+        files.sort();
+        if let Some(f) = files.iter().find(|f| f.to_string_lossy().contains("f16")).or(files.first()) {
+            return Some(f.clone());
+        }
+    }
+    None
 }
 
 /// Is the serve environment set up (.venv-serve with LeRobot and MLX)?
@@ -868,7 +901,7 @@ fn serve_sim(seconds: u32) -> Result<(), String> {
     let child = Command::new(py)
         .args(["-m", "geas_vla.serve_sim", "--address", &format!("127.0.0.1:{}", set["port"].as_u64().unwrap_or(8080))])
         .arg("--model").arg(set["model"].as_str().unwrap_or_default())
-        .args(["--policy-type", if set["kind"].as_str() == Some("pi0") { "pi0" } else { "smolvla" }])
+        .args(["--policy-type", match set["kind"].as_str() { Some("pi0") => "pi0", Some("pi05") => "pi05", _ => "smolvla" }])
         .args(["--cameras", &cams.join(","), "--seconds", &seconds.clamp(5, 600).to_string(), "--fps", &set["fps"].as_u64().unwrap_or(30).to_string()])
         .current_dir(workspace().join("python")).stdin(Stdio::null()).stdout(log).stderr(err).process_group(0)
         .spawn().map_err(|e| e.to_string())?;
@@ -879,6 +912,24 @@ fn serve_sim(seconds: u32) -> Result<(), String> {
 #[cfg(test)]
 mod serve_tests {
     use super::*;
+
+    /// A pi0.5 checkpoint is listed only with a GGUF next to it (models/<name>/gguf), under <name>/base.
+    #[test]
+    fn lists_pi05_only_with_gguf() {
+        let root = std::env::temp_dir().join(format!("geas-pi05-list-{}", std::process::id()));
+        let ck = root.join("pi05x/base");
+        fs::create_dir_all(&ck).unwrap();
+        fs::write(ck.join("config.json"), r#"{"type":"pi05","chunk_size":50,"input_features":{"observation.images.base_0_rgb":{"type":"VISUAL","shape":[3,224,224]},"observation.state":{"type":"STATE","shape":[32]}},"output_features":{"action":{"type":"ACTION","shape":[32]}}}"#).unwrap();
+        fs::write(ck.join("model.safetensors"), b"").unwrap();
+        std::env::set_var("GEAS_MODELS", &root);
+        let has = || serve_models().as_array().unwrap().iter().any(|m| m["name"] == "pi05x/base" && m["kind"] == "pi05");
+        assert!(!has(), "listed without a GGUF");
+        fs::create_dir_all(root.join("pi05x/gguf")).unwrap();
+        fs::write(root.join("pi05x/gguf/pi05x-f16.gguf"), b"").unwrap();
+        assert!(has(), "not listed with a GGUF");
+        assert_eq!(pi05_gguf(&ck).unwrap().file_name().unwrap(), "pi05x-f16.gguf");
+        let _ = fs::remove_dir_all(&root);
+    }
 
     /// Real server, real simulated arm, through the app's own commands. Needs the workspace's
     /// .venv-serve and models/smolvla_base: GEAS_WORKSPACE=<workspace> cargo test --release -- --ignored

@@ -15,6 +15,11 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   `--minibatches N` in python/mlx_ppo.py restore the old behaviour.
 
 ### Added
+- `geas serve` runs pi0.5 (LeRobot `pi05` checkpoints) through geas-vla, via the Python module
+  built by scripts/build-native.sh (setup.sh --serve builds it from a source checkout). Prompt tokens
+  match LeRobot's pi0.5 preprocessor; 591 ms median per 50-action chunk with two cameras on an M2 Max,
+  598 ms as the client sees it. The model file is a GGUF next to the checkpoint (`<ckpt>/gguf`,
+  `../gguf`) or `GEAS_PI05_GGUF`. The desktop app's Serve screen lists pi0.5 checkpoints that have one.
 - crates/geas-vla: pi0.5 in Rust on ggml, following QVAC's vla-ggml (Apache-2.0). Matches LeRobot's
   PyTorch pi0.5 at every stage (final actions cosine 1.000000 at f16); 675 ms per action chunk with 2
   cameras on an M2 Max (Metal). `pi05_check` and python/geas_vla/pi05_parity.py run the comparison.

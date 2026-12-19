@@ -429,8 +429,10 @@ const PRECS = {
     ["bfloat16", "bf16", "", 864, "1.4%"],
   ],
 };
-const TARGET = { smolvla: 150, pi0: 800 }; // ms per chunk; pi0 fits LeRobot's ~0.83 s window at 30 Hz
-const KIND = { smolvla: "SmolVLA", pi0: "pi0" };
+// pi0.5 (19 Dec 2026): Rust on ggml from a GGUF; precision is set by the file (f16 matches PyTorch).
+PRECS.pi05 = [["float32", "GGUF", "Rust on ggml", 591, "0"]];
+const TARGET = { smolvla: 150, pi0: 800, pi05: 800 }; // ms per chunk; pi0 fits LeRobot's ~0.83 s window at 30 Hz
+const KIND = { smolvla: "SmolVLA", pi0: "pi0", pi05: "pi0.5" };
 const srv = { model: null, dtype: "float16", fps: 30, port: 8080, remote: false, cams: {}, task: "", armPort: "", armId: "",
   limits: true, maxSpeed: 180, maxJump: 20, leadPort: "", leadId: "", dataset: "so101_demos", episodes: 50, epSeconds: 30 };
 const base = (p) => String(p || "").split("/").filter(Boolean).pop() || "";
@@ -475,7 +477,7 @@ async function viewServeSetup(last) {
       <div class="grow" style="display:flex;flex-direction:column;gap:20px">
         <section class="panel" style="display:flex;flex-direction:column;gap:12px"><h2 style="margin:0">1 · Model</h2>
           ${models.length ? `<div class="pick" style="grid-template-columns:1fr">${models.map((x) => `<button type="button" class="card${x.path === srv.model ? " on" : ""}" aria-pressed="${x.path === srv.model}" data-model="${esc(x.path)}">
-            <b>${esc(x.name)}</b><span class="sub">${KIND[x.kind] || x.kind} · ${x.cameras.length} camera input${x.cameras.length === 1 ? "" : "s"} (${esc(x.cameras.join(", "))}) · ${x.kind === "pi0" && x.joints === 32 ? "up to 32" : (x.joints ?? "?")} joints · ${x.chunk ?? "?"} actions per chunk</span>
+            <b>${esc(x.name)}</b><span class="sub">${KIND[x.kind] || x.kind} · ${x.cameras.length} camera input${x.cameras.length === 1 ? "" : "s"} (${esc(x.cameras.join(", "))}) · ${(x.kind === "pi0" || x.kind === "pi05") && x.joints === 32 ? "up to 32" : (x.joints ?? "?")} joints · ${x.chunk ?? "?"} actions per chunk</span>
             <span class="meta">${esc(x.path)} · ${n0(x.size_mb)} MB</span></button>`).join("")}</div>`
             : `<div class="empty" style="padding:16px;text-align:left">No SmolVLA or pi0 checkpoints found. Put one in a <b>models/</b> folder next to the workspace (for example <b>smolvla_base</b> or <b>pi0_base</b> from Hugging Face: lerobot/smolvla_base, lerobot/pi0_base), or give its folder below.</div>`}
           <label class="f">Or a checkpoint folder on this Mac<input id="mpath" type="text" spellcheck="false" placeholder="~/models/my_so101_policy"></label>
@@ -568,7 +570,7 @@ function serveCommand(s) {
     `  --robot.max_relative_target=${set.limits === false ? 20 : Math.max(1, Math.round(Math.max(set.max_jump || 20, (set.max_speed || 180) / (set.fps || 30))))} \\`,
     `  --task="${(srv.task || st.task || "[WHAT THE ARM SHOULD DO]").replace(/"/g, "'")}" \\`,
     `  --policy_type=${set.kind || "smolvla"} --pretrained_name_or_path="${String(set.model || "").replace(/"/g, '\\"')}" \\`,
-    ...(set.kind === "pi0" ? ["  --chunk_size_threshold=0.7 \\"] : []),
+    ...(set.kind === "pi0" || set.kind === "pi05" ? ["  --chunk_size_threshold=0.7 \\"] : []),
     `  --actions_per_chunk=${st.chunk || 50} --fps=${set.fps || 30}`,
   ].join("\n");
 }

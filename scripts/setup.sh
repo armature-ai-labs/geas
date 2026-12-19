@@ -55,6 +55,11 @@ if [ "$SERVE" = 1 ]; then
   say "geas serve environment (.venv-serve)"
   [ -x .venv-serve/bin/python ] || uv venv -q .venv-serve --python 3.12
   uv pip install -q --python .venv-serve/bin/python "lerobot[async]==0.6.1" "mlx==0.32.5" tokenizers huggingface_hub safetensors
+  # pi0.5 runs in Rust (crates/geas-vla); build its Python module when there is a source checkout.
+  if [ -d crates/geas-vla-py ] && command -v cargo >/dev/null; then
+    say "pi0.5 module (Rust on ggml)"
+    PYO3_PYTHON="$PWD/.venv-serve/bin/python" scripts/build-native.sh
+  fi
 fi
 
 say "geas doctor"
