@@ -1,0 +1,15 @@
+[package]
+name = "geas-vla"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Robot models (vision-language-action) in Rust on ggml: pi0.5 first, then SmolVLA, GR00T N1.7, MolmoAct2, Diffusion Policy"
+repository = "https://github.com/armature-ai-labs/geas"
+publish = false
+
+[features]
+cuda = ["geas-ggml-sys/cuda"]
+vulkan = ["geas-ggml-sys/vulkan"]
+
+[dependencies]
+geas-ggml-sys = { path = "../geas-ggml-sys" }
