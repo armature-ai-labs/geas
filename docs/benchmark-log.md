@@ -214,4 +214,4 @@ Run `runs/2026-12-18_standup-roll2_hd1910_4096_gpuphys` (`configs/hd1910-standup
 | 6000 | MuJoCo replica | 100%, 0.34 s | 100%, 0.43 s | 100%, 0.19 s | 100% |
 | 4500 | Geas CPU env | 100%, 0.32 s | 100%, 0.44 s | 100%, 0.18 s | 100% |
 
-Self contact (64 robots x 20 s): 0.40% of robot-ticks, deepest 9.3 mm, mostly a hip against the other foot while rolling. The CPU-physics get-up policy now on the duck (model_14999) measures 0.31% and 9.3 mm on the same probe. Duck package: `model_6000-standup-roll2-duck.zip`.
+Self contact (64 robots x 20 s): 0.40% of robot-ticks, deepest 9.3 mm, mostly a hip against the other foot while rolling. The earlier CPU-physics get-up policy (model_14999) measures 0.31% and 9.3 mm on the same probe. Duck package: `model_6000-standup-roll2-duck.zip`.
