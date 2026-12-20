@@ -30,12 +30,19 @@ brew install --cask armature-ai-labs/tap/geas     # the desktop app (macOS)
 3. Open the .dmg and drag Geas to Applications. Releases from 0.1.2 on are signed and notarised,
    so it opens normally. (Older or self-built copies: open once, then System Settings > Privacy &
    Security > Open Anyway.)
-4. In the app, Setup asks for the workspace folder: paste the path of the folder from step 2.
+4. In the app, open Train: it asks for the workspace folder once. Paste the path of the folder from step 2.
 
 ## Linux (x86-64)
 
 Same workspace bundle, `geas-<version>-linux-x86_64.tar.gz`, then `scripts/setup.sh`. Training uses
-CPU physics with the PyTorch learner (CUDA if present). There is no Linux desktop app yet.
+CPU physics with the PyTorch learner (CUDA if present). The desktop app for Linux is
+`Geas-<version>-linux-x86_64.AppImage` (or the `.deb`).
+
+## Windows
+
+`Geas-<version>-windows-x64.msi` (or `-setup.exe`) installs the desktop app: robots, model routing
+and logs. It is not code-signed yet: choose More info, then Run anyway. Training and serving need
+the `geas` CLI, which runs on macOS and Linux.
 
 ## From source
 

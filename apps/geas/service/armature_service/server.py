@@ -62,7 +62,10 @@ def make_app(data_dir, ui_dir, token=None, port=0, lan=False, updates=None, chan
     log = Logbook(data_dir / "studio-log.jsonl")
     settings = Settings(data_dir / "settings.json")
     updates = updates or versions.UpdateChecker()
-    changelog = Path(changelog) if changelog else Path(ui_dir).resolve().parent / "CHANGELOG.md"
+    # Bundled: CHANGELOG.md next to ui/. From a checkout: the repo's CHANGELOG.md, two folders above apps/geas.
+    here = Path(ui_dir).resolve().parent
+    changelog = Path(changelog) if changelog else next(
+        (p for p in (here / "CHANGELOG.md", here.parent.parent / "CHANGELOG.md") if p.is_file()), here / "CHANGELOG.md")
     estop = EStop(log)
     ducks = Ducks(data_dir / "ducks.json", log)
     sockets = set()

@@ -129,12 +129,12 @@ fn app_info() -> serde_json::Value {
     serde_json::json!({ "version": env!("CARGO_PKG_VERSION"), "commit": option_env!("ARMATURE_COMMIT") })
 }
 
-/// Open Armature Studio's releases page in the default browser: one release by its tag, or the list. Only this
+/// Open Geas's releases page in the default browser: one release by its tag, or the list. Only this
 /// repository's own page, built here; the page never hands over a URL.
 #[tauri::command]
 fn open_releases(app: AppHandle, tag: Option<String>) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    const RELEASES: &str = "https://github.com/armature-ai-labs/armature-studio/releases";
+    const RELEASES: &str = "https://github.com/armature-ai-labs/geas/releases";
     let url = match tag {
         Some(t) if valid_tag(&t) => format!("{RELEASES}/tag/{t}"),
         Some(_) => return Err("Not a release tag".into()),

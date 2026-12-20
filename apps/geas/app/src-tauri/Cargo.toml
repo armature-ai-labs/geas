@@ -1,11 +1,11 @@
 [package]
 name = "armature-studio"
-version = "0.3.0"
+version = "0.1.3"
 description = "Armature Studio: one app for every robot and arm"
 edition = "2021"
 publish = false
 
-# Its own Cargo workspace inside the Geas repo, like apps/geas-desktop.
+# Its own Cargo workspace inside the Geas repo.
 [workspace]
 
 [build-dependencies]

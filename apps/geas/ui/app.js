@@ -67,7 +67,7 @@ const CHANNEL = { release: 'Release', 'pre-release': 'Pre-release', development:
 function openRelease(update, releasesUrl) {
   const tag = update?.tag || null;
   if (tauri) return tauri.invoke('open_releases', { tag }).catch(() => {});
-  window.open(update?.url || releasesUrl || 'https://github.com/armature-ai-labs/armature-studio/releases', '_blank', 'noopener');
+  window.open(update?.url || releasesUrl || 'https://github.com/armature-ai-labs/geas/releases', '_blank', 'noopener');
   return undefined;
 }
 

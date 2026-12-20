@@ -15,6 +15,10 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   `--minibatches N` in python/mlx_ppo.py restore the old behaviour.
 
 ### Added
+- The Geas desktop app is now the app in `apps/geas` (built from Armature Studio), with Train, Runs,
+  Deploy and Serve moved in from the first Geas app, which is removed. It follows Geas's version,
+  checks this repo's releases for updates, and shows this changelog under Settings > About. Releases
+  build it for macOS (signed and notarised), Windows and Linux.
 - Armature Studio moved into this repo as `apps/geas`, and Commutator as `commutator/`, both with their full
   git history. The app's core now uses Commutator by path instead of a pinned git commit. Their CI runs here
   (`.github/workflows/app.yml`, `commutator.yml`, and the weekly `commutator-parity.yml`). The old repos are

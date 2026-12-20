@@ -83,7 +83,7 @@ status file. Clients that name the model by folder name, Hugging Face id or path
 one preloaded, warmed-up copy.
 
 Checked on the M2 Max: the app's own commands drive a real server and a simulated arm end to end
-(`cargo test --release -- --ignored` in apps/geas-desktop/src-tauri with GEAS_WORKSPACE set):
+(`cargo test --release -- --ignored` in apps/geas/app/src-tauri with GEAS_WORKSPACE set):
 9 chunks with front -> camera1 and wrist -> camera2, model time 128 ms, round trip 135 ms median
 and 145 ms p90, clean stop. Not yet run with a real SO-101.
 
