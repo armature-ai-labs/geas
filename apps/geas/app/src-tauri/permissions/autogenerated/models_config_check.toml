@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-models-config-check"
+description = "Enables the models_config_check command without any pre-configured scope."
+commands.allow = ["models_config_check"]
+
+[[permission]]
+identifier = "deny-models-config-check"
+description = "Denies the models_config_check command without any pre-configured scope."
+commands.deny = ["models_config_check"]

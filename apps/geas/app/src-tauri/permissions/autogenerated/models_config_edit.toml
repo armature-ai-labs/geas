@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-models-config-edit"
+description = "Enables the models_config_edit command without any pre-configured scope."
+commands.allow = ["models_config_edit"]
+
+[[permission]]
+identifier = "deny-models-config-edit"
+description = "Denies the models_config_edit command without any pre-configured scope."
+commands.deny = ["models_config_edit"]
