@@ -8,6 +8,7 @@
 //!
 //! [`models`] picks the AI model for a robot request with the router of Commutator (Armature's AI gateway for robots).
 
+pub mod feetech;
 pub mod fuse;
 pub mod models;
 pub mod rgbd;
