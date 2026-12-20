@@ -1,0 +1,25 @@
+[package]
+name = "armature-studio"
+version = "0.3.0"
+description = "Armature Studio: one app for every robot and arm"
+edition = "2021"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+getrandom = "0.2"
+tauri-plugin-opener = "2"
+keyring = "4"
+armature-core = { version = "0.1.0", path = "../../core" }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

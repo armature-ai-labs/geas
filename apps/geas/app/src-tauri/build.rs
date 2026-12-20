@@ -1,0 +1,21 @@
+fn main() {
+    // The commit this build comes from, for Settings > About (GITHUB_SHA in CI, else git).
+    let commit = std::env::var("GITHUB_SHA").ok().or_else(|| {
+        std::process::Command::new("git").args(["rev-parse", "HEAD"]).output().ok()
+            .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    });
+    if let Some(c) = commit.filter(|c| c.len() >= 10) {
+        println!("cargo:rustc-env=ARMATURE_COMMIT={}", &c[..10]);
+    }
+    println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    println!("cargo:rerun-if-changed=../../.git/HEAD");
+    // Declare the app's own commands so each window's capability can allow exactly the ones it needs.
+    tauri_build::try_build(
+        tauri_build::Attributes::new()
+            .app_manifest(tauri_build::AppManifest::new().commands(&[
+                "stop_all", "stop_duck", "open_ducks", "open_duck", "app_info", "open_releases",
+                "models_overview", "models_route", "models_key_set", "models_key_clear", "models_config_edit", "models_config_check",
+            ])),
+    )
+    .expect("failed to run tauri-build");
+}

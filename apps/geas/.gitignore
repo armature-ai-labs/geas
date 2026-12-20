@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+service/dist/
+service/build/
+service/armature_service/_build.py
+app/node_modules/
+app/src-tauri/target/
+core/target/
+app/src-tauri/gen/
+.DS_Store

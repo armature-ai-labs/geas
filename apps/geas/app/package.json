@@ -1,0 +1,14 @@
+{
+  "name": "armature-studio-app",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Armature Studio desktop app (Tauri shell around the local service)",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  }
+}
