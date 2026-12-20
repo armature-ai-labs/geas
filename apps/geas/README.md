@@ -1,5 +1,10 @@
 # Armature Studio
 
+> **Moved into Geas (20 Dec 2026).** This folder is becoming the one Geas desktop app: robots, teaching, runs,
+> serving and agents in one place. Armature Studio 0.3.x installers stay on the
+> [old releases page](https://github.com/armature-ai-labs/armature-studio/releases) until the first Geas app
+> release replaces them, and installed copies keep checking that page for updates until then.
+
 One desktop app for every robot and arm at [Armature AI Labs](https://github.com/armature-ai-labs): set up,
 calibrate, operate, debug and read the logs of the microDuck, SO-101 arms, the AgileX Piper with its 7-DOF leader,
 Hiwonder SO-101 arms, and, as they arrive, the SO-102 and the I2RT YAM. Mac, Windows and Linux.
@@ -12,7 +17,7 @@ Hiwonder SO-101 arms, and, as they arrive, the SO-102 and the I2RT YAM. Mac, Win
 - **Stopping:** an E-STOP for each duck whose Studio is open, and Stop all for everything (details under Safety).
 - **Models** (desktop app): which AI model would handle a robot's request, where it runs (on the robot, an edge box,
   the cloud or the browser), the expected latency, the fallback chain and why every other model was ruled out.
-  Routing by [Commutator](https://github.com/armature-ai-labs/commutator), Armature's AI gateway for robots. Cloud
+  Routing by [Commutator](https://github.com/armature-ai-labs/geas/tree/main/commutator), Armature's AI gateway for robots. Cloud
   API keys stay in the computer's keychain. It decides only: nothing is sent to a model yet.
 - **Logs & debug:** one timeline for Studio and every device, including every stop and every routing decision.
 - **Versions:** the version is at the bottom of the sidebar; Settings → About shows the build and what's new, and
@@ -124,7 +129,7 @@ scripts/set-apple-api-key.sh ~/Downloads/AuthKey_<KEYID>.p8
 
 - [Armature-Duck-2.0](https://github.com/armature-ai-labs/Armature-Duck-2.0): the microDuck, and the Studio that
   runs on it.
-- [Commutator](https://github.com/armature-ai-labs/commutator): Armature's open-source AI gateway for robots. Its
+- [Commutator](https://github.com/armature-ai-labs/geas/tree/main/commutator): Armature's open-source AI gateway for robots. Its
   own project; Studio uses its router as a library, pinned to a commit.
 - [SO101-Studio](https://github.com/armature-ai-labs/SO101-Studio): the arm teleop app whose features move into
   Studio's arm pages.

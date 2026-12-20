@@ -1,3 +1,7 @@
+# INACTIVE: Armature Studio's release workflow, kept for reference after the move into Geas (20 Dec 2026).
+# GitHub runs only workflows in the repo's root .github/workflows. Folded into the root release.yml when the
+# one Geas app ships its first release.
+
 name: Release
 
 # Builds Armature Studio for macOS (Apple silicon), Windows and Linux and attaches the installers to a GitHub

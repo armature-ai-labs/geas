@@ -5,6 +5,9 @@ description = "Armature Studio: one app for every robot and arm"
 edition = "2021"
 publish = false
 
+# Its own Cargo workspace inside the Geas repo, like apps/geas-desktop.
+[workspace]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

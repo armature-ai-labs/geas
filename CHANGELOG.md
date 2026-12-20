@@ -15,6 +15,11 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   `--minibatches N` in python/mlx_ppo.py restore the old behaviour.
 
 ### Added
+- Armature Studio moved into this repo as `apps/geas`, and Commutator as `commutator/`, both with their full
+  git history. The app's core now uses Commutator by path instead of a pinned git commit. Their CI runs here
+  (`.github/workflows/app.yml`, `commutator.yml`, and the weekly `commutator-parity.yml`). The old repos are
+  archived with a note pointing here. Studio's installed copies keep checking its old releases page until the
+  first Geas app release.
 - `geas serve` runs pi0.5 (LeRobot `pi05` checkpoints) through geas-vla, via the Python module
   built by scripts/build-native.sh (setup.sh --serve builds it from a source checkout). Prompt tokens
   match LeRobot's pi0.5 preprocessor; 591 ms median per 50-action chunk with two cameras on an M2 Max,

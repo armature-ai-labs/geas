@@ -1,25 +1,35 @@
-name: CI
+# The Geas desktop app in apps/geas (formerly Armature Studio, moved here with its history on 20 Dec 2026).
+# Same jobs as its old CI, run from apps/geas.
+name: app
 
 on:
   push:
     branches: [main]
+    paths: ["apps/geas/**", "commutator/**", ".github/workflows/app.yml"]
   pull_request:
+    paths: ["apps/geas/**", "commutator/**", ".github/workflows/app.yml"]
+
+permissions:
+  contents: read
 
 jobs:
   service:
-    name: service tests and folder build
+    name: local service tests and folder build (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: apps/geas
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
         if: runner.os != 'macOS'
         with:
           python-version: "3.12"
-      # On macOS, the same standalone Python the release uses (see release.yml), so CI catches signing-layout problems.
+      # On macOS, the same standalone Python the release uses, so CI catches signing-layout problems.
       - uses: astral-sh/setup-uv@v6
         if: runner.os == 'macOS'
       - name: Standalone Python 3.12 (macOS)
@@ -28,7 +38,7 @@ jobs:
           uv venv --seed --python 3.12 --python-preference only-managed "$RUNNER_TEMP/py"
           echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
       - name: Tests
-        working-directory: service
+        working-directory: apps/geas/service
         run: |
           python -m pip install --quiet -r requirements.txt
           python -m unittest discover -s tests -v
@@ -37,26 +47,30 @@ jobs:
         run: bash scripts/build_service.sh
 
   core:
-    name: Rust core (tests and parity with lerobot_3d)
+    name: app core (tests and parity with lerobot_3d)
     runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: apps/geas/core
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - uses: swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: core -> target
+          workspaces: apps/geas/core -> target
       - name: Tests
-        working-directory: core
         run: cargo test --locked --release
       - name: Timing
-        working-directory: core
         run: cargo run --locked --release --example bench
 
   ui:
-    name: UI syntax
+    name: app UI syntax and versions
     runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: apps/geas
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -65,16 +79,18 @@ jobs:
         run: python3 scripts/version.py check
 
   shell:
-    name: desktop shell compiles
+    name: app desktop shell compiles
     runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: apps/geas/app/src-tauri
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
       - uses: dtolnay/rust-toolchain@stable
-      - uses: swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: app/src-tauri -> target
-      - working-directory: app/src-tauri
-        run: cargo check --locked
+          workspaces: apps/geas/app/src-tauri -> target
+      - run: cargo check --locked

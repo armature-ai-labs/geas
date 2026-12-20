@@ -13,7 +13,7 @@
 set -euo pipefail
 
 p8="${1:?usage: $0 <AuthKey_KEYID.p8> [owner/repo]}"
-repo="${2:-armature-ai-labs/armature-studio}"
+repo="${2:-armature-ai-labs/geas}"
 [ -f "$p8" ] || { echo "no such file: $p8" >&2; exit 1; }
 command -v gh >/dev/null || { echo "needs the GitHub CLI (brew install gh) and gh auth login" >&2; exit 1; }
 gh auth status >/dev/null 2>&1 || { echo "run gh auth login first" >&2; exit 1; }

@@ -12,7 +12,7 @@ The arm control in the coming builds is ported from [SO101-Studio](https://githu
 | `ui/vendor/preact-htm.module.js` | Preact, htm | MIT, Apache-2.0 (`ui/vendor/licenses/`) |
 | `ui/vendor/fonts/` | Space Grotesk, Space Mono, Instrument Serif | SIL Open Font License 1.1 (`ui/vendor/licenses/OFL-*.txt`) |
 | `app/src-tauri/icons/`, `ui/icon.svg` | "Mirror pair" icon, from SO101-Studio | Apache-2.0 |
-| `core/src/models.rs` | Uses the routing core of [Commutator](https://github.com/armature-ai-labs/commutator) (Armature AI Labs), itself a Rust port of [solo-router](https://github.com/ddiddi/solo-router) | Apache-2.0 (see Commutator's NOTICE) |
+| `core/src/models.rs` | Uses the routing core of [Commutator](https://github.com/armature-ai-labs/geas/tree/main/commutator) (Armature AI Labs), itself a Rust port of [solo-router](https://github.com/ddiddi/solo-router) | Apache-2.0 (see Commutator's NOTICE) |
 | `core/src/` (`rgbd`, `fuse`, `robot`, `so101`) | Ported from [lerobot_3d](https://github.com/SergioMOrozco/lerobot_3d) (Sergio Orozco) | MIT (`core/assets/LICENSE-lerobot_3d`) |
 | `core/assets/so101/` | SO-101 URDF and meshes, from lerobot_3d | MIT (`core/assets/LICENSE-lerobot_3d`) |
 | `core/assets/yam/` | I2RT YAM station URDF and meshes, from lerobot_3d (vendored from I2RT) | MIT (`core/assets/yam/LICENSE`) |

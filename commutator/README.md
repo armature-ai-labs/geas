@@ -1,8 +1,10 @@
 # Commutator
 
-**An open-source AI gateway for robots.** Commutator routes every robot request to the right model, on the right compute, inside a safety envelope that no model can override.
+**An open-source AI gateway for robots.** Commutator routes every robot request to the right model, on the right compute, and sends a stop to the safety controller before any model sees it.
 
-A robot doesn't run one model. A pick needs a vision-language-action policy at 30 Hz, "what's on the shelf?" needs a vision-language model, a ten-step chore needs a planner, and "stop!" needs no model at all. Commutator decides which model handles each request, where it runs (onboard, an edge GPU, the cloud or a browser), what it falls back to, and, in later releases, when it may use the GPU and what limits apply to its output before anything reaches the motors.
+Commutator is part of [Geas](https://github.com/armature-ai-labs/geas) and lives in its `commutator/` folder (moved there with its history on 20 Dec 2026). It stays its own Cargo workspace with its own tests, so you can build and use it without the rest of Geas.
+
+A robot doesn't run one model. A pick needs a vision-language-action policy at 30 Hz, "what's on the shelf?" needs a vision-language model, a ten-step chore needs a planner, and "stop!" needs no model at all. Commutator decides which model handles each request, where it runs (onboard, an edge GPU, the cloud or a browser), what it falls back to, and, in later releases, when it may use the GPU. Commutator decides which model may act; it does not limit motor commands. Joint limits and the stop latch are enforced on the robot by Geas's runner, which no model or route can bypass.
 
 Built by [Armature AI Labs](https://armatureailabs.com), a physical AI and robotics lab in Bengaluru. Written in Rust.
 
@@ -30,8 +32,8 @@ A stop command or e-stop flag skips everything and routes to `safety-controller`
 ## Quick start
 
 ```bash
-git clone https://github.com/armature-ai-labs/commutator
-cd commutator
+git clone https://github.com/armature-ai-labs/geas
+cd geas/commutator
 cargo build --release
 
 # Check the built-in config

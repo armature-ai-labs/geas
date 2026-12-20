@@ -1,6 +1,6 @@
 //! # commutator-router
 //!
-//! The routing core of [Commutator](https://github.com/armature-ai-labs/commutator), an
+//! The routing core of [Commutator](https://github.com/armature-ai-labs/geas/tree/main/commutator), an
 //! open-source AI gateway for robots. It turns a robot request into signals (intent, horizon,
 //! safety, latency tier, network, energy), picks the first matching decision by priority, rejects
 //! models that can't serve the request (location, provider keys, runtimes, embodiment, required

@@ -557,7 +557,6 @@ dependencies = [
 [[package]]
 name = "commutator-router"
 version = "0.0.1"
-source = "git+https://github.com/armature-ai-labs/commutator?rev=f6ce558f2a317c9f2c607fc165831edb5bb72113#f6ce558f2a317c9f2c607fc165831edb5bb72113"
 dependencies = [
  "fancy-regex",
  "indexmap 2.15.0",

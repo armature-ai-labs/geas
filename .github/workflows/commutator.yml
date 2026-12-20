@@ -1,9 +1,13 @@
-name: CI
+# Commutator, the model router (commutator/, moved here with its history on 20 Dec 2026). Its own Cargo
+# workspace; same jobs as its old CI, run from commutator/.
+name: commutator
 
 on:
-  pull_request:
   push:
     branches: [main]
+    paths: ["commutator/**", ".github/workflows/commutator.yml"]
+  pull_request:
+    paths: ["commutator/**", ".github/workflows/commutator.yml"]
 
 permissions:
   contents: read
@@ -11,15 +15,21 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+defaults:
+  run:
+    working-directory: commutator
+
 jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: commutator -> target
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
 
@@ -32,21 +42,25 @@ jobs:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: commutator -> target
       - run: cargo test --workspace
 
   build-arm64:
     name: release build (linux arm64)
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: commutator -> target
       - run: cargo build --release --locked
       - run: ./target/release/commutator check-config
       - uses: actions/upload-artifact@v4
         with:
           name: commutator-linux-arm64
-          path: target/release/commutator
+          path: commutator/target/release/commutator

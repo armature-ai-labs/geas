@@ -16,7 +16,7 @@
 set -euo pipefail
 
 src="${1:?usage: $0 <certificate.p12 | folder with developer-id.key and developerID_application.cer> [owner/repo]}"
-repo="${2:-armature-ai-labs/armature-studio}"
+repo="${2:-armature-ai-labs/geas}"
 umask 077
 tmp=""
 cleanup() { [ -n "$tmp" ] && rm -f "$tmp" "$tmp.pem"; }

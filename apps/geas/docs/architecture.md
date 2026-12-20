@@ -23,8 +23,8 @@
   lerobot_3d's own results. The app draws it in its own three.js view (not viser). Cameras: Intel RealSense,
   Orbbec, and ROS 2 cameras. Computers: Mac (Apple silicon), Linux PCs, Jetson / Linux ARM, Windows. Order: live 3D
   view, camera calibration, recording LeRobot datasets, YAM teleop.
-- **Models, with [Commutator](https://github.com/armature-ai-labs/commutator):** Commutator stays its own project.
-  Studio uses its router crate as a library, pinned to a commit, and adds what only Studio knows: each hardware
+- **Models, with [Commutator](https://github.com/armature-ai-labs/geas/tree/main/commutator):** since 20 Dec 2026 Commutator lives in the same repo as the app
+  (`commutator/`, its own Cargo workspace), and the app uses its router crate by path. The app adds what only Studio knows: each hardware
   kind's robot type, Studio's stop state (stop on: every route goes to `safety-controller`), which providers have an
   API key (keys stay in the system keychain), and a per-user config. Connecting to a Commutator running on a robot
   or an edge box comes once Commutator runs there.

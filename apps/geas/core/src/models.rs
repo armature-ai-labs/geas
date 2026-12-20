@@ -1,8 +1,8 @@
 //! Models: which AI model handles a robot request, where it runs, and why.
 //!
-//! Uses the routing core of [Commutator](https://github.com/armature-ai-labs/commutator) (Armature's open-source AI
-//! gateway for robots, Apache-2.0) as a library, pinned to [`COMMUTATOR_REV`]. Commutator stays its own project;
-//! Studio adds what only Studio knows:
+//! Uses the routing core of [Commutator](https://github.com/armature-ai-labs/geas/tree/main/commutator) (Armature's open-source AI
+//! gateway for robots, Apache-2.0) as a library, from the same repo (`commutator/`, by path). [`COMMUTATOR_REV`]
+//! is the Commutator commit the in-repo copy started from. The app adds what only it knows:
 //! - each Studio hardware kind's robot type ([`embodiment_for`]), and robot families Commutator's default config
 //!   doesn't list yet;
 //! - Studio's stop state: while anything is stopped, every route goes to `safety-controller`;
@@ -185,7 +185,7 @@ impl Models {
             })
             .collect();
         json!({
-            "commutator": { "version": COMMUTATOR_VERSION, "rev": COMMUTATOR_REV, "repo": "https://github.com/armature-ai-labs/commutator" },
+            "commutator": { "version": COMMUTATOR_VERSION, "rev": COMMUTATOR_REV, "repo": "https://github.com/armature-ai-labs/geas/tree/main/commutator" },
             "config": { "source": self.source, "user_path": user_config_path(), "error": self.config_error },
             "models": models, "providers": providers, "decisions": decisions, "robots": robots,
         })

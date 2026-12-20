@@ -1,6 +1,6 @@
-name: Upstream parity
+name: commutator upstream parity
 
-# Weekly: regenerate the parity fixtures from solo-router's latest main and run the
+# Weekly: regenerate Commutator's parity fixtures from solo-router's latest main and run the
 # parity test. A failure means solo-router changed behaviour; review and decide whether
 # to follow it. This never changes the committed fixtures.
 
@@ -16,8 +16,8 @@ jobs:
   parity:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
         with:
           repository: ddiddi/solo-router
           path: solo-router
@@ -25,6 +25,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pyyaml
-      - run: python scripts/gen_parity_fixtures.py solo-router
+      - working-directory: commutator
+        run: python scripts/gen_parity_fixtures.py ../solo-router
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test -p commutator-router --test parity
+      - working-directory: commutator
+        run: cargo test -p commutator-router --test parity

@@ -9,7 +9,7 @@ The fast path of Armature Studio, in Rust: cameras, 3D and robots. The 3D parts 
 | `fuse` | Aligned RGB-D cameras into one world-frame colored cloud; voxel downsampling | `get_fused_point_cloud` (Open3D) |
 | `robot` | URDF forward kinematics, visual meshes, per-link point samples | `RobotState` (urchin, Open3D) |
 | `so101` | LeRobot motor positions to SO-101 joint radians and back | `RobotState` calibration |
-| `models` | Which AI model handles a robot request, where it runs and why | [Commutator](https://github.com/armature-ai-labs/commutator)'s router, as a library |
+| `models` | Which AI model handles a robot request, where it runs and why | [Commutator](https://github.com/armature-ai-labs/geas/tree/main/commutator)'s router, as a library |
 
 `models` uses Commutator (Armature's open-source AI gateway for robots) pinned to a commit in `Cargo.toml`. It adds
 Studio's robot types, Studio's stop state (stop on: everything goes to `safety-controller`), which providers have an
