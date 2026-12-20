@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-arms-scan"
+description = "Enables the arms_scan command without any pre-configured scope."
+commands.allow = ["arms_scan"]
+
+[[permission]]
+identifier = "deny-arms-scan"
+description = "Denies the arms_scan command without any pre-configured scope."
+commands.deny = ["arms_scan"]

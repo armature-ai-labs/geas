@@ -141,7 +141,7 @@ function TopBar({ crumb, estop, live, connected }) {
 
 function Latched({ estop }) {
   if (!estop?.latched) return null;
-  const reset = () => api('/api/estop/reset', {});
+  const reset = async () => { await api('/api/estop/reset', {}); if (tauri) tauri.invoke('arms_release').catch(() => {}); };
   const res = estop.results || [];
   return html`<div class="latched" role="alert">
     <b>All hardware is stopped.</b>
@@ -151,7 +151,7 @@ function Latched({ estop }) {
   </div>`;
 }
 
-function Rail({ route, devices, about, update }) {
+function Rail({ route, devices, about, update, arms }) {
   const cur = (p) => (route === p ? 'page' : undefined);
   const ducks = devices?.ducks || [];
   return html`<nav class="rail" aria-label="Main">
@@ -161,6 +161,10 @@ function Rail({ route, devices, about, update }) {
     ${ducks.map((d) => html`<a href=${`#/duck/${d.id}`} aria-current=${cur(`/duck/${d.id}`)}>
       <span class="dot ${d._ok === true ? 'ok' : d._ok === false ? 'bad' : ''}"></span>
       <span class="two"><span>${d.nickname}</span><small>Network · ${d.host}</small></span></a>`)}
+    ${arms.arms.length ? html`<div class="grp">SO-101</div>` : null}
+    ${arms.arms.map((a) => html`<a href=${`#/arm/${encodeURIComponent(a.id)}`} aria-current=${cur(`/arm/${encodeURIComponent(a.id)}`)}>
+      <span class="dot ${a.connected ? 'ok' : 'bad'}"></span>
+      <span class="two"><span>${a.nickname}</span><small>${roleName(a.role)}${a.sim ? ' · simulated' : ''}</small></span></a>`)}
     <a class="add" href="#/add" aria-current=${cur('/add')}>+ Add hardware</a>
     <div class="h">Teach</div>
     <a href="#/new" aria-current=${cur('/new')}>Train</a>
@@ -195,8 +199,93 @@ function GeasView({ route }) {
   return html`<main class="geas" ref=${ref}></main>`;
 }
 
+// ---------- SO-101 arms (app/src-tauri/src/arms.rs) ----------
+// The arms are driven from the desktop app (Rust): found on USB by their adapter's serial number, one worker each.
+function useArms(ms = 200) {
+  const [st, set] = useState({ arms: [], latched: false });
+  useEffect(() => {
+    if (!tauri) return undefined;
+    let live = true;
+    const tick = async () => { try { const r = await tauri.invoke('arms_list'); if (live) set(r); } catch { /* not in the app */ } };
+    tick();
+    const t = setInterval(tick, ms);
+    return () => { live = false; clearInterval(t); };
+  }, [ms]);
+  return st;
+}
+const JOINT_NAMES = ['Shoulder pan', 'Shoulder lift', 'Elbow flex', 'Wrist flex', 'Wrist roll', 'Gripper'];
+// Ticks (0..4095, 2048 = the middle of the turn) as degrees from the middle; calibration comes next.
+const deg = (t) => (t == null ? '—' : `${(((t - 2048) * 360) / 4096).toFixed(1)}°`);
+const roleName = (r) => (r === 'leader' ? 'Leader' : r === 'follower' ? 'Follower' : 'No role yet');
+
+function ArmCard({ arm }) {
+  return html`<section class="panel">
+    <div class="row"><div class="grow"><h2>${arm.nickname}</h2><div class="muted">SO-101 · ${roleName(arm.role)}${arm.sim ? ' · simulated' : ''}</div></div>
+      <span class="chip ${arm.connected ? 'ok' : 'bad'}">${arm.connected ? 'Connected' : 'Not answering'}</span></div>
+    <div class="row"><span class="chip">${arm.torque ? 'Torque on' : 'Torque off'}</span><span class="chip mono">${arm.sim ? 'no USB' : arm.port}</span></div>
+    <div class="row"><a class="btn primary" href=${`#/arm/${encodeURIComponent(arm.id)}`}>Open</a></div>
+  </section>`;
+}
+
+function FindArms() {
+  const [res, setRes] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const find = async () => {
+    setBusy(true);
+    try { setRes(await tauri.invoke('arms_scan')); } catch (e) { setRes({ error: String(e) }); }
+    setBusy(false);
+  };
+  if (!tauri) return html`<section class="panel"><h2>Arms are found by the desktop app</h2><p class="muted" style="margin:0">Open the Geas app on the computer the arms are plugged into.</p></section>`;
+  return html`<section class="panel"><h2>Find SO-101 arms on USB</h2>
+    <p class="muted" style="margin:0">Plug each arm's USB adapter into this computer and switch on its power supply. Geas looks on every USB serial port and asks each servo for its ID. Nothing moves, and torque stays off.</p>
+    <div class="row"><button type="button" class="btn primary" disabled=${busy} onClick=${find}>${busy ? 'Looking…' : 'Find arms'}</button></div>
+    ${res?.error ? html`<div class="msg bad" role="status">${res.error}</div>` : null}
+    ${res && !res.error ? html`<div class="msg ok" role="status">${res.found.length ? res.found.map((f) => html`<div><span class="mono">${f.port}</span>: ${f.result}</div>`) : 'No new USB serial ports. Arms already found are listed under Robots.'}</div>` : null}
+    ${res?.arms?.length ? html`<div class="row">${res.arms.map((a) => html`<a class="btn" href=${`#/arm/${encodeURIComponent(a.id)}`}>${a.nickname}</a>`)}</div>` : null}
+  </section>`;
+}
+
+function ArmPage({ id, arms }) {
+  const arm = arms.arms.find((a) => a.id === id);
+  const [msg, setMsg] = useState(null);
+  const [nick, setNick] = useState('');
+  useEffect(() => { if (arm) setNick(arm.nickname); }, [arm?.id]);
+  if (!arm) return html`<main><h1>Not found</h1><p class="lede">This arm is not connected. Plug it in, then use Add hardware to find it.</p><a href="#/add">Add hardware</a></main>`;
+  const run = async (cmd, args, ok) => {
+    try { await tauri.invoke(cmd, { id: arm.id, ...args }); setMsg({ ok: true, t: ok }); } catch (e) { setMsg({ ok: false, t: String(e) }); }
+  };
+  return html`<main>
+    <div class="row" style="align-items:flex-end"><div class="grow">
+      <div class="mono muted">SO-101 · ${roleName(arm.role)} · ${arm.sim ? 'simulated' : arm.port}</div>
+      <h1>${arm.nickname}</h1></div>
+      <span class="chip ${arm.connected ? 'ok' : 'bad'}">${arm.connected ? `Connected · ${Math.round(arm.hz)} Hz` : 'Not answering'}</span>
+      ${arm.torque ? html`<button type="button" class="btn estop" onClick=${() => run('arm_torque', { on: false }, 'Torque off: the arm is free to move by hand.')}><i></i>Torque off</button>` : null}
+    </div>
+    <div class="row"><span class="chip ok">Control</span><span class="chip">Calibrate · next</span><span class="chip">Teleop · next</span><span class="chip">Teach · next</span></div>
+    ${arm.error ? html`<div class="msg bad" role="status">${arm.error}</div>` : null}
+    ${arms.latched ? html`<div class="msg bad" role="status">Stop all is on. Reset it in the banner above before torque can come back on.</div>` : null}
+    <section class="panel"><h2>Joints</h2>
+      <table class="t"><thead><tr><th scope="col" style="width:40%">Joint</th><th scope="col" style="width:30%">Position</th><th scope="col" style="width:30%">Raw</th></tr></thead>
+      <tbody>${JOINT_NAMES.map((n, i) => html`<tr><th scope="row" style="font-weight:400">${n}</th><td class="mono">${deg(arm.joints[i])}</td><td class="mono muted">${arm.joints[i] ?? '—'}</td></tr>`)}</tbody></table>
+      <p class="muted" style="margin:0">Degrees from the middle of each servo's turn. After calibration they become joint angles.</p></section>
+    <section class="panel"><h2>Torque</h2>
+      <p class="muted" style="margin:0">${arm.torque ? 'Torque is on: the arm holds its pose. Torque off lets it fall under its own weight, so hold it first.' : 'Torque is off: the arm moves freely by hand. Torque on makes it hold where it is now.'}</p>
+      <div class="row">${arm.torque
+        ? html`<button type="button" class="btn estop" onClick=${() => run('arm_torque', { on: false }, 'Torque off.')}><i></i>Torque off</button>`
+        : html`<button type="button" class="btn" disabled=${arms.latched || !arm.connected} onClick=${() => run('arm_torque', { on: true }, 'Torque on: holding this pose.')}>Torque on (hold this pose)</button>`}</div></section>
+    <section class="panel"><h2>Name and role</h2>
+      <form class="row" onSubmit=${(e) => { e.preventDefault(); run('arm_rename', { nickname: nick }, 'Saved. The name stays with this arm on any USB port.'); }}>
+        <div class="field"><label for="armnick">Nickname</label><input id="armnick" type="text" maxlength="40" value=${nick} onInput=${(e) => setNick(e.target.value)} /></div>
+        <button class="btn" type="submit">Save name</button></form>
+      <div class="row" role="group" aria-label="Role">
+        ${['leader', 'follower'].map((r) => html`<button type="button" class="btn" aria-pressed=${arm.role === r ? 'true' : 'false'} onClick=${() => run('arm_role', { role: r }, `Now the ${r}.`)}>${roleName(r)}</button>`)}</div>
+      <p class="muted" style="margin:0">The leader is the arm you move by hand; the follower copies it. Known by its USB adapter: <span class="mono">${arm.id}</span></p></section>
+    ${msg ? html`<div class="msg ${msg.ok ? 'ok' : 'bad'}" role="status">${msg.t}</div>` : null}
+  </main>`;
+}
+
 // ---------- Pages ----------
-function Home({ devices, openIds, about, update }) {
+function Home({ devices, openIds, about, update, arms }) {
   const ducks = devices?.ducks || [];
   return html`<main>
     <${UpdateBanner} update=${update} about=${about} />
@@ -205,13 +294,14 @@ function Home({ devices, openIds, about, update }) {
         <p class="lede">Every robot and arm this computer can reach, and where each one is in its setup.</p></div>
       <a class="btn" href="#/add">+ Add hardware</a>
     </div>
-    ${ducks.length === 0 ? html`<section class="panel"><h2>Nothing added yet</h2>
+    ${ducks.length === 0 && arms.arms.length === 0 ? html`<section class="panel"><h2>Nothing added yet</h2>
       <p class="muted" style="margin:0">Start with Add hardware. Geas finds it, checks it, and walks you through setup. Nothing moves until you press a button that says so.</p>
       <div><a class="btn primary" href="#/add">Add hardware</a></div></section>` : null}
     <div class="grid">
       ${ducks.map((d) => html`<${DuckCard} duck=${d} open=${openIds.includes(d.id)} />`)}
-      <section class="panel"><h2>Arms</h2>
-        <p class="muted" style="margin:0">SO-101 pairs, Piper + 7-DOF and Hiwonder SO-101 arrive in the next build, with a nickname for every arm.</p></section>
+      ${arms.arms.map((a) => html`<${ArmCard} arm=${a} />`)}
+      ${arms.arms.length === 0 ? html`<section class="panel"><h2>Arms</h2>
+        <p class="muted" style="margin:0">Plug in an SO-101's USB adapter, then Add hardware finds it. Piper + 7-DOF and Hiwonder SO-101 come next.</p></section>` : null}
     </div>
   </main>`;
 }
@@ -328,6 +418,7 @@ function AddHardware({ catalog }) {
         <button class="btn primary" type="button" disabled=${!state?.ok} onClick=${add}>Add</button></form>
       ${state ? html`<div class="msg ${state.ok ? 'ok' : state.busy ? '' : 'bad'}" role="status">${state.t}</div>` : null}
       <p class="muted mono" style="margin:0">The check only reads: it never signs in to the duck or changes anything.</p></section>` : null}
+    ${pick === 'so101' ? html`<${FindArms} />` : null}
   </main>`;
 }
 
@@ -542,7 +633,9 @@ function App() {
   const [estop, setEstop] = useState(null);
   const [live, setLive] = useState(true);
   const [openIds, refreshOpen] = useOpenDucks();
-  const connected = openIds.length + (estop?.devices || 0);   // open duck windows + arms with a live driver
+  const arms = useArms();
+  // Open duck windows, devices with a live driver in the service, and connected SO-101 arms.
+  const connected = openIds.length + (estop?.devices || 0) + arms.arms.filter((a) => a.connected).length;
   const connectedRef = useRef(0);
   connectedRef.current = connected;
   const loadDevices = useCallback(async () => { const r = await api('/api/devices'); if (r.ok) { setDevices(r); setEstop(r.estop); } }, []);
@@ -570,21 +663,24 @@ function App() {
     return () => removeEventListener('keydown', key, true);
   }, []);
   const duckId = route.startsWith('/duck/') ? route.slice(6) : null;
+  const armId = route.startsWith('/arm/') ? decodeURIComponent(route.slice(5)) : null;
+  const arm = armId && arms.arms.find((a) => a.id === armId);
   const duck = duckId && (devices?.ducks || []).find((d) => d.id === duckId);
   const crumb = route === '/' ? 'Home' : route === '/add' ? 'Add hardware' : route === '/logs' ? 'Logs & debug' : route === '/models' ? 'Models'
     : route === '/settings' ? 'Settings' : route === '/new' ? 'Train' : route === '/runs' || route.startsWith('/run/') ? 'Runs'
     : route === '/serve' ? 'Serve' : route.startsWith('/deploy') ? 'Deploy to the duck' : route === '/setup' ? 'Geas workspace'
-    : duck ? `microDuck › ${duck.nickname}` : '';
+    : duck ? `microDuck › ${duck.nickname}` : arm ? `SO-101 › ${arm.nickname}` : '';
   let page;
   if (route === '/add') page = html`<${AddHardware} catalog=${catalog} />`;
   else if (route === '/logs') page = html`<${Logs} />`;
   else if (route === '/models') page = html`<${ModelsPage} devices=${devices} estop=${estop} />`;
   else if (route === '/settings') page = html`<${Settings} about=${about} update=${update} setUpdate=${setUpdate} setAbout=${setAbout} />`;
+  else if (armId) page = html`<${ArmPage} id=${armId} arms=${arms} />`;
   else if (isGeasRoute(route)) page = html`<${GeasView} route=${route} />`;
   else if (duckId) page = html`<${DuckPage} id=${duckId} devices=${devices} openIds=${openIds} refreshOpen=${refreshOpen} />`;
-  else page = html`<${Home} devices=${devices} openIds=${openIds} about=${about} update=${update} />`;
+  else page = html`<${Home} devices=${devices} openIds=${openIds} about=${about} update=${update} arms=${arms} />`;
   return html`<div class="shell"><${TopBar} crumb=${crumb} estop=${estop} live=${live} connected=${connected} /><${Latched} estop=${estop} />
-    <div class="body"><${Rail} route=${route} devices=${devices} about=${about} update=${update} />${page}</div></div>`;
+    <div class="body"><${Rail} route=${route} devices=${devices} about=${about} update=${update} arms=${arms} />${page}</div></div>`;
 }
 
 render(html`<${App} />`, document.getElementById('app'));

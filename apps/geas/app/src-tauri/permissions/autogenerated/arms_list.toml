@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-arms-list"
+description = "Enables the arms_list command without any pre-configured scope."
+commands.allow = ["arms_list"]
+
+[[permission]]
+identifier = "deny-arms-list"
+description = "Denies the arms_list command without any pre-configured scope."
+commands.deny = ["arms_list"]
