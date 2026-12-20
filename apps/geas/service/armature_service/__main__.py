@@ -59,7 +59,7 @@ async def smoke(args):
             async with s.post(base + "/api/estop", json={"source": "smoke", "duck": dev}) as r:
                 st = await r.json()
         await runner.cleanup()
-    ok = h.get("ok") and "Armature Studio" in page and st.get("latched")
+    ok = h.get("ok") and "<title>Geas</title>" in page and st.get("latched")
     print(f"smoke test {'passed' if ok else 'FAILED'}: version {h.get('version')}")
     return 0 if ok else 1
 
