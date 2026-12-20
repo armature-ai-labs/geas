@@ -78,7 +78,7 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
         r = await self.client.get("/api/health")
         self.assertEqual((await r.json())["service"], "armature-studio")
         r = await self.client.get("/")
-        self.assertIn("Armature Studio", await r.text())
+        self.assertIn("<title>Geas</title>", await r.text())
 
     async def test_foreign_origin_cannot_command(self):
         r = await self.client.post("/api/estop", json={}, headers={"Origin": "https://evil.example"})
