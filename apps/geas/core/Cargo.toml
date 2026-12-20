@@ -6,7 +6,7 @@ description = "Armature Studio core: model routing with Commutator, and the 3D p
 license = "Apache-2.0"
 repository = "https://github.com/armature-ai-labs/geas"
 
-# Its own Cargo workspace inside the Geas repo, like apps/geas-desktop.
+# Its own Cargo workspace inside the Geas repo.
 [workspace]
 
 [dependencies]

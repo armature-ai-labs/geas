@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Armature Studio's version, kept the same everywhere it is written down.
+"""The Geas app's version, kept the same everywhere it is written down. It is Geas's version: the root
+scripts/set-version.sh sets the crates and calls this for the app.
 
     python3 scripts/version.py                 # show the version in each file; fails if they differ
     python3 scripts/version.py check --tag v0.3.0   # also fail unless the tag matches (the Release workflow)
@@ -18,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$")
-CHANGELOG = ROOT / "CHANGELOG.md"
+CHANGELOG = ROOT.parent.parent / "CHANGELOG.md"   # the repo's CHANGELOG: one version covers Geas and its app
 
 
 def _json(path, *keys):

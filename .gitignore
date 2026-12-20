@@ -12,8 +12,6 @@ MUJOCO_LOG.TXT
 .DS_Store
 target-ci/
 .venv-smolvla*/
-apps/geas-desktop/src-tauri/target/
-apps/geas-desktop/src-tauri/gen/
 .venv-serve/
 
 # Built by scripts/build-native.sh

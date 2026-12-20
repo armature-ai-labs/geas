@@ -1,4 +1,7 @@
-# Changelog
+# Armature Studio changelog (history)
+
+Armature Studio's own versions, up to 0.3.0, before it moved into Geas as apps/geas on 20 Dec 2026. Since then the
+app follows Geas's version and its changes are in the repo's CHANGELOG.md.
 
 What changed in each version of Armature Studio. Versions are semantic (MAJOR.MINOR.PATCH): a plain version is a
 normal release, and one with a suffix, like `0.3.0-beta.1`, is a pre-release. The app shows the section for the

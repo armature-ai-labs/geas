@@ -16,7 +16,7 @@ import aiohttp
 
 from . import VERSION
 
-REPO = "armature-ai-labs/armature-studio"
+REPO = "armature-ai-labs/geas"
 RELEASES_URL = f"https://github.com/{REPO}/releases"
 API_URL = f"https://api.github.com/repos/{REPO}/releases?per_page=20"
 SEMVER = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$")
