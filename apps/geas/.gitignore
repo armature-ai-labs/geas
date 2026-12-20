@@ -8,3 +8,4 @@ app/src-tauri/target/
 core/target/
 app/src-tauri/gen/
 .DS_Store
+.venv/

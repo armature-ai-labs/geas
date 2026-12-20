@@ -1,7 +1,8 @@
-// Armature Studio: one app for every robot and arm. Preact + htm, no build step.
+// Geas: one app to set up, teach, run and connect robots (built from Armature Studio). Preact + htm, no build step.
 // The page is served by the local service (service/armature_service) on 127.0.0.1. In the desktop app the
 // Tauri shell adds window.__TAURI__: duck pages open in their own window, and each open duck can be stopped from here.
 import { html, render, useState, useEffect, useRef, useCallback } from './vendor/preact-htm.module.js';
+import { isGeasRoute, geasRoute, geasLeave } from './geas.js';
 
 const tauri = window.__TAURI__?.core;
 const inApp = !!tauri;
@@ -14,7 +15,7 @@ async function api(path, body, method) {
     const data = await r.json().catch(() => ({}));
     return r.ok ? data : { ok: false, error: data.error || `HTTP ${r.status}` };
   } catch (e) {
-    return { ok: false, error: 'Studio service is not answering' };
+    return { ok: false, error: 'The app\'s service is not answering' };
   }
 }
 
@@ -105,7 +106,7 @@ function UpdateBanner({ update, about }) {
   if (!update?.available) return null;
   const l = update.latest;
   return html`<section class="panel update" role="status">
-    <div class="row"><div class="grow"><h2>Armature Studio ${l.version} is available</h2>
+    <div class="row"><div class="grow"><h2>Geas ${l.version} is available</h2>
       <p class="muted" style="margin:0">You have ${about?.version || update.current}. ${l.prerelease ? 'It is a pre-release. ' : ''}Released ${shortDate(l.published)}.</p></div>
       <a class="btn" href="#/settings">What's new</a>
       <button type="button" class="btn primary" onClick=${() => openRelease(l, about?.releases_url)}>Download</button></div></section>`;
@@ -129,7 +130,7 @@ function useEvents(onEvent) {
 function TopBar({ crumb, estop, live, connected }) {
   const press = () => stopAll('button');
   return html`<header class="top">
-    <a class="brand" href="#/"><${Logo} /><b>Armature Studio</b></a>
+    <a class="brand" href="#/"><${Logo} /><b>Geas</b></a>
     <span class="crumb">/ ${crumb}</span>
     <span class="grow"></span>
     <span class="mono muted">${live ? 'Service connected' : 'Service not answering'}</span>
@@ -153,22 +154,45 @@ function Latched({ estop }) {
 function Rail({ route, devices, about, update }) {
   const cur = (p) => (route === p ? 'page' : undefined);
   const ducks = devices?.ducks || [];
-  return html`<nav class="rail" aria-label="Hardware">
+  return html`<nav class="rail" aria-label="Main">
     <a href="#/" aria-current=${cur('/')}>Home</a>
-    <div class="h">Hardware</div>
+    <div class="h">Robots</div>
     ${ducks.length ? html`<div class="grp">microDuck</div>` : null}
     ${ducks.map((d) => html`<a href=${`#/duck/${d.id}`} aria-current=${cur(`/duck/${d.id}`)}>
       <span class="dot ${d._ok === true ? 'ok' : d._ok === false ? 'bad' : ''}"></span>
       <span class="two"><span>${d.nickname}</span><small>Network · ${d.host}</small></span></a>`)}
     <a class="add" href="#/add" aria-current=${cur('/add')}>+ Add hardware</a>
-    <span class="grow" style="min-height:24px"></span>
+    <div class="h">Teach</div>
+    <a href="#/new" aria-current=${cur('/new')}>Train</a>
+    <a href="#/runs" aria-current=${route === '/runs' || route.startsWith('/run/') ? 'page' : undefined}>Runs</a>
+    <div class="h">Run</div>
+    <a href="#/serve" aria-current=${cur('/serve')} style="justify-content:space-between;align-items:center">Serve<span class="dot ok" id="servedot" hidden aria-label="serving"></span></a>
+    <a href="#/deploy" aria-current=${route.startsWith('/deploy') ? 'page' : undefined}>Deploy to the duck</a>
     <a href="#/models" aria-current=${cur('/models')}>Models</a>
+    <span class="grow" style="min-height:24px"></span>
     <a href="#/logs" aria-current=${cur('/logs')}>Logs & debug</a>
     <a href="#/settings" aria-current=${cur('/settings')}>Settings</a>
     <a class="ver" href="#/settings" title="About this version" aria-label=${`Version ${about?.version || ''}${update?.available ? `, ${update.latest.version} is available` : ''}`}>
       <span>v${about?.version || '…'}${about && about.channel !== 'release' ? html` <small>${about.channel === 'development' ? 'dev' : 'pre'}</small>` : null}</span>
       ${update?.available ? html`<span class="upd">${update.latest.version} available</span>` : null}</a>
   </nav>`;
+}
+
+// ---------- Train, Runs, Deploy and Serve (ui/geas.js) ----------
+// Those views draw their own HTML into a <div id="view"> that Preact never touches.
+function GeasView({ route }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    if (ref.current && !document.getElementById('view')) {
+      const v = document.createElement('div');
+      v.id = 'view';
+      v.setAttribute('aria-live', 'polite');
+      ref.current.appendChild(v);
+    }
+    geasRoute();
+  }, [route]);
+  useEffect(() => () => geasLeave(), []);
+  return html`<main class="geas" ref=${ref}></main>`;
 }
 
 // ---------- Pages ----------
@@ -182,7 +206,7 @@ function Home({ devices, openIds, about, update }) {
       <a class="btn" href="#/add">+ Add hardware</a>
     </div>
     ${ducks.length === 0 ? html`<section class="panel"><h2>Nothing added yet</h2>
-      <p class="muted" style="margin:0">Start with Add hardware. Studio finds it, checks it, and walks you through setup. Nothing moves until you press a button that says so.</p>
+      <p class="muted" style="margin:0">Start with Add hardware. Geas finds it, checks it, and walks you through setup. Nothing moves until you press a button that says so.</p>
       <div><a class="btn primary" href="#/add">Add hardware</a></div></section>` : null}
     <div class="grid">
       ${ducks.map((d) => html`<${DuckCard} duck=${d} open=${openIds.includes(d.id)} />`)}
@@ -290,7 +314,7 @@ function AddHardware({ catalog }) {
     else setState({ ok: false, t: r.error });
   };
   return html`<main>
-    <div><h1>Add hardware</h1><p class="lede">Pick what you have. Studio finds it and checks it before anything else. Nothing moves until you press a button that says so.</p></div>
+    <div><h1>Add hardware</h1><p class="lede">Pick what you have. Geas finds it and checks it before anything else. Nothing moves until you press a button that says so.</p></div>
     <section class="panel"><h2>What is it?</h2>
       <div class="tiles">${kinds.map((k) => html`<button type="button" class="tile" aria-pressed=${pick === k.id ? 'true' : 'false'}
         disabled=${!k.ready} onClick=${() => setPick(k.id)}><span class="two"><b>${k.name}</b><small>${k.detail}</small>
@@ -315,7 +339,7 @@ function Logs() {
   useEvents((m) => { if (m.type === 'log') setItems((xs) => [...xs.slice(-999), m.item]); });
   const shown = items.filter((i) => lvl === 'all' || i.level === lvl).slice().reverse();
   return html`<main>
-    <div><h1>Logs & debug</h1><p class="lede">One timeline for Studio and every device on this computer. Each microDuck keeps its own robot logs in its Studio (Logs page).</p></div>
+    <div><h1>Logs & debug</h1><p class="lede">One timeline for Geas and every device on this computer. Each microDuck keeps its own robot logs in its Studio (Logs page).</p></div>
     <div class="row" role="group" aria-label="Filter by level">${['all', 'error', 'warn', 'info'].map((l) => html`<button type="button" class="btn" aria-pressed=${lvl === l ? 'true' : 'false'}
       style=${lvl === l ? 'background: var(--panel-2)' : ''} onClick=${() => setLvl(l)}>${l === 'all' ? 'Everything' : l === 'warn' ? 'Warnings' : l === 'error' ? 'Errors' : 'Info'}</button>`)}</div>
     <section class="panel scroll"><table class="log"><thead><tr><th>Time</th><th>Device</th><th>Source</th><th>Level</th><th>Message</th></tr></thead>
@@ -342,7 +366,7 @@ function About({ about, update, setUpdate, setAbout }) {
   const mismatch = shell && shell.version !== about.version;
   const l = update?.latest;
   return html`<section class="panel"><h2>About</h2>
-      <div class="row"><span class="chip big">Armature Studio ${about.version}</span>
+      <div class="row"><span class="chip big">Geas ${about.version}</span>
         <span class="chip ${about.channel === 'release' ? 'ok' : ''}">${CHANNEL[about.channel] || about.channel}</span>
         <span class="chip">${inApp ? 'Desktop app' : 'Browser'}</span></div>
       <dl class="facts">
@@ -350,17 +374,17 @@ function About({ about, update, setUpdate, setAbout }) {
         <dt>Build</dt><dd class="mono">${about.commit ? `commit ${about.commit}` : 'commit unknown'}${about.built ? ` · built ${shortDate(about.built)}` : ''}</dd>
         ${shell ? html`<dt>Desktop app</dt><dd class="mono">${shell.version}${shell.commit ? ` · commit ${shell.commit}` : ''}</dd>` : null}
       </dl>
-      ${mismatch ? html`<div class="msg bad">The desktop app (${shell.version}) and its service (${about.version}) are different versions. Reinstall Armature Studio from the releases page.</div>` : null}
+      ${mismatch ? html`<div class="msg bad">The desktop app (${shell.version}) and its service (${about.version}) are different versions. Reinstall Geas from the releases page.</div>` : null}
       <h3>Updates</h3>
       <div class="row">
         <span class="grow ${update?.error ? 'bad' : 'muted'}" role="status">${busy ? 'Checking GitHub…' : update?.error ? update.error
-          : update?.available ? `Armature Studio ${l.version} is available${l.prerelease ? ' (pre-release)' : ''}, released ${shortDate(l.published)}.`
+          : update?.available ? `Geas ${l.version} is available${l.prerelease ? ' (pre-release)' : ''}, released ${shortDate(l.published)}.`
           : update ? `You have the latest version. Checked ${new Date(update.checked_at * 1000).toLocaleTimeString()}.` : 'Not checked yet.'}</span>
         <button type="button" class="btn" disabled=${busy} onClick=${check}>Check for updates</button>
         ${update?.available ? html`<button type="button" class="btn primary" onClick=${() => openRelease(l, about.releases_url)}>Download ${l.version}</button>` : null}
         <button type="button" class="btn" onClick=${() => openRelease(null, about.releases_url)}>All releases</button></div>
       <label class="check"><input type="checkbox" checked=${about.settings?.check_updates} onChange=${toggle} />
-        Check for a new version when Studio starts. It asks GitHub for the list of releases; nothing else is sent.</label>
+        Check for a new version when Geas starts. It asks GitHub for the list of releases; nothing else is sent.</label>
       ${update?.available && l.notes ? html`<h3>What's new in ${l.version}</h3><${Notes} text=${l.notes} />` : null}
       ${about.unreleased ? html`<h3>Not released yet (in this development build)</h3><${Notes} text=${about.unreleased} />` : null}
       <h3>${about.whats_new ? `What's in ${about.version}` : 'Release notes'}</h3>
@@ -375,7 +399,7 @@ function Settings({ about, update, setUpdate, setAbout }) {
     <section class="panel"><h2>Safety</h2>
       <p style="margin:0">Each device has its own stop on its card and page: E-STOP for a duck (while its Studio is open here), and torque off for an arm, so it falls under its own weight, the Piper too.</p>
       <p style="margin:0">To stop everything at once, press Esc (unless a dialog is open) or ⌘. (Ctrl+. on Windows and Linux). With two or more devices connected, a small Stop all also shows in the top bar. Stop all stays on until you reset it, and nothing can move while it is on. With nothing connected, there is nothing to stop.</p>
-      <p style="margin:0" class="muted">Other computers on your network can watch Studio but never control it.</p></section>
+      <p style="margin:0" class="muted">Other computers on your network can watch Geas but never control it.</p></section>
   </main>`;
 }
 
@@ -446,7 +470,7 @@ function ModelsPage({ devices, estop }) {
   useEffect(() => { load(); }, [load]);
   if (!inApp) {
     return html`<main><h1>Models</h1><section class="panel"><h2>Open the desktop app</h2>
-      <p class="muted" style="margin:0">Model routing runs in the Armature Studio desktop app, so it can keep API keys in this computer's keychain. Open Armature Studio to use it.</p></section></main>`;
+      <p class="muted" style="margin:0">Model routing runs in the Geas desktop app, so it can keep API keys in this computer's keychain. Open the Geas app to use it.</p></section></main>`;
   }
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value });
   const toggleInput = (id) => setForm({ ...form, inputs: form.inputs.includes(id) ? form.inputs.filter((x) => x !== id) : [...form.inputs, id] });
@@ -548,12 +572,15 @@ function App() {
   const duckId = route.startsWith('/duck/') ? route.slice(6) : null;
   const duck = duckId && (devices?.ducks || []).find((d) => d.id === duckId);
   const crumb = route === '/' ? 'Home' : route === '/add' ? 'Add hardware' : route === '/logs' ? 'Logs & debug' : route === '/models' ? 'Models'
-    : route === '/settings' ? 'Settings' : duck ? `microDuck › ${duck.nickname}` : '';
+    : route === '/settings' ? 'Settings' : route === '/new' ? 'Train' : route === '/runs' || route.startsWith('/run/') ? 'Runs'
+    : route === '/serve' ? 'Serve' : route.startsWith('/deploy') ? 'Deploy to the duck' : route === '/setup' ? 'Geas workspace'
+    : duck ? `microDuck › ${duck.nickname}` : '';
   let page;
   if (route === '/add') page = html`<${AddHardware} catalog=${catalog} />`;
   else if (route === '/logs') page = html`<${Logs} />`;
   else if (route === '/models') page = html`<${ModelsPage} devices=${devices} estop=${estop} />`;
   else if (route === '/settings') page = html`<${Settings} about=${about} update=${update} setUpdate=${setUpdate} setAbout=${setAbout} />`;
+  else if (isGeasRoute(route)) page = html`<${GeasView} route=${route} />`;
   else if (duckId) page = html`<${DuckPage} id=${duckId} devices=${devices} openIds=${openIds} refreshOpen=${refreshOpen} />`;
   else page = html`<${Home} devices=${devices} openIds=${openIds} about=${about} update=${update} />`;
   return html`<div class="shell"><${TopBar} crumb=${crumb} estop=${estop} live=${live} connected=${connected} /><${Latched} estop=${estop} />

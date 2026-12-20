@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-serve-hold"
+description = "Enables the serve_hold command without any pre-configured scope."
+commands.allow = ["serve_hold"]
+
+[[permission]]
+identifier = "deny-serve-hold"
+description = "Denies the serve_hold command without any pre-configured scope."
+commands.deny = ["serve_hold"]

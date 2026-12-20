@@ -1,4 +1,4 @@
-// Armature Studio desktop shell.
+// Geas desktop app (built from Armature Studio's shell, moved into the Geas repo on 20 Dec 2026).
 //
 // Starts the local service (service/armature_service, bundled as a signed folder build) on a free port with a
 // secret token, shows its page in the main window, opens each microDuck's own Studio in its own window, and
@@ -7,6 +7,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod models;
+#[cfg(unix)]
+mod geas;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -168,7 +170,7 @@ fn stop_duck(app: AppHandle, id: String) -> Result<serde_json::Value, String> {
         return Err("Invalid duck".into());
     }
     let label = format!("duck-{id}");
-    let win = app.get_webview_window(&label).ok_or("This duck's Studio is not open in Armature Studio")?;
+    let win = app.get_webview_window(&label).ok_or("This duck's Studio is not open in Geas")?;
     Ok(press_estop(&label, &win))
 }
 
@@ -269,6 +271,25 @@ fn stop_service(app: &AppHandle) {
     }
 }
 
+/// The app's commands. Training, runs and serving (geas.rs) drive the geas CLI, which runs on macOS and Linux.
+#[cfg(unix)]
+fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        stop_all, stop_duck, open_ducks, open_duck, app_info, open_releases,
+        models::models_overview, models::models_route, models::models_key_set, models::models_key_clear,
+        models::models_config_edit, models::models_config_check,
+        geas::workspace_info, geas::set_workspace, geas::overview, geas::run_detail, geas::start_run, geas::stop_run, geas::export_duck, geas::evaluate, geas::log_tail, geas::system_info, geas::cloud_status, geas::cloud_gpus, geas::cloud_login, geas::reveal, geas::serve_models, geas::serve_env, geas::serve_hold, geas::serve_start, geas::serve_status, geas::serve_stop, geas::serve_sim
+    ]
+}
+#[cfg(not(unix))]
+fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        stop_all, stop_duck, open_ducks, open_duck, app_info, open_releases,
+        models::models_overview, models::models_route, models::models_key_set, models::models_key_clear,
+        models::models_config_edit, models::models_config_check
+    ]
+}
+
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -279,11 +300,7 @@ fn main() {
             }
         }))
         .manage(Service { child: Mutex::new(None), port: free_port(), token: random_token() })
-        .invoke_handler(tauri::generate_handler![
-            stop_all, stop_duck, open_ducks, open_duck, app_info, open_releases,
-            models::models_overview, models::models_route, models::models_key_set, models::models_key_clear,
-            models::models_config_edit, models::models_config_check
-        ])
+        .invoke_handler(handlers())
         .on_window_event(|win, event| {
             // Closing the main window quits Studio: duck windows close and the service stops.
             if let tauri::WindowEvent::CloseRequested { .. } = event {
@@ -293,10 +310,12 @@ fn main() {
             }
         })
         .setup(|app| {
+            #[cfg(unix)]
+            geas::allow_runs(app.handle());
             let stop = MenuItem::with_id(app, "stop-all", "Stop All Hardware", true, Some("CmdOrCtrl+."))?;
             let home = MenuItem::with_id(app, "home", "Home", true, Some("CmdOrCtrl+Shift+H"))?;
             let reload = MenuItem::with_id(app, "reload", "Reload", true, Some("CmdOrCtrl+R"))?;
-            let app_menu = Submenu::with_items(app, "Armature Studio", true, &[
+            let app_menu = Submenu::with_items(app, "Geas", true, &[
                 &PredefinedMenuItem::about(app, None, None)?,
                 &PredefinedMenuItem::separator(app)?,
                 &stop,
@@ -333,7 +352,7 @@ fn main() {
                 _ => {}
             });
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("Armature Studio")
+                .title("Geas")
                 .inner_size(1440.0, 920.0)
                 .min_inner_size(960.0, 640.0)
                 .background_color(BACKGROUND)
@@ -351,7 +370,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building Armature Studio");
+        .expect("error while building Geas");
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
             stop_service(handle);

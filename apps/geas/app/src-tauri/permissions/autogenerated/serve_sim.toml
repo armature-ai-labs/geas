@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-serve-sim"
+description = "Enables the serve_sim command without any pre-configured scope."
+commands.allow = ["serve_sim"]
+
+[[permission]]
+identifier = "deny-serve-sim"
+description = "Denies the serve_sim command without any pre-configured scope."
+commands.deny = ["serve_sim"]

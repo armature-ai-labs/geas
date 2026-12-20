@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Armature Studio",
+  "productName": "Geas",
   "version": "0.3.0",
-  "identifier": "org.armaturelab.studio",
+  "identifier": "com.armatureailabs.geas",
   "build": {
     "frontendDist": "../boot"
   },
@@ -10,14 +10,18 @@
     "withGlobalTauri": true,
     "windows": [],
     "security": {
-      "csp": null
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": []
+      }
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
     "category": "DeveloperTool",
-    "shortDescription": "One app for every robot and arm",
+    "shortDescription": "Set up, teach, run and connect robots",
     "copyright": "Armature AI Labs",
     "icon": [
       "icons/32x32.png",
@@ -29,6 +33,6 @@
     "macOS": {
       "minimumSystemVersion": "12.0"
     },
-    "longDescription": "Armature Studio: set up, calibrate, operate and debug Armature AI Labs' robots and arms (microDuck, SO-101, AgileX Piper, Hiwonder SO-101, I2RT YAM) from one app, with per-device stop and stop all, one log, and model routing by Commutator."
+    "longDescription": "Geas: set up, calibrate, operate and teach Armature AI Labs' robots and arms (microDuck, SO-101, AgileX Piper, Hiwonder SO-101, I2RT YAM), train policies on this Mac, serve robot models, with per-device stop and stop all, one log, and model routing by Commutator."
   }
 }

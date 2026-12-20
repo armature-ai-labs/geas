@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Studio's own pages (the boot screen and the local service on 127.0.0.1) may stop one duck or all hardware, see which ducks are open, open duck windows, read the app's version, and open its releases page. The Models page may route requests, keep API keys in the system keychain, and open its config.",
+  "description": "The app's own pages (the boot screen and the local service on 127.0.0.1) may stop one duck or all hardware, see which ducks are open, open duck windows, read the app's version, and open its releases page. The Models page may route requests, keep API keys in the system keychain, and open its config. Training, runs, deploying and serving may drive the geas CLI in the chosen workspace.",
   "windows": [
     "main"
   ],
@@ -24,6 +24,27 @@
     "allow-models-key-set",
     "allow-models-key-clear",
     "allow-models-config-edit",
-    "allow-models-config-check"
+    "allow-models-config-check",
+    "allow-workspace-info",
+    "allow-set-workspace",
+    "allow-overview",
+    "allow-run-detail",
+    "allow-start-run",
+    "allow-stop-run",
+    "allow-export-duck",
+    "allow-evaluate",
+    "allow-log-tail",
+    "allow-system-info",
+    "allow-cloud-status",
+    "allow-cloud-gpus",
+    "allow-cloud-login",
+    "allow-reveal",
+    "allow-serve-models",
+    "allow-serve-env",
+    "allow-serve-hold",
+    "allow-serve-status",
+    "allow-serve-stop",
+    "allow-serve-sim",
+    "allow-serve-start"
   ]
 }
