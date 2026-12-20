@@ -2,8 +2,8 @@
 
 ## Decisions (December 2026)
 
-- **One desktop app** (Tauri), signed and notarised for macOS, with Windows and Linux builds. Icon: SO101 Studio's
-  "Mirror pair". This repo.
+- **One desktop app** (Tauri), signed and notarised for macOS, with Windows and Linux builds. Icon: the Geas icon
+  (the Armature mark, white on a dark tile), since 20 Dec 2026. This repo.
 - **Rust for everything real-time:** cameras, the 3D pipeline, arm drivers (Feetech, Piper CAN), the teleop loop
   and stopping live in the Rust core (`core/`, `armature-core`). Python stays only as optional helpers, started when
   their feature is used: SAM2 masking, writing LeRobot datasets in LeRobot's exact format, ROS 2 for the YAM. The
