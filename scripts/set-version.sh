@@ -20,4 +20,4 @@ cargo update -q --workspace
 python3 apps/geas/scripts/version.py set "$V"
 grep -h '^version = ' crates/*/Cargo.toml | sort | uniq -c
 python3 apps/geas/scripts/version.py check
-echo "CHANGELOG.md's Unreleased section is now [$V]: check it, commit, and tag v$V (see docs/releasing.md)."
+echo "Check CHANGELOG.md's [$V] section, commit, and tag v$V (see docs/releasing.md)."
