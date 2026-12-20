@@ -1,6 +1,6 @@
 [package]
 name = "geas-vla"
-version = "0.1.3"
+version = "0.2.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Robot models (vision-language-action) in Rust on ggml: pi0.5 first, then SmolVLA, GR00T N1.7, MolmoAct2, Diffusion Policy"

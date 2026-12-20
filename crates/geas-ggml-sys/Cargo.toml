@@ -1,6 +1,6 @@
 [package]
 name = "geas-ggml-sys"
-version = "0.1.3"
+version = "0.2.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Raw Rust bindings to ggml (pinned 1.3.0), built from source with Metal on macOS and optional CUDA or Vulkan"

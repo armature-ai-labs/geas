@@ -5,4 +5,4 @@ log for all of them, and checks for new releases. The microDuck runs its own Stu
 where it is and checks that it answers. Real-time work (cameras, arm drivers, teleop) goes in the Rust core
 (core/), and this service moves to Rust too, with the same HTTP API.
 """
-VERSION = "0.1.3"
+VERSION = "0.2.0"

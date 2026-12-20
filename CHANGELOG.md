@@ -7,6 +7,8 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
 ### Changed
 - MLX training scales with the number of robots: the curriculum advances per sample (robot-steps /
   4,096) and minibatches grow with the batch (4 per 4,096 robots), so each gradient step sees the
@@ -38,6 +40,14 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   those models need is bound. Clone with `--recurse-submodules`, or run `git submodule update --init`.
 - scripts/detach.py: start a long job in its own session, so closing the shell or remote session
   that started it does not end it.
+
+### Known limits
+- The Windows app is not code-signed yet (More info, then Run anyway). On Windows the app covers robots,
+  model routing and logs; training and serving need the `geas` CLI, on macOS or Linux.
+- The app teaches the duck in simulation; SO-101 arms (connect, calibrate, teleop, record demos,
+  fine-tune) come next.
+- Walking and getting up trained on Geas GPU physics have not been tested on the real duck yet.
+- pi0.5 in `geas serve` needs a source checkout (scripts/build-native.sh builds its module).
 
 ## [0.1.3] - 2026-12-18
 
@@ -151,7 +161,8 @@ First public release. Everything below is new.
   not been tested on the real duck yet, where the CPU-trained policy is the one in use.
 - Linux has the CLI and CPU physics only; no Windows builds yet.
 
-[Unreleased]: https://github.com/armature-ai-labs/geas/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/armature-ai-labs/geas/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/armature-ai-labs/geas/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/armature-ai-labs/geas/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/armature-ai-labs/geas/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/armature-ai-labs/geas/compare/v0.1.0...v0.1.1
