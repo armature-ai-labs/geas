@@ -140,6 +140,12 @@ a walking policy trained on CPU MuJoCo walks the same there (`python/gpu_replay.
 [docs/geas-gpu.md](docs/geas-gpu.md). Design notes and every measurement:
 [docs/gpu-physics-phase1.md](docs/gpu-physics-phase1.md).
 
+## Contributing
+
+Contributions are welcome. Everyone, including members and owners of armature-ai-labs, signs the
+[Contributor License Agreement](CLA.md) once on their first pull request before it can merge; see
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Licence
 
 Apache License 2.0 ([LICENSE](LICENSE)). Geas re-implements MuJoCo algorithms and follows several

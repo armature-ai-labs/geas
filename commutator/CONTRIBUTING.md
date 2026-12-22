@@ -19,12 +19,6 @@ All three must pass; CI runs them on x86_64 and on ARM64 (the architecture of NV
 3. **No invented numbers.** Latency, power and quality figures must be measured or clearly marked illustrative.
 4. **Plain errors.** Error messages say what went wrong and how to fix it.
 
-## Sign-off
+## Contributor License Agreement
 
-Commits need a Developer Certificate of Origin sign-off:
-
-```bash
-git commit -s -m "Short description"
-```
-
-This adds `Signed-off-by: Your Name <you@example.com>`, confirming you wrote the change or have the right to submit it under Apache 2.0. See https://developercertificate.org/.
+Commutator is part of the Geas repository, so the same rule applies: everyone signs the [Contributor License Agreement](../CLA.md) once, on their first pull request, before it can merge. This replaces the earlier DCO sign-off. See the [main contributing guide](../CONTRIBUTING.md) for how to sign.

@@ -7,6 +7,11 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 
 ## [Unreleased]
 
+### Added
+- Contributor License Agreement: everyone, maintainers included, signs [CLA.md](CLA.md) once on
+  their first pull request, by comment. `main` now only changes through pull requests with the
+  `CLA` check passing, with no bypass. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## [0.2.0] - 2026-12-20
 
 ### Changed
