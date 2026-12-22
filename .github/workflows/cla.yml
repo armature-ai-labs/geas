@@ -47,7 +47,8 @@ jobs:
           allowlist: dependabot[bot],github-actions[bot]
           lock-pullrequest-aftermerge: false
           create-file-commit-message: "Create the CLA signatures file"
-          signed-commit-message: "$contributorName signed the CLA in $owner/$repo#$pullRequestNo"
+          # The action fills in $contributorName, $owner and $repo; the PR number is in cla.json.
+          signed-commit-message: "$contributorName signed the CLA in $owner/$repo"
           custom-notsigned-prcomment: >-
             Thank you for your pull request. Before we can merge it, everyone who made a
             commit in it needs to sign our [Contributor License Agreement](https://github.com/armature-ai-labs/geas/blob/main/CLA.md)
