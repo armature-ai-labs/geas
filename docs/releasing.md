@@ -13,11 +13,19 @@ release.
    ```
 2. Check the new `## [0.1.1] - YYYY-MM-DD` section in `CHANGELOG.md` (the app shows it under
    Settings > About as "What's new") and update the links at the bottom.
-3. Commit, tag and push:
+3. `main` only changes through pull requests (no one can bypass this, admins included), so the
+   release commit goes through one. Commit on a branch, open a PR and merge it once the `CLA` and
+   other checks pass, then tag the merged commit on `main` and push the tag:
    ```bash
+   git switch -c release-0.1.1
    git commit -am "Release 0.1.1"
+   git push -u origin release-0.1.1
+   gh pr create --fill
+   gh pr checks --watch && gh pr merge --merge
+   # after the merge:
+   git switch main && git pull --ff-only
    git tag -a v0.1.1 -m "Geas 0.1.1"
-   git push origin main v0.1.1
+   git push origin v0.1.1
    ```
 4. `.github/workflows/release.yml` checks that the tag, the sources and the changelog agree, builds
    and checks the CLI on macOS and Linux (`geas validate`), builds the desktop app for macOS (signed,

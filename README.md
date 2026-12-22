@@ -99,6 +99,7 @@ config, the exact command and the workspace commit to `<run>/geas.toml`.
 | Walking task spec and parity with the replica | [docs/velocity-hd1910-spec.md](docs/velocity-hd1910-spec.md) |
 | CPU benchmarks and the six-run comparison | [docs/benchmark-log.md](docs/benchmark-log.md), [docs/six-run-benchmark.md](docs/six-run-benchmark.md) |
 | Releasing | [docs/releasing.md](docs/releasing.md), [CHANGELOG.md](CHANGELOG.md) |
+| Contributing and the CLA | [CONTRIBUTING.md](CONTRIBUTING.md), [CLA.md](CLA.md), [CLA-corporate.md](CLA-corporate.md) |
 
 ## Robot model
 
@@ -139,6 +140,12 @@ a walking policy trained on CPU MuJoCo walks the same there (`python/gpu_replay.
 [docs/gpu-training-env.md](docs/gpu-training-env.md)). Supported features, switches and settings:
 [docs/geas-gpu.md](docs/geas-gpu.md). Design notes and every measurement:
 [docs/gpu-physics-phase1.md](docs/gpu-physics-phase1.md).
+
+## Contributing
+
+Contributions are welcome. Everyone, including members and owners of armature-ai-labs, signs the
+[Contributor License Agreement](CLA.md) once on their first pull request before it can merge; see
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
 
