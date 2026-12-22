@@ -14,13 +14,15 @@ name: CLA
 on:
   issue_comment:
     types: [created]
+  # No `closed`: a run on a closed PR passes without checking anyone, and that green
+  # result would sit on the same commit as the real check.
   pull_request_target:
-    types: [opened, reopened, synchronize, closed]
+    types: [opened, reopened, synchronize]
 
 permissions:
   actions: write        # re-run the PR's check after someone signs
   contents: write       # write signatures to the cla-signatures branch
-  pull-requests: write  # comment on the PR, lock it after merge
+  pull-requests: write  # comment on the PR
   statuses: write
 
 jobs:
@@ -43,8 +45,10 @@ jobs:
           path-to-signatures: signatures/version1/cla.json
           branch: cla-signatures
           allowlist: dependabot[bot],github-actions[bot]
+          lock-pullrequest-aftermerge: false
           create-file-commit-message: "Create the CLA signatures file"
-          signed-commit-message: "$contributorName signed the CLA in $owner/$repo#$pullRequestNo"
+          # The action fills in $contributorName, $owner and $repo; the PR number is in cla.json.
+          signed-commit-message: "$contributorName signed the CLA in $owner/$repo"
           custom-notsigned-prcomment: >-
             Thank you for your pull request. Before we can merge it, everyone who made a
             commit in it needs to sign our [Contributor License Agreement](https://github.com/armature-ai-labs/geas/blob/main/CLA.md)
