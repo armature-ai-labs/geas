@@ -1,7 +1,8 @@
 """How well does a walking policy do what it is told, and does it stay inside the real joint limits?
 
 One command at a time (turn on the spot, turn while walking, forward, sideways), held for the whole run, many robots per command.
-Prints the speed it really reached for each, then for every joint how often the policy's target or
+Prints the speed it really reached for each (and "stuck": the share of robots that reached less than a
+fifth of it, because an average hides robots that just stand there), then for every joint how often the policy's target or
 the joint itself is outside the robot profile's limits (crates/geas-robot/robots/microduck). The
 real duck holds targets inside those limits.
 
@@ -73,7 +74,8 @@ def measure(ckpt: str, a) -> dict:
     for i, (k, v) in enumerate(cmds):
         s = slice(i * a.per, (i + 1) * a.per)
         m = mean[s].mean(axis=0)
-        rows.append({"command": k, "asked": v, "got": [round(float(x), 3) for x in m],
+        stuck = float(np.mean(mean[s, AXIS[k]] / v < 0.2)) if k != "still" else 0.0
+        rows.append({"command": k, "asked": v, "got": [round(float(x), 3) for x in m], "stuck_pct": round(100 * stuck),
                      "falls_per_min": round(float(falls[s].sum() / (a.per * a.ticks * 0.02 / 60)), 3)})
     total = n * a.ticks
     limits = {j["name"]: {"target_outside_pct": round(100 * float(t_out[i]) / total, 3),
@@ -102,7 +104,8 @@ def main():
         print(f"\n{ck}\n  share of the asked speed reached: " + ", ".join(f"{k} {v:.0%}" for k, v in r["ratio"].items())
               + f"; falls per minute {r['falls_per_min']}")
         for k in GRID:
-            print(f"  {k:9}" + "  ".join(f"{x['asked']:+.2f}>{x['got'][AXIS[k]]:+.2f}" for x in r["commands"] if x["command"] == k))
+            print(f"  {k:9}" + "  ".join(f"{x['asked']:+.2f}>{x['got'][AXIS[k]]:+.2f}" + (f" ({x['stuck_pct']}% stuck)" if x["stuck_pct"] >= 5 else "")
+                                         for x in r["commands"] if x["command"] == k))
         bad = {k: v for k, v in r["limits"].items() if v["target_outside_pct"] or v["joint_outside_pct"]}
         for k, v in bad.items():
             print(f"  {k:16} target outside {v['target_outside_pct']:6.2f}% of the time (by up to {v['target_past_by_deg']:.0f} deg), joint outside {v['joint_outside_pct']:.2f}%")
