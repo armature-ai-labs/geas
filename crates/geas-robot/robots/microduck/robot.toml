@@ -1,0 +1,252 @@
+# microDuck. Angles are radians, zero as in the MuJoCo model. Format: docs/robot-profiles.md.
+# crates/geas-core/tests/robot_profile.rs checks these numbers against the simulator's.
+schema = 1
+id = "microduck"
+name = "microDuck"
+kind = "biped"
+about = "A small two-legged walking robot with a moving head and beak. It has 15 servos: five in each leg, four in the neck and head, one in the beak."
+default_variant = "hd1910"
+sources = [
+  "Joint names and limits: robot_walk.xml, fanhao375/microduck-replica at 034bb0c; ankles and head roll use the tighter limits for real ducks in Armature-Duck-2.0-Firmware (studio/commit.py, LIMITS_DEG)",
+  "Home pose, command ranges, 70 degree fall angle, 50 Hz: crates/geas-core/src/task.rs and env.rs (walking task, end of the curriculum)",
+  "Servo supply ranges used in training: crates/geas-core/src/bam.rs",
+  "Port 8000, servo ids, beak, sensors and the 0.5 s deadman: Armature-Duck-2.0-Firmware at fafedf3",
+]
+
+[connect]
+over = "network"
+port = 8000
+
+# The walking policy drives the joints. An agent asks for motion through [[command]], never per joint.
+[control]
+accepts = "commands"
+hz = 50
+
+[safety]
+stop = "All servos go limp. A standing duck falls over."
+max_tilt = 1.2217
+rules = [
+  "Keep a person next to the duck whenever its servos are on.",
+  "Start on a stand or in a harness, with zero speed, and raise the speed slowly.",
+  "Use it on a flat floor, away from table edges and stairs.",
+  "After a fall, stop first. Do not send another walk command until a person has checked the duck.",
+]
+
+[[variant]]
+id = "hd1910"
+name = "Armature Duck 2.0"
+servo = "Feetech HD-1910"
+trained_volts = [7.4, 8.0]
+
+[[variant]]
+id = "xl330"
+name = "Pollen microDuck"
+servo = "Dynamixel XL330"
+trained_volts = [6.5, 8.2]
+
+[[sensor]]
+id = "imu"
+about = "Angular velocity and the direction of gravity"
+
+[[sensor]]
+id = "joints"
+about = "Position and speed of every joint"
+
+[[sensor]]
+id = "battery"
+about = "Battery voltage"
+
+[[sensor]]
+id = "camera"
+about = "Head camera"
+optional = true
+
+[[sensor]]
+id = "tof"
+about = "Distance sensor"
+optional = true
+
+[[sensor]]
+id = "microphone"
+about = "Microphone"
+optional = true
+
+# Ranges the walking policies were trained on. Asking for more is outside what they have seen.
+# robotd stops walking 0.5 s after the last speed command (its deadman); a head pose holds.
+[[command]]
+id = "forward"
+about = "Walking speed, forward positive"
+unit = "m/s"
+min = -0.4
+max = 0.4
+expires = 0.5
+
+[[command]]
+id = "sideways"
+about = "Walking speed to the side, left positive"
+unit = "m/s"
+min = -0.3
+max = 0.3
+expires = 0.5
+
+[[command]]
+id = "turn"
+about = "Turning speed, left positive"
+unit = "rad/s"
+min = -1.0
+max = 1.0
+expires = 0.5
+
+# Head commands are offsets from home. The policies trained on neck offsets up to 1.1 rad, but the
+# joint has only 0.698 rad above home, so the range stops there.
+[[command]]
+id = "neck_pitch"
+about = "Neck pitch from home"
+unit = "rad"
+min = -1.1
+max = 0.69
+joint = "neck_pitch"
+
+[[command]]
+id = "head_pitch"
+about = "Head pitch from home"
+unit = "rad"
+min = -1.1
+max = 1.1
+joint = "head_pitch"
+
+[[command]]
+id = "head_yaw"
+about = "Head yaw from home"
+unit = "rad"
+min = -1.4
+max = 1.4
+joint = "head_yaw"
+
+[[command]]
+id = "head_roll"
+about = "Head roll from home"
+unit = "rad"
+min = -0.31
+max = 0.31
+joint = "head_roll"
+
+# Servo 34. Not in the simulator and not driven by the walking policy.
+[[command]]
+id = "beak"
+about = "Beak opening, 0 closed and 1 fully open"
+unit = "fraction"
+min = 0.0
+max = 1.0
+
+[[joint]]
+name = "left_hip_yaw"
+id = 20
+group = "left leg"
+min = -0.4363
+max = 0.5236
+home = 0.0
+
+[[joint]]
+name = "left_hip_roll"
+id = 21
+group = "left leg"
+min = -0.384
+max = 0.384
+home = -0.0873
+
+[[joint]]
+name = "left_hip_pitch"
+id = 22
+group = "left leg"
+min = -1.5708
+max = 1.5708
+home = -0.4579
+
+[[joint]]
+name = "left_knee"
+id = 23
+group = "left leg"
+min = -1.5708
+max = 1.5708
+home = -0.0049
+
+[[joint]]
+name = "left_ankle"
+id = 24
+group = "left leg"
+min = -1.2217
+max = 1.2217
+home = 0.453
+
+[[joint]]
+name = "neck_pitch"
+id = 30
+group = "head"
+min = -1.5708
+max = 1.0472
+home = 0.3491
+
+[[joint]]
+name = "head_pitch"
+id = 31
+group = "head"
+min = -1.5708
+max = 1.5708
+home = 0.3491
+
+[[joint]]
+name = "head_yaw"
+id = 32
+group = "head"
+min = -2.9671
+max = 2.9671
+home = 0.0
+
+[[joint]]
+name = "head_roll"
+id = 33
+group = "head"
+min = -0.349
+max = 0.349
+home = 0.0
+
+[[joint]]
+name = "right_hip_yaw"
+id = 10
+group = "right leg"
+min = -0.5236
+max = 0.4363
+home = 0.0
+
+[[joint]]
+name = "right_hip_roll"
+id = 11
+group = "right leg"
+min = -0.384
+max = 0.384
+home = 0.0873
+
+[[joint]]
+name = "right_hip_pitch"
+id = 12
+group = "right leg"
+min = -1.5708
+max = 1.5708
+home = 0.4579
+
+[[joint]]
+name = "right_knee"
+id = 13
+group = "right leg"
+min = -1.5708
+max = 1.5708
+home = 0.0049
+
+[[joint]]
+name = "right_ankle"
+id = 14
+group = "right leg"
+min = -1.2217
+max = 1.2217
+home = -0.453

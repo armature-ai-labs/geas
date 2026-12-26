@@ -63,7 +63,7 @@ AuthKey_<KEYID>.p8` checks the key with Apple and sets `APPLE_API_KEY_P8`, `APPL
    armature-ai-labs/homebrew-tap; `brew upgrade geas` then installs it).
 6. Publish the crates, in dependency order, from a clean checkout of the tag:
    ```bash
-   cargo publish -p geas-gpu && cargo publish -p geas-core && cargo publish -p geas-cli
+   cargo publish -p geas-gpu && cargo publish -p geas-core && cargo publish -p geas-robot && cargo publish -p geas-cli
    ```
    (`geas-bench` is not published.)
 

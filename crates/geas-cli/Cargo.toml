@@ -22,3 +22,5 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
 ctrlc = "3"
+geas-core = { path = "../geas-core", version = "=0.2.0" }
+geas-robot = { path = "../geas-robot", version = "=0.2.0" }

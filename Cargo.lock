@@ -458,6 +458,8 @@ dependencies = [
  "chrono",
  "clap",
  "ctrlc",
+ "geas-core",
+ "geas-robot",
  "serde",
  "serde_json",
  "toml",
@@ -468,6 +470,7 @@ name = "geas-core"
 version = "0.2.0"
 dependencies = [
  "geas-gpu",
+ "geas-robot",
  "mujoco-rs",
  "rayon",
  "serde",
@@ -491,6 +494,14 @@ dependencies = [
  "objc2-foundation",
  "objc2-metal",
  "rayon",
+]
+
+[[package]]
+name = "geas-robot"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "toml",
 ]
 
 [[package]]

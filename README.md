@@ -98,6 +98,9 @@ config, the exact command and the workspace commit to `<run>/geas.toml`.
 | Deploying to the HD-1910 duck | [docs/duck-deploy.md](docs/duck-deploy.md) |
 | Walking task spec and parity with the replica | [docs/velocity-hd1910-spec.md](docs/velocity-hd1910-spec.md) |
 | CPU benchmarks and the six-run comparison | [docs/benchmark-log.md](docs/benchmark-log.md), [docs/six-run-benchmark.md](docs/six-run-benchmark.md) |
+| GPU physics vs MuJoCo: neighbour and paired transfer checks (`geas transfer`) | [docs/physics-agreement-checks.md](docs/physics-agreement-checks.md) |
+| `geas mcp`: let an AI agent operate simulated robots | [docs/geas-mcp.md](docs/geas-mcp.md) |
+| Robot profiles: what each robot is and its limits, for people and AI agents | [docs/robot-profiles.md](docs/robot-profiles.md) |
 | Releasing | [docs/releasing.md](docs/releasing.md), [CHANGELOG.md](CHANGELOG.md) |
 | Contributing and the CLA | [CONTRIBUTING.md](CONTRIBUTING.md), [CLA.md](CLA.md), [CLA-corporate.md](CLA-corporate.md) |
 

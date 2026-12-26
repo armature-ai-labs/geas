@@ -1,0 +1,98 @@
+# SO-101 follower arm. Angles are radians, zero in the middle of each joint's travel (the "new
+# calibration" model). Format: docs/robot-profiles.md.
+schema = 1
+id = "so101"
+name = "SO-101"
+kind = "arm"
+about = "A small desktop robot arm with five joints and a gripper, driven by six Feetech STS3215 bus servos over USB."
+default_variant = "follower"
+sources = [
+  "Joint names and limits: Simulation/SO101/so101_new_calib.urdf, TheRobotStudio/SO-ARM100 at a758567 (its effort and velocity limits of 10 are placeholders and are not used)",
+  "Servo ids, baud rate, speed limit (60 ticks per 30 Hz cycle), 200 tick alignment: SO101-Studio at 0cf17ef",
+]
+
+[connect]
+over = "usb"
+baud = 1000000
+
+[control]
+accepts = "joints"
+hz = 30
+
+[safety]
+stop = "Torque goes off on every joint. The arm drops under its own weight, and so does anything it holds."
+max_joint_speed = 2.76
+rules = [
+  "Keep hands, faces and cables out of the arm's reach while torque is on.",
+  "Calibrate each arm before moving it. The limits here are the design's; a real arm's own calibration can be tighter, and the tighter one wins.",
+  "Before turning torque on, set every goal to the joint's present position, so the arm holds still instead of jumping.",
+  "Before a leader arm drives a follower, every joint must agree within 0.31 rad (18 degrees).",
+  "Keep a hand near the power switch the first time a new policy runs.",
+]
+
+[[variant]]
+id = "follower"
+name = "Follower arm"
+servo = "Feetech STS3215"
+
+[[variant]]
+id = "leader"
+name = "Leader arm, moved by hand with torque off"
+servo = "Feetech STS3215"
+
+[[sensor]]
+id = "joints"
+about = "Position, speed, load, voltage and temperature of every servo"
+
+[[sensor]]
+id = "camera"
+about = "One or more USB cameras, on the wrist or beside the arm"
+optional = true
+
+[[joint]]
+name = "shoulder_pan"
+id = 1
+group = "arm"
+min = -1.9198
+max = 1.9198
+home = 0.0
+
+[[joint]]
+name = "shoulder_lift"
+id = 2
+group = "arm"
+min = -1.7453
+max = 1.7453
+home = 0.0
+
+[[joint]]
+name = "elbow_flex"
+id = 3
+group = "arm"
+min = -1.69
+max = 1.69
+home = 0.0
+
+[[joint]]
+name = "wrist_flex"
+id = 4
+group = "arm"
+min = -1.658
+max = 1.658
+home = 0.0
+
+[[joint]]
+name = "wrist_roll"
+id = 5
+group = "arm"
+min = -2.7438
+max = 2.8412
+home = 0.0
+
+[[joint]]
+name = "gripper"
+id = 6
+group = "gripper"
+min = -0.1745
+max = 1.7453
+home = 0.0

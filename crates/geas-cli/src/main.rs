@@ -14,6 +14,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 
 mod cloud;
+mod mcp;
+mod robots;
+mod sim;
 
 const TASKS: &[&str] = &[
     "velocity",
@@ -50,6 +53,29 @@ enum Cmd {
     Export(ExportArgs),
     /// Run the checks: servo models vs the Python reference, and every task on both servos
     Validate,
+    /// Paired transfer check: play a walking policy from the same episodes on CPU MuJoCo and on
+    /// Geas GPU physics and test whether one engine makes falls more likely.
+    /// geas transfer <model_N.npz> [--envs 1024] [--motor hd1910] [--json out.json] (--help for all)
+    #[command(disable_help_flag = true)]
+    Transfer {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Robot profiles: what each robot is, what it may be asked to do, and its limits
+    Robots {
+        #[command(subcommand)]
+        cmd: Option<robots::RobotsCmd>,
+    },
+    /// Let an AI agent operate simulated robots: a Model Context Protocol server on stdin and stdout.
+    /// For Claude Code: claude mcp add geas -- geas mcp
+    Mcp {
+        /// Walking checkpoint for the simulated microDuck (default: the newest one under runs/)
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        /// Its servo model, hd1910 or xl330 (default: from the run's geas.toml)
+        #[arg(long)]
+        motor: Option<String>,
+    },
     /// List training runs with their progress
     Runs {
         #[arg(long, default_value_t = 10)]
@@ -297,14 +323,34 @@ fn main() -> ExitCode {
             }
         };
     }
+    // Built-in profiles need no workspace; a workspace's robots/ folder adds to them.
+    if let Cmd::Robots { cmd } = cli.cmd {
+        return match robots::run(find_root(cli.root).ok().as_deref(), cmd) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("geas: {e:#}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    if let Cmd::Mcp { policy, motor } = cli.cmd {
+        return match mcp_server(find_root(cli.root).ok(), policy, motor) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("geas: {e:#}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let result = find_root(cli.root.clone()).and_then(|root| match cli.cmd {
         Cmd::Train(a) => train(&root, a),
         Cmd::Eval(a) => eval(&root, a),
         Cmd::Export(a) => export(&root, a),
         Cmd::Validate => validate(&root),
+        Cmd::Transfer { args } => transfer(&root, args),
         Cmd::Runs { limit } => runs(&root, limit),
         Cmd::Doctor => doctor(&root),
-        Cmd::Init { .. } => unreachable!(),
+        Cmd::Init { .. } | Cmd::Robots { .. } | Cmd::Mcp { .. } => unreachable!(),
         Cmd::Serve { args } => serve(&root, args),
         Cmd::Cloud { cmd } => match cmd {
             CloudCmd::Login { token_stdin: true } => cloud::login_stdin(),
@@ -781,6 +827,55 @@ fn serve(root: &Path, mut args: Vec<String>) -> Result<u8> {
     run(&mut cmd)
 }
 
+/// `python/transfer_check.py` with the MLX environment's Python and this build's env library.
+/// Paths in `args` are taken from the folder geas runs in.
+fn transfer(root: &Path, args: Vec<String>) -> Result<u8> {
+    let lib = exe_dir()?.join(core_lib_name());
+    need_file(&lib, "geas-core library", "cargo build --release --workspace")?;
+    let mut cmd = Command::new(numpy_python(root));
+    cmd.arg(root.join("python/transfer_check.py"))
+        .args(&args)
+        .env("GEAS_CORE_LIB", &lib);
+    run(&mut cmd)
+}
+
+/// `geas mcp`. Works without a workspace, with the simulated arm only: the duck needs the robot model
+/// and a trained policy.
+fn mcp_server(root: Option<PathBuf>, policy: Option<PathBuf>, motor: Option<String>) -> Result<()> {
+    if let Some(p) = &policy {
+        need_file(p, "walking checkpoint", "check the path given with --policy")?;
+    }
+    let (robots, broken) = geas_robot::all(root.as_ref().map(|r| r.join("robots")).as_deref());
+    for (folder, why) in broken {
+        eprintln!("geas: skipped {folder}: {why}");
+    }
+    let duck = root.ok_or_else(|| "it needs a Geas workspace (run geas init)".to_string()).and_then(|root| {
+        let (policy, servo) = match policy {
+            Some(p) => {
+                let (task, servo) = task_motor(&p, None, motor).map_err(|e| format!("{e:#}"))?;
+                if task != "velocity" {
+                    return Err(format!("{} is a {task} policy, not a walking one", p.display()));
+                }
+                (p, servo)
+            }
+            None => mcp::newest_walk(&root, |p| task_motor(p, None, motor.clone()).ok())
+                .ok_or("no walking checkpoint under runs/: train one (geas train configs/hd1910-walk-gpu.toml) or give --policy")?,
+        };
+        let robot_dir = root.join(ROBOTS);
+        if !robot_dir.is_dir() {
+            return Err("the robot model is not here: run scripts/setup.sh".into());
+        }
+        let params = if servo == "xl330" { root.join("params/xl330_m6.json") } else { robot_dir.join("hd1910/1910_m6.json") };
+        eprintln!("geas: simulated microDuck walks with {} ({servo})", policy.display());
+        Ok(mcp::DuckFiles { robot_dir, params, servo, policy })
+    });
+    if let Err(why) = &duck {
+        eprintln!("geas: no simulated microDuck: {why}");
+    }
+    mcp::Server::new(robots, duck, Box::new(std::io::stdout())).serve(std::io::stdin().lock());
+    Ok(())
+}
+
 // ---------- eval and export ----------
 
 /// Task and servo model for a checkpoint: flags, else the run folder's geas.toml or train_cfg.json.
@@ -1206,6 +1301,11 @@ fn validate(root: &Path) -> Result<u8> {
         "mm_check",
         "L0 GPU mesh-mesh self collisions (GJK, EPA, multi-contact) vs MuJoCo C",
         vec!["--check".to_string(), "4096".to_string()],
+    ));
+    gpu_checks.push((
+        "neighbour_check",
+        "L0 GPU neighbour check: a world's result has the same bits whatever the other worlds hold",
+        vec!["--envs".to_string(), "1000".to_string()],
     ));
 
     let mut gpu_report = Vec::new();

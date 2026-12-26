@@ -1,0 +1,15 @@
+[package]
+name = "geas-robot"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.95"
+license = "Apache-2.0"
+repository = "https://github.com/armature-ai-labs/geas"
+readme = "../../docs/robot-profiles.md"
+keywords = ["robotics", "robot", "agent", "so101", "profile"]
+categories = ["science::robotics"]
+description = "Geas robot profiles: what a robot is, what it may be asked to do and its limits, for people and AI agents"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

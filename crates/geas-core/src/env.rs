@@ -484,6 +484,46 @@ impl BatchEnv {
         self.gpu_upload_all();
     }
 
+    /// Fix the command delay at `lag` substeps instead of the task's random range. For paired
+    /// checks; call before `enable_gpu` (the GPU servo kernel is built with the delay).
+    pub fn set_fixed_act_delay(&mut self, lag: usize) {
+        self.cfg.act_delay_lag = (lag, lag);
+    }
+
+    /// Command every env: walking speeds and head pose (from home), with no body pose. Held until the
+    /// next call: the task's own random commands are off from here to the next reset.
+    pub fn set_command(&mut self, twist: [f64; 3], head: [f64; 4]) {
+        for e in self.chunks.iter_mut().flat_map(|ch| ch.envs.iter_mut()) {
+            (e.twist, e.head_cmd, e.body_cmd) = (twist, head, [0.0; 6]);
+            (e.t_twist, e.t_head, e.t_body) = (f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        }
+    }
+
+    /// Re-seed every env's random stream as `new` did, and reset every env. Two envs built
+    /// alike and re-seeded alike start from the same states and draw the same commands, pushes
+    /// and observation noise (with a fixed command delay), whichever physics steps them.
+    /// `nudge` is added to every env's first velocity after the reset (0 for none): a control
+    /// that shows how far runs drift apart from a tiny difference alone.
+    pub fn reseed(&mut self, seed: u64, nudge: f64) {
+        let mut env_id = 0u64;
+        for ch in self.chunks.iter_mut() {
+            for e in ch.envs.iter_mut() {
+                e.rng = Rng::seeded(seed ^ ((env_id + 1) << 20));
+                env_id += 1;
+            }
+        }
+        self.reset_all();
+        if nudge != 0.0 {
+            for ch in self.chunks.iter_mut() {
+                for e in ch.envs.iter() {
+                    unsafe { *(*ch.datas[e.data_idx].0).qvel += nudge };
+                }
+            }
+            #[cfg(all(feature = "gpu", target_os = "macos"))]
+            self.gpu_upload_all();
+        }
+    }
+
     /// One control tick for every env: actions (num_envs x nj, raw policy output) in;
     /// obs, rew, done, timeout out. Done envs are reset and their obs is the new episode's.
     pub fn step(&mut self, actions: &[f32]) {
@@ -1230,6 +1270,17 @@ unsafe fn base_ang_vel_and_gravity(d: *mut mjData) -> (V3, V3) {
 
 /// One control tick for one env. Returns (reward, done, timeout).
 #[allow(clippy::too_many_arguments)]
+/// This substep's command delay. A fixed delay (paired checks) draws nothing, so the env's random
+/// stream (commands, pushes, noise) stays the same as on the GPU servo, which has its own.
+#[inline]
+fn draw_lag(rng: &mut Rng, (lo, hi): (usize, usize)) -> usize {
+    if lo == hi {
+        lo
+    } else {
+        rng.int_incl(lo, hi)
+    }
+}
+
 fn step_env(
     m: *mut mjModel,
     d: *mut mjData,
@@ -1277,7 +1328,7 @@ fn step_env(
             // Actuator command delay: push this substep's target, read a lagged one (3..6 substeps).
             e.delay_head = (e.delay_head + 1) % (MAX_LAG + 1);
             e.delay[e.delay_head * nj..(e.delay_head + 1) * nj].copy_from_slice(&target[..nj]);
-            let lag = e.rng.int_incl(cfg.act_delay_lag.0, cfg.act_delay_lag.1);
+            let lag = draw_lag(&mut e.rng, cfg.act_delay_lag);
             let slot = (e.delay_head + MAX_LAG + 1 - lag) % (MAX_LAG + 1);
             let mut lagged = [0.0f64; 32];
             lagged[..nj].copy_from_slice(&e.delay[slot * nj..(slot + 1) * nj]);
@@ -2317,7 +2368,7 @@ pub(crate) mod gpu_backend {
                                 for j in 0..nj {
                                     e.delay[e.delay_head * nj + j] = *tgt.add(w * nj + j);
                                 }
-                                let lag = e.rng.int_incl(cfg.act_delay_lag.0, cfg.act_delay_lag.1);
+                                let lag = draw_lag(&mut e.rng, cfg.act_delay_lag);
                                 let slot = (e.delay_head + MAX_LAG + 1 - lag) % (MAX_LAG + 1);
                                 let mut lagged = [0.0f64; 32];
                                 lagged[..nj].copy_from_slice(&e.delay[slot * nj..(slot + 1) * nj]);
@@ -2479,6 +2530,169 @@ pub(crate) mod gpu_backend {
                     eprintln!("geas_core profile, ms per tick over {n} ticks: tick start {:.2}, GPU job + copies {:.2}, tick end (mj_forward, rewards, obs, resets) {:.2}", acc[0] * k, acc[1] * k, acc[2] * k);
                 }
             }
+        }
+    }
+
+    /// Every per-world input buffer of the stepper, with its floats per world.
+    fn world_buffers(st: &GpuStepper) -> Vec<(&'static str, usize, &mut [f32])> {
+        vec![
+            ("qpos", st.nq, st.qpos()),
+            ("qvel", st.nv, st.qvel()),
+            ("ctrl", st.nu, st.ctrl()),
+            ("dof params", 3 * st.nv, st.dofp()),
+            ("pair friction", st.np1, st.pair_frictions()),
+            ("warm start", st.nv, st.qacc_warm()),
+            ("loads and exports", st.aux_stride, st.aux_mut()),
+            ("servo state", st.pre_state_floats, st.pre_state()),
+            ("body params", 7 * st.dr_bodies.len(), st.body_params()),
+        ]
+    }
+
+    /// Index of the constraint-row count in `world_outputs` (Newton iterations follow it).
+    fn outputs_rows(st: &GpuStepper) -> usize {
+        world_buffers(st).iter().map(|(_, n, _)| *n).sum()
+    }
+
+    /// Which buffer and element a float of `world_outputs` is.
+    fn float_name(st: &GpuStepper, mut i: usize) -> String {
+        for (name, n, _) in world_buffers(st) {
+            if i < n {
+                return format!("{name}[{i}]");
+            }
+            i -= n;
+        }
+        match i {
+            0 => "constraint rows".into(),
+            1 => "Newton iterations".into(),
+            k => format!("mesh-mesh contacts[{}]", k - 2),
+        }
+    }
+
+    /// Everything a world's step produces, as bits: its input buffers after the step, plus its
+    /// constraint rows, Newton iterations and mesh-mesh contacts of the last substep. The length
+    /// varies with the contact counts; worlds that differ in length differ.
+    fn world_outputs(st: &GpuStepper, w: usize) -> Vec<u32> {
+        let mut v = Vec::new();
+        for (_, n, b) in world_buffers(st) {
+            if n > 0 {
+                v.extend(b[w * n..(w + 1) * n].iter().map(|x| x.to_bits()));
+            }
+        }
+        let (r, i) = st.rows_iters(w);
+        v.push(r.to_bits());
+        v.push(i.to_bits());
+        // Mesh-mesh slots: the count and the contacts it covers, which is all the front kernel
+        // reads. Entries past the count are left from earlier substeps by design.
+        let stride = geas_gpu::msl_mm::MM_STRIDE;
+        let mmc = st.mm_contacts();
+        for s in 0..st.nmm {
+            let r = &mmc[(w * st.nmm + s) * stride..(w * st.nmm + s + 1) * stride];
+            let n = (r[0] as usize).min(4);
+            v.extend(r[..1 + 7 * n].iter().map(|x| x.to_bits()));
+        }
+        v
+    }
+
+    impl BatchEnv {
+        /// Neighbour check: a world's result must have the same bits whatever the other worlds
+        /// hold. A compiler or kernel bug that lets worlds share a register or memory (as nvcc
+        /// 12.8-13.4 did in mmp_sgs_uwlab's CUDA kernel) shows up here. Needs `enable_gpu`.
+        ///
+        /// Runs `warm` ticks of random actions so worlds differ, snapshots every per-world GPU
+        /// buffer, then steps `ticks` control ticks on the GPU alone (servo, self collisions,
+        /// physics) four times from that snapshot: as it is, again as it is (run to run), with
+        /// the worlds in reverse order, shuffled, and with every odd world given another world's
+        /// state. Each world's outputs must match the first run's for the same start, bit for bit.
+        pub fn neighbour_check(&mut self, warm: usize, ticks: usize) -> (String, bool) {
+            let nj = self.layout.nj;
+            let mut r = Rng::seeded(17);
+            for _ in 0..warm {
+                let a: Vec<f32> = (0..self.num_envs * nj)
+                    .map(|_| (r.normal() * 0.3) as f32)
+                    .collect();
+                self.step(&a);
+            }
+            let nsub = self.cfg.decimation * ticks;
+            let g = self.gpu.as_ref().expect("enable_gpu first");
+            let st = &g.st;
+            let nw = st.nw;
+            let snap: Vec<(usize, Vec<f32>)> = world_buffers(st)
+                .into_iter()
+                .map(|(_, n, b)| (n, b.to_vec()))
+                .collect();
+            // Load the snapshot with world w taking the start state of world src[w], then step.
+            // `bump`: a world whose first velocity is moved by one unit in the last place.
+            let run = |src: &[usize], bump: Option<usize>| -> Vec<Vec<u32>> {
+                for ((n, s), (_, _, b)) in snap.iter().zip(world_buffers(st)) {
+                    for w in 0..nw {
+                        b[w * n..(w + 1) * n].copy_from_slice(&s[src[w] * n..(src[w] + 1) * n]);
+                    }
+                }
+                if let Some(w) = bump {
+                    let v = &mut st.qvel()[w * st.nv];
+                    *v = f32::from_bits(v.to_bits() ^ 1);
+                }
+                st.step(nsub);
+                (0..nw).map(|w| world_outputs(st, w)).collect()
+            };
+            let ident: Vec<usize> = (0..nw).collect();
+            let base = run(&ident, None);
+            // Control: the check must see a one-ulp change, and only in the world that had it.
+            let probe = nw / 3;
+            let bumped = run(&ident, Some(probe));
+            let changed: Vec<usize> = (0..nw).filter(|&w| bumped[w] != base[w]).collect();
+            let control_ok = changed == [probe];
+            let mut shuffled = ident.clone();
+            for i in (1..nw).rev() {
+                shuffled.swap(i, r.int_incl(0, i));
+            }
+            let odd: Vec<usize> = (0..nw)
+                .map(|w| if w % 2 == 1 { (w + nw / 2) % nw } else { w })
+                .collect();
+            let cases: [(&str, Vec<usize>); 4] = [
+                ("run to run", ident.clone()),
+                ("reversed", (0..nw).rev().collect()),
+                ("shuffled", shuffled),
+                ("odd worlds swapped", odd),
+            ];
+            let mut ok = control_ok;
+            let mut rep = format!(
+                "{nw} worlds, {ticks} ticks ({nsub} substeps), {} floats per world: control (one ulp in world {probe}): {} changed{};",
+                base[0].len(),
+                if changed.len() == 1 { format!("world {}", changed[0]) } else { format!("{} worlds", changed.len()) },
+                if control_ok { "" } else { " (FAIL: expected only that world)" },
+            );
+            for (name, src) in cases.iter() {
+                let out = run(src, None);
+                // World w started from world src[w]'s state, so it must end as base[src[w]].
+                let bad: Vec<usize> = (0..nw).filter(|&w| out[w] != base[src[w]]).collect();
+                ok &= bad.is_empty();
+                rep += &format!(" {name}: {} of {nw} differ", bad.len());
+                for &w in bad.iter().take(3) {
+                    let (o, b) = (&out[w], &base[src[w]]);
+                    let len = o.len().min(b.len());
+                    let diff: Vec<usize> = (0..len).filter(|&i| o[i] != b[i]).collect();
+                    let i = diff.first().copied().unwrap_or(len);
+                    let at = |x: &Vec<u32>| x.get(i).map(|v| f32::from_bits(*v).to_string()).unwrap_or("none".into());
+                    rep += &format!(
+                        " [world {w} (start of {}): {} floats differ ({} vs {} floats), first {} ({} vs {}), rows/iters {}/{} vs {}/{}]",
+                        src[w],
+                        diff.len(),
+                        o.len(),
+                        b.len(),
+                        float_name(st, i),
+                        at(o),
+                        at(b),
+                        f32::from_bits(o[outputs_rows(st)]),
+                        f32::from_bits(o[outputs_rows(st) + 1]),
+                        f32::from_bits(b[outputs_rows(st)]),
+                        f32::from_bits(b[outputs_rows(st) + 1]),
+                    );
+                }
+                rep += ";";
+            }
+            // The GPU state has moved on from the CPU's mjData: use a fresh env after this check.
+            (rep, ok)
         }
     }
 
