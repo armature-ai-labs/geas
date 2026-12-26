@@ -490,6 +490,15 @@ impl BatchEnv {
         self.cfg.act_delay_lag = (lag, lag);
     }
 
+    /// Command every env: walking speeds and head pose (from home), with no body pose. Held until the
+    /// next call: the task's own random commands are off from here to the next reset.
+    pub fn set_command(&mut self, twist: [f64; 3], head: [f64; 4]) {
+        for e in self.chunks.iter_mut().flat_map(|ch| ch.envs.iter_mut()) {
+            (e.twist, e.head_cmd, e.body_cmd) = (twist, head, [0.0; 6]);
+            (e.t_twist, e.t_head, e.t_body) = (f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        }
+    }
+
     /// Re-seed every env's random stream as `new` did, and reset every env. Two envs built
     /// alike and re-seeded alike start from the same states and draw the same commands, pushes
     /// and observation noise (with a fixed command delay), whichever physics steps them.
