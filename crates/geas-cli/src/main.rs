@@ -50,6 +50,14 @@ enum Cmd {
     Export(ExportArgs),
     /// Run the checks: servo models vs the Python reference, and every task on both servos
     Validate,
+    /// Paired transfer check: play a walking policy from the same episodes on CPU MuJoCo and on
+    /// Geas GPU physics and test whether one engine makes falls more likely.
+    /// geas transfer <model_N.npz> [--envs 1024] [--motor hd1910] [--json out.json] (--help for all)
+    #[command(disable_help_flag = true)]
+    Transfer {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// List training runs with their progress
     Runs {
         #[arg(long, default_value_t = 10)]
@@ -302,6 +310,7 @@ fn main() -> ExitCode {
         Cmd::Eval(a) => eval(&root, a),
         Cmd::Export(a) => export(&root, a),
         Cmd::Validate => validate(&root),
+        Cmd::Transfer { args } => transfer(&root, args),
         Cmd::Runs { limit } => runs(&root, limit),
         Cmd::Doctor => doctor(&root),
         Cmd::Init { .. } => unreachable!(),
@@ -781,6 +790,18 @@ fn serve(root: &Path, mut args: Vec<String>) -> Result<u8> {
     run(&mut cmd)
 }
 
+/// `python/transfer_check.py` with the MLX environment's Python and this build's env library.
+/// Paths in `args` are taken from the folder geas runs in.
+fn transfer(root: &Path, args: Vec<String>) -> Result<u8> {
+    let lib = exe_dir()?.join(core_lib_name());
+    need_file(&lib, "geas-core library", "cargo build --release --workspace")?;
+    let mut cmd = Command::new(numpy_python(root));
+    cmd.arg(root.join("python/transfer_check.py"))
+        .args(&args)
+        .env("GEAS_CORE_LIB", &lib);
+    run(&mut cmd)
+}
+
 // ---------- eval and export ----------
 
 /// Task and servo model for a checkpoint: flags, else the run folder's geas.toml or train_cfg.json.
@@ -1206,6 +1227,11 @@ fn validate(root: &Path) -> Result<u8> {
         "mm_check",
         "L0 GPU mesh-mesh self collisions (GJK, EPA, multi-contact) vs MuJoCo C",
         vec!["--check".to_string(), "4096".to_string()],
+    ));
+    gpu_checks.push((
+        "neighbour_check",
+        "L0 GPU neighbour check: a world's result has the same bits whatever the other worlds hold",
+        vec!["--envs".to_string(), "1000".to_string()],
     ));
 
     let mut gpu_report = Vec::new();

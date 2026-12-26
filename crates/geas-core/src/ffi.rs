@@ -306,3 +306,18 @@ pub extern "C" fn ae_disable_body_dr(h: *mut Handle) {
     let env = &mut hh.env;
     hh.pool.install(|| env.disable_body_dr());
 }
+
+/// Fix the command delay at `lag` substeps (paired checks). Call before `ae_enable_gpu`.
+#[no_mangle]
+pub extern "C" fn ae_set_fixed_act_delay(h: *mut Handle, lag: u32) {
+    unsafe { (*h).env.set_fixed_act_delay(lag as usize) }
+}
+
+/// Re-seed every env's random stream and reset every env; `nudge` is added to each env's first
+/// velocity (0 for none). See `BatchEnv::reseed`.
+#[no_mangle]
+pub extern "C" fn ae_reseed(h: *mut Handle, seed: u64, nudge: f64) {
+    let hh = unsafe { &mut *h };
+    let env = &mut hh.env;
+    hh.pool.install(|| env.reseed(seed, nudge));
+}
