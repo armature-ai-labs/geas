@@ -8,6 +8,12 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 ## [Unreleased]
 
 ### Added
+- `geas mcp`: an MCP server that lets an AI agent operate simulated robots. The microDuck walks in
+  MuJoCo physics with your trained policy; the SO-101 moves its joints. Requests outside a robot's
+  profile are refused, a stop acts during a move and latches, and no real robot can be reached.
+  See docs/geas-mcp.md.
+- `geas-robot` checks commands and joint targets against a profile's limits; `geas-core` runs a trained
+  walking policy without Python (`policy`, `duck`).
 - Robot profiles: `geas robots` lists the robots Geas knows and `geas robots show <id>` prints what an
   AI agent is told about one (guide, limits, commands, safety). Built in: microDuck and SO-101. Add
   your own in a workspace's `robots/` folder and check it with `geas robots check`. New crate

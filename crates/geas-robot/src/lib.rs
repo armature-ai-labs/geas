@@ -3,7 +3,9 @@
 //! (how to behave as this robot's operator, in plain words, for an AI agent). The CLI, the app and
 //! the agent tools all read robots through this crate. Format: docs/robot-profiles.md.
 //!
-//! A profile describes limits. It does not enforce them: the driver or on-robot runner must.
+//! A profile describes limits. The checks in [`limits`] enforce them, for every path that uses them.
+
+pub mod limits;
 
 use std::collections::HashSet;
 use std::fmt::Write;

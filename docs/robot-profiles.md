@@ -22,8 +22,9 @@ geas robots check robots/my-arm   # check a profile you wrote
 
 ## What a profile does not do
 
-**A profile describes limits. It does not enforce them.** The driver or on-robot runner has to refuse
-a target outside them, and that is not built yet. Nothing here replaces a hardware emergency stop.
+**A profile describes limits. Something has to enforce them.** `geas mcp` does, for simulated robots
+([geas-mcp.md](geas-mcp.md)), with the checks in `crates/geas-robot/src/limits.rs`. No driver for a real
+robot uses them yet. Nothing here replaces a hardware emergency stop.
 
 ## Built-in robots
 
