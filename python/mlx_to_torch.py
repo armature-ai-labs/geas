@@ -47,7 +47,7 @@ def norm_state(w: dict, prefix: str) -> dict:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("npz")
-    ap.add_argument("--task", default="velocity", choices=["velocity", "standup", "standup-roll", "standup-roll2", "standup-smooth"])
+    ap.add_argument("--task", default="velocity", choices=["velocity", "velocity-real", "standup", "standup-roll", "standup-roll2", "standup-smooth"])
     ap.add_argument("--motor", default="hd1910", choices=["hd1910", "xl330"])
     ap.add_argument("--out", default=None)
     a = ap.parse_args()

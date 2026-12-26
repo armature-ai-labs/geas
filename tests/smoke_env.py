@@ -18,16 +18,16 @@ from armature_np import ArmatureNumpyEnv, default_lib_path  # noqa: E402
 
 RB = ROOT / "third_party/microduck-replica/software/training/src/mjlab_microduck/robot"
 PARAMS = {"hd1910": RB / "hd1910/1910_m6.json", "xl330": ROOT / "params/xl330_m6.json"}
-SCENES = {"velocity": RB / "microduck/scene_walk.xml"}
+SCENES = {"velocity": RB / "microduck/scene_walk.xml", "velocity-real": RB / "microduck/scene_walk.xml"}
 STANDUP_TASKS = ["standup", "standup-roll", "standup-roll2", "standup-smooth"]
-TERMS = {"velocity": 14, "standup": 23}
+TERMS = {"velocity": 14, "velocity-real": 16, "standup": 23}
 TICKS = 120
 
 
 def run(task: str, motor: str) -> str:
     scene = SCENES.get(task, RB / "microduck/scene.xml")
     env = ArmatureNumpyEnv(str(scene), str(PARAMS[motor]), 64, motor=motor, task=task, num_threads=2, seed=1)
-    want = TERMS["velocity" if task == "velocity" else "standup"]
+    want = TERMS.get(task, TERMS["standup"])
     assert len(env.term_names) == want, f"{task}: {len(env.term_names)} reward terms, expected {want}"
     env.reset()
     rng = np.random.default_rng(0)
@@ -78,7 +78,7 @@ def run_gpu(motor: str) -> str:
 
 def main() -> int:
     print(f"library: {default_lib_path()}")
-    for task in ["velocity", *STANDUP_TASKS]:
+    for task in ["velocity", "velocity-real", *STANDUP_TASKS]:
         for motor in ("hd1910", "xl330"):
             print(run(task, motor), flush=True)
     if sys.platform == "darwin":

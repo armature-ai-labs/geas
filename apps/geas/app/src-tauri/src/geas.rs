@@ -373,7 +373,7 @@ pub fn run_detail(name: String) -> Result<Value, String> {
     Ok(s)
 }
 
-const TASKS: [&str; 5] = ["velocity", "standup", "standup-roll", "standup-roll2", "standup-smooth"];
+const TASKS: [&str; 6] = ["velocity", "velocity-real", "standup", "standup-roll", "standup-roll2", "standup-smooth"];
 const MOTORS: [&str; 2] = ["hd1910", "xl330"];
 
 /// Start `geas train` in its own process group; output goes to <run>/train.log.

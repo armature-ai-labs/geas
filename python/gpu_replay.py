@@ -51,8 +51,8 @@ class Policy:
         return x.astype(np.float32)
 
 
-def make_env(envs: int, motor: str, seed: int, gpu: bool, body_dr: bool = False) -> ArmatureNumpyEnv:
-    env = ArmatureNumpyEnv(str(RB / "microduck/scene_walk.xml"), str(PARAMS[motor]), envs, motor=motor, seed=seed)
+def make_env(envs: int, motor: str, seed: int, gpu: bool, body_dr: bool = False, task: str = "velocity") -> ArmatureNumpyEnv:
+    env = ArmatureNumpyEnv(str(RB / "microduck/scene_walk.xml"), str(PARAMS[motor]), envs, motor=motor, task=task, seed=seed)
     lib = env._lib
     lib.ae_disable_body_dr.argtypes = [ctypes.c_void_p]
     lib.ae_enable_gpu.argtypes = [ctypes.c_void_p]
@@ -101,6 +101,7 @@ def main():
     ap.add_argument("--envs", type=int, default=1024)
     ap.add_argument("--ticks", type=int, default=3000)
     ap.add_argument("--seed", type=int, default=123)
+    ap.add_argument("--task", default="velocity", choices=["velocity", "velocity-real"])
     ap.add_argument("--motor", default="hd1910", choices=["hd1910", "xl330"])
     ap.add_argument("--which", default="both", choices=["both", "cpu", "gpu"])
     ap.add_argument("--body-dr", action="store_true", help="keep body mass / inertia / CoM randomisation on")
@@ -108,7 +109,7 @@ def main():
     policy = Policy(a.ckpt)
     res = {"ckpt": a.ckpt, "envs": a.envs, "ticks": a.ticks, "seed": a.seed}
     for which in (["cpu", "gpu"] if a.which == "both" else [a.which]):
-        env = make_env(a.envs, a.motor, a.seed, which == "gpu", a.body_dr)
+        env = make_env(a.envs, a.motor, a.seed, which == "gpu", a.body_dr, a.task)
         res[which] = run(policy, env, a.ticks)
         env.close()
         print(json.dumps({which: res[which]}), flush=True)
