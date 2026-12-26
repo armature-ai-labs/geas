@@ -158,7 +158,7 @@ function Rail({ route, devices, about, update }) {
     <a href="#/" aria-current=${cur('/')}>Home</a>
     <div class="h">Robots</div>
     ${ducks.length ? html`<div class="grp">microDuck</div>` : null}
-    ${ducks.map((d) => html`<a href=${`#/duck/${d.id}`} aria-current=${cur(`/duck/${d.id}`)}>
+    ${ducks.map((d) => html`<a href=${`#/duck/${d.id}`} aria-current=${route.split('/').slice(0, 3).join('/') === `/duck/${d.id}` ? 'page' : undefined}>
       <span class="dot ${d._ok === true ? 'ok' : d._ok === false ? 'bad' : ''}"></span>
       <span class="two"><span>${d.nickname}</span><small>Network · ${d.host}</small></span></a>`)}
     <a class="add" href="#/add" aria-current=${cur('/add')}>+ Add hardware</a>
@@ -260,7 +260,71 @@ function DuckCard({ duck, open }) {
   </article>`;
 }
 
-function DuckPage({ id, devices, openIds, refreshOpen }) {
+// ---------- A duck's own computer ----------
+const LEVEL = { keeps_up: 'ok', so_far: '', no_policy: '', watch: 'warn', too_slow: 'bad', unknown: '' };
+const minSec = (s) => (s >= 60 ? `${Math.floor(s / 60)} min${Math.round(s % 60) ? ` ${Math.round(s % 60)} s` : ''}` : `${Math.round(s)} s`);
+
+function HeatChart({ samples, seconds }) {
+  const pts = samples.filter((s) => s[3] != null);
+  if (pts.length < 2) return html`<p class="muted" style="margin:0">The duck did not report its temperature.</p>`;
+  const top = 90, low = 30, W = 480;
+  const end = Math.max(seconds, 60);
+  const x = (t) => 40 + (t / end) * 420;
+  const y = (c) => 156 - ((Math.min(Math.max(c, low), top) - low) / (top - low)) * 140;
+  const last = pts[pts.length - 1], max = Math.max(...pts.map((p) => p[3]));
+  const marks = [0, end / 2, end];
+  return html`<svg viewBox=${`0 0 ${W} 180`} class="heat" role="img" aria-label=${`Chip temperature from ${pts[0][3]} to ${last[3]} °C, highest ${max} °C`}>
+    ${[30, 60, 90].map((c) => html`<line x1="40" x2="460" y1=${y(c)} y2=${y(c)} class="gl" /><text x="32" y=${y(c) + 4} text-anchor="end">${c}</text>`)}
+    <line x1="40" x2="460" y1=${y(80)} y2=${y(80)} class="hot" /><text x="46" y=${y(80) - 5} class="hot-t">hot: 80 °C</text>
+    <polyline points=${pts.map((p) => `${x(p[0]).toFixed(1)},${y(p[3]).toFixed(1)}`).join(' ')} class="ln" />
+    <circle cx=${x(last[0])} cy=${y(last[3])} r="4" class="pt" />
+    <text x=${Math.max(x(last[0]), 70)} y=${y(last[3]) + 20} text-anchor="end" class="now">${last[3].toFixed(0)} °C</text>
+    ${marks.map((t, i) => html`<text x=${x(t)} y="174" text-anchor=${['start', 'middle', 'end'][i]}>${end >= 120 ? `${+(t / 60).toFixed(1)} min` : `${Math.round(t)} s`}</text>`)}
+  </svg>`;
+}
+
+function CheckResult({ r, live }) {
+  const s = r.summary, v = r.verdict;
+  const Stat = ({ k, v: value, sub }) => html`<div class="stat"><small>${k}</small><b>${value}</b><small>${sub}</small></div>`;
+  return html`
+    ${live ? null : html`<section class="panel verdict ${LEVEL[v.level]}"><h2>${v.title}</h2>${v.why.map((w) => html`<p style="margin:0">${w}</p>`)}</section>`}
+    ${s ? html`<div class="stats">
+      <${Stat} k="Steps a second" v=${s.hz.toFixed(1)} sub=${`of ${s.target_hz}, lowest ${s.lowest_hz.toFixed(1)}`} />
+      <${Stat} k="Late steps" v=${s.late} sub=${`of ${s.steps.toLocaleString('en')} in ${minSec(s.seconds)}`} />
+      <${Stat} k="Hottest" v=${s.max_c == null ? 'Not reported' : `${s.max_c.toFixed(0)} °C`} sub=${s.slowed_share == null ? 'slow-down not reported' : s.slowed_share ? `slowed down ${Math.round(100 * s.slowed_share)}% of the time` : 'never slowed down'} />
+      <${Stat} k="Policy running" v=${minSec(s.policy_s)} sub=${`of ${minSec(s.seconds)}`} />
+    </div>
+    <div class="row" style="align-items:stretch">
+      <section class="panel" style="flex:3 1 380px"><h2>Heat</h2><p class="muted small" style="margin:0">Chip temperature, °C</p><${HeatChart} samples=${r.samples} seconds=${live ? r.minutes * 60 : r.samples[r.samples.length - 1][0]} /></section>
+      <section class="panel" style="flex:2 1 260px"><h2>What these mean</h2>
+        <p class="muted" style="margin:0">The duck reads its sensors, thinks and moves its servos in ${Math.round(1000 / s.target_hz)} ms, ${s.target_hz} times a second. A late step took longer than that.</p>
+        <p class="muted" style="margin:0">Not reported by the duck yet: ${r.not_reported.join(', and ')}.</p></section>
+    </div>` : null}`;
+}
+
+function DuckComputer({ duck }) {
+  const [d, setD] = useState(null);
+  const [err, setErr] = useState(null);
+  const base = `/api/ducks/${duck.id}/computer`;
+  const load = useCallback(async () => { const r = await api(base); if (r.ok) setD(r); else setErr(r.error); }, [base]);
+  useEffect(() => { setD(null); setErr(null); load(); const t = setInterval(load, 2000); return () => clearInterval(t); }, [load]);
+  if (!d) return html`<p class="muted">${err || 'Loading…'}</p>`;
+  const start = async (minutes) => { setErr(null); const r = await api(`${base}/check`, { minutes }); if (!r.ok) setErr(r.error); load(); };
+  const run = d.running, last = d.last;
+  return html`<section class="panel"><h2>Can the duck's computer keep up?</h2>
+      <p class="muted" style="margin:0">Geas watches the numbers the duck reports about itself. It sends the duck no commands. For a fair result, have a policy running: on its stand is fine.</p>
+      ${run ? html`<div class="row"><progress max=${run.minutes * 60} value=${run.elapsed} aria-label="Check progress"></progress>
+          <span class="mono">${minSec(Math.min(run.elapsed, run.minutes * 60))} of ${minSec(run.minutes * 60)}</span>
+          <button type="button" class="btn" onClick=${async () => { await api(`${base}/stop`, {}); load(); }}>Stop the check</button></div>`
+        : html`<div class="row"><button type="button" class="btn primary" onClick=${() => start(10)} data-armature-id="duck.check">Check for 10 minutes</button>
+          <button type="button" class="btn" onClick=${() => start(1)}>Quick look, 1 minute</button></div>`}
+      ${err ? html`<div class="msg bad" role="status">${err}</div>` : null}
+      ${!run && last?.failed_since ? html`<div class="msg bad" role="status">The latest check did not work: ${last.failed_since} Below is the one before it.</div>` : null}
+      ${!run && last?.stopped ? html`<div class="msg bad" role="status">${last.stopped}</div>` : null}</section>
+    ${run ? html`<${CheckResult} r=${run} live=${true} />` : last?.summary ? html`<p class="muted small" style="margin:0">Checked ${new Date(last.at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</p><${CheckResult} r=${last} />` : null}`;
+}
+
+function DuckPage({ id, tab, devices, openIds, refreshOpen }) {
   const duck = (devices?.ducks || []).find((d) => d.id === id);
   const st = useDuckStatus(duck);
   const [name, setName] = useState('');
@@ -284,7 +348,8 @@ function DuckPage({ id, devices, openIds, refreshOpen }) {
       <p class="lede">microDuck at ${duck.host}${st?.version ? `, running Studio ${st.version}` : ''}. Its Studio runs on the duck: servos, IMU setup, gamepad, actions, models, logs and the chat. It works the same in a browser.</p></div>
       <span class="chip ${st ? (st.ok ? 'ok' : 'bad') : ''}">${st ? (st.ok ? 'Answering' : 'Not answering') : 'Checking…'}</span></div>
     ${st && !st.ok ? html`<div class="msg bad">${st.why}. Check the duck is on and on the same network, then try again.</div>` : null}
-    <section class="panel"><h2>Open the duck's Studio</h2>
+    <nav class="tabs" aria-label=${duck.nickname}><a href=${`#/duck/${duck.id}`} aria-current=${tab ? undefined : 'page'}>Overview</a><a href=${`#/duck/${duck.id}/computer`} aria-current=${tab === 'computer' ? 'page' : undefined}>Computer</a></nav>
+    ${tab === 'computer' ? html`<${DuckComputer} key=${duck.id} duck=${duck} />` : html`<section class="panel"><h2>Open the duck's Studio</h2>
       <p class="muted" style="margin:0">${inApp ? 'Opens in its own window, with the duck\'s own E-STOP in its top bar. While it is open, the E-STOP here works too.' : 'Opens in a new browser tab. Its E-STOP is in its top bar.'}</p>
       <div class="row"><button type="button" class="btn primary" onClick=${async () => { await openDuck(duck); refreshOpen(); }} data-armature-id="duck.open">${openIds.includes(duck.id) ? 'Show' : 'Open'} ${duck.nickname}'s Studio</button>
         <${StopDuck} duck=${duck} open=${openIds.includes(duck.id)} /></div></section>
@@ -292,7 +357,7 @@ function DuckPage({ id, devices, openIds, refreshOpen }) {
       <form class="row" onSubmit=${rename}><div class="field"><label for="nick">Shown everywhere in Studio</label>
         <input id="nick" type="text" value=${name} maxlength="40" onInput=${(e) => setName(e.target.value)} /></div>
         <button class="btn" type="submit">Save</button><button class="btn" type="button" onClick=${remove}>Remove</button></form>
-      ${msg ? html`<div class="msg ${msg.ok ? 'ok' : 'bad'}" role="status">${msg.t}</div>` : null}</section>
+      ${msg ? html`<div class="msg ${msg.ok ? 'ok' : 'bad'}" role="status">${msg.t}</div>` : null}</section>`}
   </main>`;
 }
 
@@ -569,7 +634,7 @@ function App() {
     addEventListener('keydown', key, true);
     return () => removeEventListener('keydown', key, true);
   }, []);
-  const duckId = route.startsWith('/duck/') ? route.slice(6) : null;
+  const [duckId, duckTab] = route.startsWith('/duck/') ? route.slice(6).split('/') : [null];
   const duck = duckId && (devices?.ducks || []).find((d) => d.id === duckId);
   const crumb = route === '/' ? 'Home' : route === '/add' ? 'Add hardware' : route === '/logs' ? 'Logs & debug' : route === '/models' ? 'Models'
     : route === '/settings' ? 'Settings' : route === '/new' ? 'Train' : route === '/runs' || route.startsWith('/run/') ? 'Runs'
@@ -581,7 +646,7 @@ function App() {
   else if (route === '/models') page = html`<${ModelsPage} devices=${devices} estop=${estop} />`;
   else if (route === '/settings') page = html`<${Settings} about=${about} update=${update} setUpdate=${setUpdate} setAbout=${setAbout} />`;
   else if (isGeasRoute(route)) page = html`<${GeasView} route=${route} />`;
-  else if (duckId) page = html`<${DuckPage} id=${duckId} devices=${devices} openIds=${openIds} refreshOpen=${refreshOpen} />`;
+  else if (duckId) page = html`<${DuckPage} id=${duckId} tab=${duckTab} devices=${devices} openIds=${openIds} refreshOpen=${refreshOpen} />`;
   else page = html`<${Home} devices=${devices} openIds=${openIds} about=${about} update=${update} />`;
   return html`<div class="shell"><${TopBar} crumb=${crumb} estop=${estop} live=${live} connected=${connected} /><${Latched} estop=${estop} />
     <div class="body"><${Rail} route=${route} devices=${devices} about=${about} update=${update} />${page}</div></div>`;

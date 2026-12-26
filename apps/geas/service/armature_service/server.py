@@ -18,6 +18,7 @@ from aiohttp import WSMsgType, web
 
 from . import VERSION, catalog
 from . import version as versions
+from .computer import Checks
 from .ducks import Ducks, probe
 from .estop import EStop
 from .logbook import Logbook
@@ -68,6 +69,7 @@ def make_app(data_dir, ui_dir, token=None, port=0, lan=False, updates=None, chan
         (p for p in (here / "CHANGELOG.md", here.parent.parent / "CHANGELOG.md") if p.is_file()), here / "CHANGELOG.md")
     estop = EStop(log)
     ducks = Ducks(data_dir / "ducks.json", log)
+    checks = Checks(data_dir / "duck-checks", log)
     sockets = set()
 
     def own_hosts():
@@ -177,8 +179,10 @@ def make_app(data_dir, ui_dir, token=None, port=0, lan=False, updates=None, chan
         return web.json_response({"ok": True, "duck": d})
 
     async def duck_delete(request):
+        await checks.stop(request.match_info["id"])
         d = ducks.remove(request.match_info["id"])
         if d:
+            checks.forget(d["id"])
             log.add(f"Removed {d['nickname']} ({d['host']})", device=d["nickname"])
         await broadcast({"type": "devices"})
         return web.json_response({"ok": bool(d)})
@@ -188,6 +192,27 @@ def make_app(data_dir, ui_dir, token=None, port=0, lan=False, updates=None, chan
         if not d:
             return web.json_response({"ok": False, "error": "No such duck"}, status=404)
         return web.json_response({"ok": True, "duck": d, "probe": await probe(d["host"], timeout=2.5)})
+
+    def known_duck(request):
+        d = ducks.get(request.match_info["id"])
+        if not d:
+            raise web.HTTPNotFound(text=json.dumps({"ok": False, "error": "No such duck"}), content_type="application/json")
+        return d
+
+    async def duck_computer(request):
+        """How well this duck's own computer keeps up: the running check, if any, and the last one."""
+        return web.json_response({"ok": True, **checks.view(known_duck(request)["id"])})
+
+    async def duck_check_start(request):
+        d = known_duck(request)
+        try:
+            checks.start(d, (await body(request)).get("minutes", 10))
+        except ValueError as e:
+            return web.json_response({"ok": False, "error": str(e)}, status=409)
+        return web.json_response({"ok": True})
+
+    async def duck_check_stop(request):
+        return web.json_response({"ok": await checks.stop(known_duck(request)["id"])})
 
     async def estop_get(request):
         return web.json_response({"ok": True, **estop.state()})
@@ -261,8 +286,9 @@ def make_app(data_dir, ui_dir, token=None, port=0, lan=False, updates=None, chan
             app["update_task"] = asyncio.create_task(run_update_check(force=False))
 
     app = web.Application(middlewares=[guard], client_max_size=1 << 20)
-    app["log"], app["estop"], app["ducks"], app["port"] = log, estop, ducks, request_port
+    app["log"], app["estop"], app["ducks"], app["checks"], app["port"] = log, estop, ducks, checks, request_port
     async def on_cleanup(app):
+        await checks.close()
         task = app.get("update_task")
         if task and not task.done():
             task.cancel()
@@ -284,6 +310,9 @@ def make_app(data_dir, ui_dir, token=None, port=0, lan=False, updates=None, chan
     r.add_patch("/api/ducks/{id}", duck_patch)
     r.add_delete("/api/ducks/{id}", duck_delete)
     r.add_get("/api/ducks/{id}/status", duck_status)
+    r.add_get("/api/ducks/{id}/computer", duck_computer)
+    r.add_post("/api/ducks/{id}/computer/check", duck_check_start)
+    r.add_post("/api/ducks/{id}/computer/stop", duck_check_stop)
     r.add_get("/api/estop", estop_get)
     r.add_post("/api/estop", estop_post)
     r.add_post("/api/estop/reset", estop_reset)
