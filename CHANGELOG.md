@@ -8,6 +8,9 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 ## [Unreleased]
 
 ### Added
+- A duck's page has a Computer tab: whether the duck's own computer keeps up with its 50 steps a second,
+  its late steps, heat and heat slow-downs, over 1 or 10 minutes. It only reads what the duck's Studio
+  already sends to an open page. See docs/duck-computer.md. Tried with a simulated duck only so far.
 - Task `velocity-real` (configs/hd1910-walk-real.toml): walking with joint targets held inside the real
   duck's limits and a reward that makes slow commands count. Trained on from the 16,384-robot policy it
   reaches 96% of the asked forward speed (was 65%), 81% turning on the spot (63%) and 63% sideways
