@@ -54,7 +54,7 @@ pub extern "C" fn ae_create_task(
     seed: u64,
 ) -> *mut Handle {
     let Some(cfg) = TaskCfg::for_name(&cstr(task)) else {
-        eprintln!("geas_core: unknown task (use velocity, standup or standup-roll)");
+        eprintln!("geas_core: unknown task (use velocity, velocity-real, standup or standup-roll)");
         return std::ptr::null_mut();
     };
     create(
@@ -311,6 +311,15 @@ pub extern "C" fn ae_disable_body_dr(h: *mut Handle) {
 #[no_mangle]
 pub extern "C" fn ae_set_fixed_act_delay(h: *mut Handle, lag: u32) {
     unsafe { (*h).env.set_fixed_act_delay(lag as usize) }
+}
+
+/// Give every env its own command (7 numbers each: 3 speeds, 4 head angles), held until it resets.
+/// CPU physics only. See `BatchEnv::set_commands`.
+#[no_mangle]
+pub extern "C" fn ae_set_commands(h: *mut Handle, all: *const f64) {
+    let env = unsafe { &mut (*h).env };
+    let all = unsafe { std::slice::from_raw_parts(all, 7 * env.num_envs) };
+    env.set_commands(all);
 }
 
 /// Re-seed every env's random stream and reset every env; `nudge` is added to each env's first

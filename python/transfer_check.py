@@ -43,7 +43,7 @@ APART = {"base velocity (m/s)": (LIN, 0.1), "angular velocity (rad/s)": (ANG, 0.
 
 def make_env(a, gpu: bool, nudge: float) -> ArmatureNumpyEnv:
     env = ArmatureNumpyEnv(str(RB / "microduck/scene_walk.xml"), str(PARAMS[a.motor]), a.envs,
-                           motor=a.motor, seed=a.seed)
+                           motor=a.motor, task=a.task, seed=a.seed)
     lib = env._lib
     lib.ae_disable_body_dr.argtypes = [ctypes.c_void_p]
     lib.ae_enable_gpu.argtypes = [ctypes.c_void_p]
@@ -85,6 +85,7 @@ def main():
     ap.add_argument("--envs", type=int, default=1024)
     ap.add_argument("--seed", type=int, default=123)
     ap.add_argument("--motor", default="hd1910", choices=["hd1910", "xl330"])
+    ap.add_argument("--task", default="velocity", choices=["velocity", "velocity-real"])
     ap.add_argument("--lag", type=int, default=4, help="fixed command delay in substeps (training draws 3..6)")
     ap.add_argument("--nudge", type=float, default=1e-6, help="control: added to every env's first velocity (m/s)")
     ap.add_argument("--ticks", type=int, default=0, help="default: one full episode")

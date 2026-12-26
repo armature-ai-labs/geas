@@ -243,3 +243,47 @@ Latency on the M2 Max, Metal, warm (mean of 6 calls):
 | 2 | 675 ms | 636 ms | MLX pi0 fp32, 2 cameras: 685 ms |
 
 One Rust binary and a model file; no Python at inference time.
+
+## 26 Dec 2026: walking inside the real duck's limits (velocity-real), HD-1910, M2 Max
+
+The `velocity` task lets a policy ask for joint angles the real duck cannot reach, and pays almost as much for ignoring
+a slow command as for following it. `velocity-real` holds joint targets inside the limits of the duck's robot profile,
+adds a sharper reward on speed averaged over a stride, and gives more slow commands. `velocity` is bit-identical to before.
+
+16,384 robots, GPU physics, seed 1. Old: `velocity`, 1,500 iterations. A: the old policy trained on with `velocity-real`,
+1,000 iterations more in three runs (250, 250, 500; the first of them before the extra slow commands were added). B: `velocity-real` from scratch, 2,000 iterations, 2 h.
+
+Measured with `python/command_response.py --per 256 --seed 101` (CPU MuJoCo, end-of-curriculum randomisation, noise and
+pushes, targets held inside the real limits, 1,920 robot-minutes each):
+
+| Share of the asked speed reached | Old | A | B |
+|---|---|---|---|
+| Turn on the spot, 0.25 to 1 rad/s | 63% | 81% | 77% |
+| Turn while walking | 91% | 99% | 102% |
+| Forward and back, 0.1 to 0.4 m/s | 65% | 96% | 90% |
+| Sideways, 0.15 and 0.3 m/s | 33% | 63% | 64% |
+| Falls per robot-minute | 0.022 | 0.017 | 0.036 |
+
+An average hides robots that do not move at all. Standing robots given one command, 128 each, seed 404; "stuck" is under
+a fifth of the asked speed:
+
+| Command | Old: reached / stuck | A: reached / stuck | B: reached / stuck |
+|---|---|---|---|
+| Turn 0.25 rad/s | 4% / 98% | 35% / 51% | 23% / 70% |
+| Turn 0.5 rad/s | 51% / 36% | 77% / 5% | 84% / 2% |
+| Turn 0.8 rad/s | 92% / 1% | 96% / 0% | 99% / 0% |
+| Forward 0.1 m/s | 22% / 60% | 71% / 10% | 50% / 27% |
+| Forward 0.2 m/s | 82% / 0% | 104% / 0% | 94% / 0% |
+| Sideways 0.15 m/s | 21% / 50% | 79% / 0% | 79% / 0% |
+| Sideways 0.3 m/s | 32% / 0% | 51% / 0% | 52% / 0% |
+
+What is left:
+- Very slow turns from standing are still ignored half the time. Sideways tops out near 0.15 m/s.
+- A steps more and with larger joint moves than the old policy at the same command, because it goes faster: at forward
+  0.2 m/s the targets change 3.8 degrees per tick against 3.3. At the same real speed they are about equal.
+- The clamp is used, not avoided: hip roll targets are past the limit 2.6% of the time (old 1.1%), hip yaw 1.1%.
+  A walks as well when nothing clamps them (`--task velocity`: 81 / 99 / 95 / 70%, 0.013 falls per minute).
+- One seed. Nothing here has run on a real duck.
+
+`python/transfer_check.py --task velocity-real` on A: PASS (1,024 episodes; falls 5 on CPU MuJoCo, 3 on Geas GPU
+physics; falls in one engine only 2 / 0, p = 0.5).

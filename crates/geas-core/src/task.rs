@@ -36,6 +36,15 @@ pub const ROOT_BODY: &str = "trunk_base";
 pub const FEET_SITES: [&str; 2] = ["left_foot", "right_foot"];
 pub const FEET_GEOMS: [&str; 2] = ["left_foot_collision", "right_foot_collision"];
 
+/// Joints a real duck lets travel less than the MuJoCo model does (rad): its controller holds the
+/// servo targets inside these. From the calibration defaults in Armature-Duck-2.0-Firmware
+/// (studio/commit.py, LIMITS_DEG). Every other joint uses the model's range.
+pub const REAL_LIMITS: &[(&str, f64, f64)] = &[
+    ("left_ankle", -1.2217304763960306, 1.2217304763960306),
+    ("head_roll", -0.3490658503988659, 0.3490658503988659),
+    ("right_ankle", -1.2217304763960306, 1.2217304763960306),
+];
+
 /// Per-joint posture std (std_standing, std_walking) by joint-name substring.
 pub fn posture_std(name: &str) -> (f64, f64) {
     if name.contains("hip_yaw") {
@@ -208,6 +217,10 @@ pub struct TaskCfg {
     pub decimation: usize,
     pub episode_ticks: u32,
     pub soft_limit_factor: f64,
+    /// Hold joint targets inside the real duck's limits (`REAL_LIMITS`, else the model's range) and
+    /// count the limit penalty from there. The model's joint stops stay where they are: the real
+    /// limit is in the controller, there is nothing to lean on.
+    pub real_limits: bool,
     // command ranges
     pub lin_vel_x: (f64, f64),
     pub lin_vel_y: (f64, f64),
@@ -216,6 +229,11 @@ pub struct TaskCfg {
     pub rel_standing: f64,
     pub rel_turn_in_place: f64,
     pub rel_forward: f64,
+    /// Share of the speed commands scaled down to `slow_scale`, for practice at slow speeds. 0: off.
+    pub rel_slow: f64,
+    pub slow_scale: f64,
+    /// Speed commands smaller than this (m/s plus rad/s) become "stand still". 0: off.
+    pub min_twist: f64,
     pub head_ranges: [(f64, f64); 4],
     pub head_resample_s: (f64, f64),
     pub body_ranges: [(f64, f64); 6],
@@ -245,6 +263,13 @@ pub struct TaskCfg {
     pub std_track_lin: f64,
     pub w_track_ang: f64,
     pub std_track_ang: f64,
+    /// Sharper tracking of the speed averaged over `slow_track_tau` seconds, about one stride, so that
+    /// the sway of a step does not count but ignoring a slow command does. 0 weights: off.
+    pub w_slow_lin: f64,
+    pub std_slow_lin: f64,
+    pub w_slow_ang: f64,
+    pub std_slow_ang: f64,
+    pub slow_track_tau: f64,
     pub w_upright: f64,
     pub std_upright: f64,
     pub w_pose: f64,
@@ -276,6 +301,7 @@ impl Default for TaskCfg {
             decimation: 4,
             episode_ticks: 1000,
             soft_limit_factor: 0.9,
+            real_limits: false,
             lin_vel_x: (-0.4, 0.4),
             lin_vel_y: (-0.3, 0.3),
             ang_vel_z: (-1.0, 1.0),
@@ -283,6 +309,9 @@ impl Default for TaskCfg {
             rel_standing: 0.02,
             rel_turn_in_place: 0.15,
             rel_forward: 0.2,
+            rel_slow: 0.0,
+            slow_scale: 0.4,
+            min_twist: 0.0,
             head_ranges: [(-0.05, 0.05), (-0.05, 0.05), (-0.07, 0.07), (-0.015, 0.015)],
             head_resample_s: (2.0, 5.0),
             body_ranges: [
@@ -318,6 +347,11 @@ impl Default for TaskCfg {
             std_track_lin: 0.1f64.sqrt(),
             w_track_ang: 2.0,
             std_track_ang: 0.5f64.sqrt(),
+            w_slow_lin: 0.0,
+            std_slow_lin: 0.1,
+            w_slow_ang: 0.0,
+            std_slow_ang: 0.25,
+            slow_track_tau: 0.4,
             w_upright: 2.0,
             std_upright: 0.05f64.sqrt(),
             w_pose: 1.0,
@@ -349,8 +383,18 @@ impl TaskCfg {
             "standup-roll" | "standup_roll" => Some(Self::standup_roll()),
             "standup-roll2" | "standup_roll2" => Some(Self::standup_roll2()),
             "standup-smooth" | "standup_smooth" => Some(Self::standup_smooth()),
+            "velocity-real" | "velocity_real" => Some(Self::velocity_real()),
             _ => TaskKind::by_name(name).map(Self::for_kind),
         }
+    }
+
+    /// Walking for the real duck: `velocity` with joint targets held inside the real limits, a second,
+    /// sharper tracking reward, and more practice at slow speeds and turning on the spot. With
+    /// `velocity` the policies ignore slow commands: asked to turn at 0.25 rad/s they turn at 0.01, and
+    /// sideways they reach a third of the asked speed (python/command_response.py, 26 Dec 2026). Same
+    /// observations and curriculum.
+    pub fn velocity_real() -> Self {
+        Self { real_limits: true, w_slow_lin: 1.5, w_slow_ang: 1.5, rel_turn_in_place: 0.25, rel_slow: 0.3, min_twist: 0.05, ..Self::default() }
     }
 
     /// Stand-up plus roll-then-kneel shaping. Same observations, resets and curriculum as `standup`.

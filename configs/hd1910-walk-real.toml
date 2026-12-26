@@ -1,0 +1,13 @@
+name = "HD-1910 walking inside the real duck's limits"
+notes = "Task velocity-real: joint targets held inside the real limits, a sharper speed reward, more slow commands. Check with python/command_response.py."
+
+[train]
+task = "velocity-real"
+motor = "hd1910"
+learner = "mlx"
+envs = 4096
+iters = 3000
+seed = 1
+lr = 0.001
+save_interval = 250
+physics = "gpu"

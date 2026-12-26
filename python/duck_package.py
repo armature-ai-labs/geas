@@ -53,6 +53,7 @@ TASKS = {
                 "body_base": [XY, XY, [-0.005, 0.005], A0, A0, A0],
                 "body_final": [XY, XY, [-0.04, 0.03], [-15 * DEG, 15 * DEG], [-15 * DEG, 15 * DEG], A0]},
 }
+TASKS["velocity-real"] = TASKS["velocity"]
 for _variant in ("standup-roll", "standup-roll2", "standup-smooth"):
     TASKS[_variant] = TASKS["standup"]
 

@@ -8,6 +8,12 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 ## [Unreleased]
 
 ### Added
+- Task `velocity-real` (configs/hd1910-walk-real.toml): walking with joint targets held inside the real
+  duck's limits and a reward that makes slow commands count. Trained on from the 16,384-robot policy it
+  reaches 96% of the asked forward speed (was 65%), 81% turning on the spot (63%) and 63% sideways
+  (33%), with no more falls. Simulation only. `velocity` is unchanged to the bit. See docs/benchmark-log.md.
+- `python/command_response.py`: how fast a walking policy really goes for each command, how many robots
+  ignore it, and how often its joint targets are past the real limits.
 - `geas mcp`: an MCP server that lets an AI agent operate simulated robots. The microDuck walks in
   MuJoCo physics with your trained policy; the SO-101 moves its joints. Requests outside a robot's
   profile are refused, a stop acts during a move and latches, and no real robot can be reached.
@@ -30,6 +36,7 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   `CLA` check passing, with no bypass. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Changed
+- The simulated duck in `geas mcp` holds its joint targets inside the same limits as the real one.
 - CPU and GPU replays with the same seed are now pairable: a fixed command delay no longer draws
   from the env's random stream (`ae_set_fixed_act_delay`, `ae_reseed`). Training, which uses a
   delay range, is unchanged.

@@ -110,7 +110,7 @@ def replay(task, motor, ckpt, path, width, height, seconds):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--task", required=True, choices=["velocity", "standup", "standup-roll", "standup-roll2", "standup-smooth"])
+    ap.add_argument("--task", required=True, choices=["velocity", "velocity-real", "standup", "standup-roll", "standup-roll2", "standup-smooth"])
     ap.add_argument("--motor", required=True, choices=["hd1910", "xl330"])
     ap.add_argument("--checkpoint", required=True)
     ap.add_argument("--output-dir", required=True, type=Path)

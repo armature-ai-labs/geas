@@ -2,7 +2,7 @@
 //! The microDuck profile must say what the simulator does: same joints, limits, home pose, command
 //! ranges, fall angle and control rate.
 
-use geas_core::task::{TaskCfg, TaskKind, HEAD_JOINTS, HOME};
+use geas_core::task::{TaskCfg, TaskKind, HEAD_JOINTS, HOME, REAL_LIMITS};
 
 fn duck() -> geas_robot::Robot {
     geas_robot::built_in().into_iter().find(|r| r.id == "microduck").unwrap()
@@ -40,8 +40,6 @@ fn commands_and_safety_match_the_walking_task() {
     close("hz", d.control.hz, 1.0 / (t.timestep * t.decimation as f64));
 }
 
-/// Real ducks allow less travel here than the model (70 and 20 degrees against 90 and 25).
-const TIGHTER_ON_REAL_DUCKS: [&str; 3] = ["left_ankle", "head_roll", "right_ankle"];
 
 /// Joint limits against the MuJoCo model. The model is fetched by scripts/setup.sh and by CI.
 #[test]
@@ -73,7 +71,9 @@ fn joint_limits_match_the_model() {
     assert_eq!(model.len(), d.joints.len());
     for (name, lo, hi) in model {
         let j = d.joint(&name).unwrap_or_else(|| panic!("the profile has no joint {name}"));
-        if TIGHTER_ON_REAL_DUCKS.contains(&name.as_str()) {
+        if let Some(r) = REAL_LIMITS.iter().find(|r| r.0 == name) {
+            close(&name, j.min, r.1);
+            close(&name, j.max, r.2);
             assert!(j.min > lo && j.max < hi, "{name}: {}..{} is not inside {lo}..{hi}", j.min, j.max);
         } else {
             close(&name, j.min, lo);
