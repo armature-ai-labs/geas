@@ -3,7 +3,7 @@
 // Starts the local service (service/armature_service, bundled as a signed folder build) on a free port with a
 // secret token, shows its page in the main window, opens each microDuck's own Studio in its own window, and
 // stops hardware: one device at a time (each duck's E-STOP in its window), or all of it at once (Esc, the small
-// Stop all control and the menu): the E-STOP in every duck window plus torque off on every arm (through the service).
+// Stop all control and the menu): the E-STOP in every duck window plus a stop for every arm (through the service).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod arms;
@@ -177,7 +177,7 @@ fn stop_duck(app: AppHandle, id: String) -> Result<serde_json::Value, String> {
 
 #[tauri::command]
 fn stop_all(app: AppHandle, source: Option<String>) -> Result<serde_json::Value, String> {
-    // Arms first: torque off on every arm, straight from here (the service is told after).
+    // Arms first, straight from here (the service is told after): each stops, comes down slowly and lets go.
     let arms = app.state::<arms::Arms>().stop_all();
     let ducks = stop_duck_windows(&app);
     let svc = app.state::<Service>();
@@ -291,6 +291,11 @@ fn arms_list(arms: tauri::State<arms::Arms>) -> serde_json::Value {
 fn arm_torque(arms: tauri::State<arms::Arms>, id: String, on: bool) -> Result<(), String> {
     arms.torque(&id, on)
 }
+/// Stop one arm: it comes down slowly, then torque goes off. Again while it does: the power is cut.
+#[tauri::command(async)]
+fn arm_lower(arms: tauri::State<arms::Arms>, id: String) -> Result<String, String> {
+    arms.lower(&id)
+}
 /// Move one joint a few degrees and back; answers with what the encoders measured.
 #[tauri::command(async)]
 fn arm_nudge(arms: tauri::State<arms::Arms>, id: String, joint: usize, deg: f64) -> Result<serde_json::Value, String> {
@@ -320,7 +325,7 @@ fn arms_release(arms: tauri::State<arms::Arms>) {
 fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         stop_all, stop_duck, open_ducks, open_duck, app_info, open_releases,
-        arms_scan, arms_list, arm_torque, arm_nudge, arm_calibrate, arm_rename, arm_role, arms_release,
+        arms_scan, arms_list, arm_torque, arm_lower, arm_nudge, arm_calibrate, arm_rename, arm_role, arms_release,
         models::models_overview, models::models_route, models::models_key_set, models::models_key_clear,
         models::models_config_edit, models::models_config_check,
         geas::workspace_info, geas::set_workspace, geas::overview, geas::run_detail, geas::start_run, geas::stop_run, geas::export_duck, geas::evaluate, geas::log_tail, geas::system_info, geas::cloud_status, geas::cloud_gpus, geas::cloud_login, geas::reveal, geas::serve_models, geas::serve_env, geas::serve_hold, geas::serve_start, geas::serve_status, geas::serve_stop, geas::serve_sim
@@ -330,7 +335,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
 fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         stop_all, stop_duck, open_ducks, open_duck, app_info, open_releases,
-        arms_scan, arms_list, arm_torque, arm_nudge, arm_calibrate, arm_rename, arm_role, arms_release,
+        arms_scan, arms_list, arm_torque, arm_lower, arm_nudge, arm_calibrate, arm_rename, arm_role, arms_release,
         models::models_overview, models::models_route, models::models_key_set, models::models_key_clear,
         models::models_config_edit, models::models_config_check
     ]
@@ -422,7 +427,7 @@ fn main() {
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
             if let Some(a) = handle.try_state::<arms::Arms>() {
-                a.shutdown(); // torque off on every arm
+                a.shutdown(); // every arm comes down, then torque off
             }
             stop_service(handle);
         }

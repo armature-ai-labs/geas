@@ -223,7 +223,7 @@ function ArmCard({ arm }) {
   return html`<section class="panel">
     <div class="row"><div class="grow"><h2>${arm.nickname}</h2><div class="muted">SO-101 · ${roleName(arm.role)}${arm.sim ? ' · simulated' : ''}</div></div>
       <span class="chip ${arm.connected ? 'ok' : 'bad'}">${arm.connected ? 'Connected' : 'Not answering'}</span></div>
-    <div class="row"><span class="chip">${arm.torque ? 'Torque on' : 'Torque off'}</span><span class="chip mono">${arm.sim ? 'no USB' : arm.port}</span></div>
+    <div class="row"><span class="chip">${arm.lowering ? 'Coming down' : arm.torque ? 'Torque on' : 'Torque off'}</span><span class="chip mono">${arm.sim ? 'no USB' : arm.port}</span></div>
     <div class="row"><a class="btn primary" href=${`#/arm/${encodeURIComponent(arm.id)}`}>Open</a></div>
   </section>`;
 }
@@ -267,7 +267,7 @@ function ArmPage({ id, arms }) {
       <div class="mono muted">SO-101 · ${roleName(arm.role)} · ${arm.sim ? 'simulated' : arm.port}</div>
       <h1>${arm.nickname}</h1></div>
       <span class="chip ${arm.connected ? 'ok' : 'bad'}">${arm.connected ? `Connected · ${Math.round(arm.hz)} Hz` : 'Not answering'}</span>
-      ${arm.torque ? html`<button type="button" class="btn estop" onClick=${() => run('arm_torque', { on: false }, 'Torque off: the arm is free to move by hand.')}><i></i>Torque off</button>` : null}
+      ${arm.torque ? html`<button type="button" class="btn estop" onClick=${() => run('arm_lower', {}, (r) => `Stopped: ${r}.`)}><i></i>${arm.lowering ? 'Cut power now' : 'Stop'}</button>` : null}
     </div>
     <div class="row"><span class="chip ok">Control</span><span class="chip ${arm.calibrated ? 'ok' : ''}">${arm.calibrated ? 'Calibrated' : 'Not calibrated'}</span><span class="chip">Teleop · next</span><span class="chip">Teach · next</span></div>
     ${arm.error ? html`<div class="msg bad" role="status">${arm.error}</div>` : null}
@@ -285,13 +285,13 @@ function ArmPage({ id, arms }) {
         <div class="row"><button type="button" class="btn primary" onClick=${() => run('arm_calibrate', { step: 'finish' }, 'Calibrated. Saved with this arm on this computer; nothing was written to the servos.')}>Finish</button>
           <button type="button" class="btn" onClick=${() => run('arm_calibrate', { step: 'cancel' }, 'Calibration cancelled.')}>Cancel</button></div>`
       : html`<p class="muted" style="margin:0">${arm.calibrated ? 'Geas knows where each joint\'s ends are and stays inside them. Calibrate again after changing a servo or a horn.' : 'Show Geas where each joint\'s ends are by moving the arm by hand. It will not move by itself until this is done.'} Nothing is written to the servos.</p>
-        <div class="row"><button type="button" class="btn" disabled=${arm.torque || !arm.connected} onClick=${() => run('arm_calibrate', { step: 'start' }, 'Move every joint from end to end.')}>${arm.calibrated ? 'Calibrate again' : 'Start calibrating'}</button>${arm.torque ? html`<span class="muted">Turn torque off first, holding the arm.</span>` : null}</div>`}</section>
+        <div class="row"><button type="button" class="btn" disabled=${arm.torque || !arm.connected} onClick=${() => run('arm_calibrate', { step: 'start' }, 'Move every joint from end to end.')}>${arm.calibrated ? 'Calibrate again' : 'Start calibrating'}</button>${arm.torque ? html`<span class="muted">Stop the arm first.</span>` : null}</div>`}</section>
     <section class="panel"><h2>Torque</h2>
-      <p class="muted" style="margin:0">${arm.torque ? 'Torque is on: the arm holds its pose. Torque off lets it fall under its own weight, so hold it first.' : 'Torque is off: the arm moves freely by hand. Torque on makes it hold where it is now.'}</p>
+      <p class="muted" style="margin:0">${arm.lowering ? 'Coming down slowly under its own weight. Torque goes off when it stops moving.' : arm.torque ? 'Torque is on: the arm holds its pose. Stop lets it come down slowly, then turns torque off. Cut power turns torque off at once, and the arm drops.' : 'Torque is off: the arm moves freely by hand. Torque on makes it hold where it is now.'}</p>
       <div class="row">${arm.torque
-        ? html`<button type="button" class="btn estop" onClick=${() => run('arm_torque', { on: false }, 'Torque off.')}><i></i>Torque off</button>`
+        ? html`${arm.lowering ? null : html`<button type="button" class="btn estop" onClick=${() => run('arm_lower', {}, (r) => `Stopped: ${r}.`)}><i></i>Stop</button>`}<button type="button" class="btn" onClick=${() => run('arm_torque', { on: false }, 'Power cut: torque is off.')}>Cut power now</button>`
         : html`<button type="button" class="btn" disabled=${arms.latched || !arm.connected || !!cal} onClick=${() => run('arm_torque', { on: true }, 'Torque on: holding this pose.')}>Torque on (hold this pose)</button>`}</div></section>
-    ${arm.torque && arm.calibrated ? html`<section class="panel"><h2>Test move</h2>
+    ${arm.torque && arm.calibrated && !arm.lowering ? html`<section class="panel"><h2>Test move</h2>
       <p class="muted" style="margin:0">Moves one joint 5° slowly and back, and says what the servos measured. Keep clear of the arm and keep its power switch in reach.</p>
       <div class="row">${[5, 4, 3, 0].map((j) => html`<button type="button" class="btn" disabled=${busy || arms.latched} onClick=${() => nudge(j, 5)}>${JOINT_NAMES[j]}</button>`)}</div></section>` : null}
     <section class="panel"><h2>Name and role</h2>
@@ -508,7 +508,7 @@ function Settings({ about, update, setUpdate, setAbout }) {
     <div><h1>Settings</h1></div>
     <${About} about=${about} update=${update} setUpdate=${setUpdate} setAbout=${setAbout} />
     <section class="panel"><h2>Safety</h2>
-      <p style="margin:0">Each device has its own stop on its card and page: E-STOP for a duck (while its Studio is open here), and torque off for an arm, so it falls under its own weight, the Piper too.</p>
+      <p style="margin:0">Each device has its own stop on its card and page: E-STOP for a duck (while its Studio is open here), and Stop for an arm. A stopped SO-101 comes down slowly, then its torque goes off. Stop it again on the way down and the power is cut at once, so it drops.</p>
       <p style="margin:0">To stop everything at once, press Esc (unless a dialog is open) or ⌘. (Ctrl+. on Windows and Linux). With two or more devices connected, a small Stop all also shows in the top bar. Stop all stays on until you reset it, and nothing can move while it is on. With nothing connected, there is nothing to stop.</p>
       <p style="margin:0" class="muted">Other computers on your network can watch Geas but never control it.</p></section>
   </main>`;

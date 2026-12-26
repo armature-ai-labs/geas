@@ -11,8 +11,9 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 - SO-101 arms in the app: found on USB, read 50 times a second, stopped by Stop all, and calibrated by
   moving each joint by hand from end to end. The calibration is kept with the arm on this computer and
   nothing is written to the servos. An arm that is not calibrated does not move; one that is stays inside
-  its measured range and its profile's speed, and stops where it is when a joint is blocked. Tried on
-  simulated arms only so far.
+  its measured range and its profile's speed, and stops where it is when a joint is blocked. A
+  stopped arm comes down slowly under its own weight before torque goes off, instead of dropping; a
+  second stop cuts the power at once. Tried on simulated arms only so far.
 - `geas mcp`: an MCP server that lets an AI agent operate simulated robots. The microDuck walks in
   MuJoCo physics with your trained policy; the SO-101 moves its joints. Requests outside a robot's
   profile are refused, a stop acts during a move and latches, and no real robot can be reached.

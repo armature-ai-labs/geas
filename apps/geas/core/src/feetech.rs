@@ -374,6 +374,9 @@ pub struct FakeBus {
     pub mute: Vec<u8>,
     /// While torque is off, move every joint from end to end of an SO-101's travel, as a person calibrating would.
     pub by_hand: bool,
+    /// Joints that carry weight, and where each comes to rest. Such a joint sags 8 ticks from its goal with torque on
+    /// and falls 100 ticks a reading with it off.
+    pub weight: Vec<(u8, u16)>,
     reads: i32,
 }
 
@@ -390,7 +393,7 @@ impl FakeBus {
             t[addr::PRESENT_TEMPERATURE as usize] = 30;
             tables.insert(id, t);
         }
-        Self { tables, out: Vec::new(), sent: Vec::new(), mute: Vec::new(), by_hand: false, reads: 0 }
+        Self { tables, out: Vec::new(), sent: Vec::new(), mute: Vec::new(), by_hand: false, weight: Vec::new(), reads: 0 }
     }
 
     pub fn set_position(&mut self, id: u8, ticks: u16) {
@@ -459,6 +462,17 @@ impl FakeBus {
                             // Up, down and up again, 40 ticks a reading.
                             let t = (self.reads * 40 + half).rem_euclid(4 * half);
                             self.set_position(id, (2048 - half + t.min(4 * half - t)) as u16);
+                        }
+                    }
+                }
+                if params[0] == addr::PRESENT_POSITION {
+                    for (id, rest) in self.weight.clone() {
+                        let Some(t) = self.tables.get(&id) else { continue };
+                        let g = addr::GOAL_POSITION as usize;
+                        let from = if self.torque_on(id) { Some((u16::from_le_bytes([t[g], t[g + 1]]), 8)) }
+                            else if self.by_hand { None } else { self.position(id).map(|p| (p, 100)) };
+                        if let Some((from, by)) = from {
+                            self.set_position(id, (from as i32 + (rest as i32 - from as i32).clamp(-by, by)) as u16);
                         }
                     }
                 }

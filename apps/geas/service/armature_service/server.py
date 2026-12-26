@@ -199,7 +199,7 @@ def make_app(data_dir, ui_dir, token=None, port=0, lan=False, updates=None, chan
             data = {}
         data = data if isinstance(data, dict) else {}
         extra = []
-        # The app shell reports what it stopped itself: the duck windows and the SO-101 arms (torque off).
+        # The app shell reports what it stopped itself: the duck windows and the SO-101 arms.
         duck = (data.get("duck") if isinstance(data.get("duck"), list) else []) + \
             (data.get("arms") if isinstance(data.get("arms"), list) else [])
         if duck:

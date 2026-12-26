@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! SO-101 arms: found on USB by the adapter's serial number, one worker thread per arm reading its six joints,
-//! and stopped by Stop all (torque off on every arm, here in Rust before the service is told).
+//! and stopped by Stop all (here in Rust, before the service is told).
+//!
+//! Stopping an arm does not drop it. It stops where it is, then each joint gives way slowly to whatever weight is on
+//! it, and torque goes off once nothing moves any more. It never pushes: a joint only goes where its load takes it,
+//! so no path to a rest pose is needed and it comes to rest on whatever is below. A second stop cuts the power.
 //!
 //! Nicknames and roles (leader or follower) are kept per adapter serial number in the app's data folder, so an arm
 //! keeps its name whichever port it lands on. `GEAS_SIM_ARMS=2` adds two simulated arms (a leader and a follower)
@@ -40,6 +44,17 @@ const NUDGE_MAX_DEG: f64 = 10.0;
 /// a healthy one trails by about 13 degrees.
 const BLOCKED: i32 = 300;
 const BLOCKED_TICKS: u32 = 15;
+/// How fast a stopped arm gives way to its own weight.
+const LOWER_RAD_S: f64 = 0.5;
+/// Down when no joint has moved more than `STILL` ticks (a quarter of a degree) for this long.
+const STILL: i32 = 3;
+const STILL_S: f64 = 1.0;
+/// Torque goes off by then whatever happens.
+const LOWER_MAX_S: f64 = 15.0;
+/// A second stop this soon is the same press; after it, it cuts the power.
+const SAME_PRESS: Duration = Duration::from_millis(700);
+/// The gripper keeps hold of what it has until the arm is down.
+const GRIPPER: usize = 5;
 
 /// A serial port as a Feetech bus.
 pub struct SerialBus(Box<dyn serialport::SerialPort>);
@@ -93,6 +108,8 @@ pub struct ArmState {
     pub calibrated: bool,
     /// Joint angles in degrees, zero as in the robot profile; only with a calibration.
     pub angles: Option<Vec<Option<f64>>>,
+    /// Stopped and coming down slowly; torque goes off at the end.
+    pub lowering: bool,
     /// Share of each joint's designed travel covered so far, while calibrating.
     pub calibrating: Option<Vec<f64>>,
 }
@@ -114,14 +131,18 @@ impl From<Vitals> for VitalsOut {
 type Reply<T> = Sender<Result<T, String>>;
 
 enum Cmd {
+    /// Off here means at once: the arm drops.
     Torque(bool, Reply<()>),
+    /// Stop: hold, come down slowly, torque off. Answers at once with what is happening.
+    Lower(Reply<String>),
     Goals(Vec<(u8, u16)>, Reply<()>),
     /// Move one joint by so many degrees, slowly, and back; answers with what was measured.
     Nudge(usize, f64, Reply<Value>),
     CalStart(Reply<()>),
     CalFinish(Reply<Vec<JointCal>>),
     CalCancel,
-    Quit,
+    /// Come down, then end. Answers when torque is off.
+    Quit(Reply<()>),
 }
 
 /// The six joints as designed, from the SO-101 robot profile.
@@ -139,6 +160,16 @@ struct Motion {
     step: i32,
     behind: u32,
     nudge: Option<Nudge>,
+}
+
+/// A stopped arm on its way down.
+struct Lowering {
+    since: Instant,
+    readings: u32,
+    /// Where the arm last was when it moved, and for how many readings it has stayed there.
+    pose: [i32; 6],
+    still: u32,
+    silent: u32,
 }
 
 struct Nudge {
@@ -190,6 +221,7 @@ struct Worker<B: Bus> {
     motion: Option<Motion>,
     recorder: Option<Recorder>,
     offsets: Vec<i16>,
+    lowering: Option<Lowering>,
 }
 
 impl<B: Bus> Worker<B> {
@@ -201,6 +233,7 @@ impl<B: Bus> Worker<B> {
             if self.recorder.is_some() {
                 return Err("Finish or cancel the calibration first".into());
             }
+            self.lowering = None;
             let pose = self.servos.hold(&IDS).map_err(|e| format!("{e}. Torque is off"))?;
             self.motion = Some(Motion::at(&pose, self.max_step));
         } else {
@@ -210,15 +243,79 @@ impl<B: Bus> Worker<B> {
             }
             self.motion = None;
             self.servos.set_torque(&IDS, false).map_err(|e| e.to_string())?;
+            self.lowering = None;
         }
         self.state.lock().unwrap().torque = on;
         Ok(())
+    }
+
+    /// Stop. The arm holds where it is and starts coming down; a second stop cuts the power.
+    fn lower(&mut self) -> Result<String, String> {
+        if let Some(l) = &self.lowering {
+            if l.since.elapsed() < SAME_PRESS {
+                return Ok("coming down slowly".into());
+            }
+            return self.torque(false).map(|_| "power cut: torque off".into());
+        }
+        let Some(m) = self.motion.as_mut() else {
+            return self.torque(false).map(|_| "torque off".into());
+        };
+        // Where it is now, not where it was going: that takes the push out of a joint pressing on something.
+        let mut pose = m.goal;
+        if let Ok(p) = self.servos.positions(&IDS) {
+            pose.iter_mut().zip(p).for_each(|(g, p)| if let Some(p) = p { *g = p as i32 });
+        }
+        m.freeze(&pose, "Stopped during the move");
+        m.step = self.max_step;
+        self.lowering = Some(Lowering { since: Instant::now(), readings: 0, pose, still: 0, silent: 0 });
+        self.send_goals();
+        Ok("holding, then coming down slowly. Stop again to cut the power".into())
+    }
+
+    /// One reading further down. Each goal follows its joint, no faster than `LOWER_RAD_S`, so the joint gives way to
+    /// its load at that speed and stays put where there is none.
+    fn lower_step(&mut self, read: &[Option<u16>]) -> Option<String> {
+        let l = self.lowering.as_mut()?;
+        l.readings += 1;
+        let mut done = l.readings as f64 > LOWER_MAX_S * READ_HZ;
+        match self.motion.as_mut() {
+            // Torque off did not get through to every servo last time: again.
+            None => done = true,
+            Some(_) if read.len() != 6 || read.iter().any(|p| p.is_none()) => {
+                l.silent += 1;
+                done |= l.silent > BLOCKED_TICKS;
+            }
+            Some(m) => {
+                l.silent = 0;
+                let step = (LOWER_RAD_S * TICKS_PER_RAD / READ_HZ) as i32;
+                let mut pos = [0; 6];
+                pos.iter_mut().zip(read).for_each(|(p, r)| *p = r.unwrap() as i32);
+                for j in 0..GRIPPER {
+                    m.goal[j] += (pos[j] - m.goal[j]).clamp(-step, step);
+                }
+                m.target = m.goal;
+                if (0..GRIPPER).any(|j| (pos[j] - l.pose[j]).abs() > STILL) {
+                    (l.pose, l.still) = (pos, 0);
+                } else {
+                    l.still += 1;
+                }
+                done |= l.still as f64 >= STILL_S * READ_HZ;
+            }
+        }
+        if done {
+            return self.torque(false).err();
+        }
+        self.send_goals();
+        None
     }
 
     /// The motion and calibration, if the arm may move at all.
     fn movable(&mut self) -> Result<(&mut Motion, &[JointCal]), String> {
         if self.latched.load(Ordering::SeqCst) {
             return Err("Stop all is on".into());
+        }
+        if self.lowering.is_some() {
+            return Err("The arm is stopped and coming down".into());
         }
         let cal = self.cal.as_deref().ok_or("Calibrate this arm before moving it")?;
         let m = self.motion.as_mut().ok_or("Torque is off")?;
@@ -269,6 +366,9 @@ impl<B: Bus> Worker<B> {
 
     /// Walk the goals one step nearer their targets, or stop if a joint is silent or blocked.
     fn advance(&mut self, read: &[Option<u16>]) -> Option<String> {
+        if self.lowering.is_some() {
+            return self.lower_step(read);
+        }
         let max = self.max_step;
         let m = self.motion.as_mut()?;
         let mut pos = m.goal;
@@ -327,6 +427,7 @@ impl<B: Bus> Worker<B> {
         let period = Duration::from_secs_f64(1.0 / READ_HZ);
         let mut last = Instant::now();
         let mut blocked: Option<String> = None;
+        let mut quit: Option<Reply<()>> = None;
         for tick in 0usize.. {
             let start = Instant::now();
             loop {
@@ -334,6 +435,10 @@ impl<B: Bus> Worker<B> {
                     Ok(Cmd::Torque(on, reply)) => {
                         blocked = None;
                         let _ = reply.send(self.torque(on));
+                    }
+                    Ok(Cmd::Lower(reply)) => {
+                        blocked = None;
+                        let _ = reply.send(self.lower());
                     }
                     Ok(Cmd::Goals(goals, reply)) => {
                         let r = self.goals(&goals);
@@ -360,12 +465,22 @@ impl<B: Bus> Worker<B> {
                         let _ = reply.send(r);
                     }
                     Ok(Cmd::CalCancel) => self.recorder = None,
-                    Ok(Cmd::Quit) | Err(mpsc::TryRecvError::Disconnected) => {
+                    Ok(Cmd::Quit(reply)) => {
+                        if self.lowering.is_none() {
+                            let _ = self.lower();
+                        }
+                        quit = Some(reply);
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) if quit.is_none() => {
                         let _ = self.torque(false);
                         return;
                     }
-                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(_) => break,
                 }
+            }
+            if let (Some(reply), None) = (&quit, &self.lowering) {
+                let _ = reply.send(Ok(()));
+                return;
             }
             let read = self.servos.positions(&IDS);
             // One servo's vitals every few readings, so each is about a second old at most.
@@ -396,6 +511,7 @@ impl<B: Bus> Worker<B> {
                 if let Some((j, v)) = vital {
                     s.vitals[j] = v.map(Into::into);
                 }
+                s.lowering = self.lowering.is_some();
                 s.calibrated = self.cal.is_some();
                 s.angles = self.cal.as_ref().filter(|_| s.joints.len() == 6)
                     .map(|c| c.iter().zip(&s.joints).map(|(c, t)| t.map(|t| c.angle(t).to_degrees())).collect());
@@ -423,6 +539,7 @@ impl Arms {
             let id = format!("sim-{}", i + 1);
             let mut bus = FakeBus::new(&IDS);
             bus.by_hand = std::env::var_os("GEAS_SIM_ARMS_MOVE").is_some();
+            bus.weight = vec![(2, 1000), (3, 3000)];
             for (k, id) in IDS.iter().enumerate() {
                 bus.set_position(*id, 1800 + 100 * k as u16);
             }
@@ -457,11 +574,11 @@ impl Arms {
             nickname: if saved.nickname.is_empty() { format!("Arm {n}") } else { saved.nickname },
             role: saved.role.or_else(|| (!default_role.is_empty()).then(|| default_role.to_string())),
             id: id.clone(), port, sim, connected: false, torque: false, joints: vec![None; 6], hz: 0.0, error: None, updated: 0.0,
-            vitals: vec![None; 6], calibrated: cal.is_some(), angles: None, calibrating: None,
+            vitals: vec![None; 6], calibrated: cal.is_some(), angles: None, lowering: false, calibrating: None,
         }));
         let (tx, rx) = mpsc::channel();
         let w = Worker { servos, state: state.clone(), latched: self.latched.clone(), design, cal, motion: None, recorder: None,
-            max_step: (speed * TICKS_PER_RAD / READ_HZ) as i32, offsets: Vec::new() };
+            max_step: (speed * TICKS_PER_RAD / READ_HZ) as i32, offsets: Vec::new(), lowering: None };
         std::thread::Builder::new().name(format!("arm-{id}")).spawn(move || w.run(rx)).ok();
         self.arms.lock().unwrap().insert(id, Handle { state, tx });
     }
@@ -521,7 +638,12 @@ impl Arms {
         rx.recv_timeout(Duration::from_secs(wait_s)).map_err(|_| "the arm did not answer in time".to_string())?
     }
 
-    /// Torque on holds the pose the arm is in.
+    /// Stop one arm: it comes down slowly, then torque goes off. Again while it does: the power is cut.
+    pub fn lower(&self, id: &str) -> Result<String, String> {
+        self.ask(id, 3, Cmd::Lower)
+    }
+
+    /// Torque on holds the pose the arm is in; off is at once, so the arm drops.
     pub fn torque(&self, id: &str, on: bool) -> Result<(), String> {
         self.ask(id, 3, |r| Cmd::Torque(on, r))
     }
@@ -572,14 +694,15 @@ impl Arms {
         Ok(())
     }
 
-    /// Stop all: latch, then torque off on every arm at once. Results in the shape the service's stop log takes.
+    /// Stop all: latch, then every arm at once stops, comes down and lets go; a second one cuts the power. Answers as
+    /// soon as they have stopped, in the shape the service's stop log takes.
     pub fn stop_all(&self) -> Vec<Value> {
         self.latched.store(true, Ordering::SeqCst);
         let handles: Vec<(String, String, Sender<Cmd>)> = self.arms.lock().unwrap().iter()
             .map(|(id, h)| (id.clone(), h.state.lock().unwrap().nickname.clone(), h.tx.clone())).collect();
         let waits: Vec<_> = handles.into_iter().map(|(id, name, tx)| {
             let (rtx, rrx) = mpsc::channel();
-            let sent = tx.send(Cmd::Torque(false, rtx)).is_ok();
+            let sent = tx.send(Cmd::Lower(rtx)).is_ok();
             (id, name, sent, rrx)
         }).collect();
         waits.into_iter().map(|(id, name, sent, rrx)| {
@@ -587,7 +710,7 @@ impl Arms {
                 rrx.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| Err("no answer in 2 s".into()))
             };
             json!({ "id": format!("arm-{id}"), "name": name, "ok": r.is_ok(),
-                    "result": r.map(|_| "torque off".to_string()).unwrap_or_else(|e| e) })
+                    "result": r.unwrap_or_else(|e| e) })
         }).collect()
     }
 
@@ -600,9 +723,15 @@ impl Arms {
         self.latched.load(Ordering::SeqCst)
     }
 
+    /// Bring every arm down and wait for it: closing the app must not drop an arm.
     pub fn shutdown(&self) {
-        for h in self.arms.lock().unwrap().values() {
-            let _ = h.tx.send(Cmd::Quit);
+        let waits: Vec<_> = self.arms.lock().unwrap().values().filter_map(|h| {
+            let (tx, rx) = mpsc::channel();
+            h.tx.send(Cmd::Quit(tx)).ok().map(|_| rx)
+        }).collect();
+        let end = Instant::now() + Duration::from_secs_f64(LOWER_MAX_S + 2.0);
+        for rx in waits {
+            let _ = rx.recv_timeout(end.saturating_duration_since(Instant::now()));
         }
     }
 }
@@ -634,10 +763,17 @@ mod tests {
         assert_eq!(l[0].role.as_deref(), Some("leader"));
         arms.torque("sim-2", true).unwrap();
         assert!(arms.goals("sim-2", vec![(1, 2100)]).unwrap_err().contains("Calibrate"));
-        // Stop all: torque off everywhere, and no torque until released.
+        // Stop all: the arm with torque on comes down, then lets go; no torque until released.
         let r = arms.stop_all();
         assert!(r.iter().all(|x| x["ok"] == true));
-        assert!(!arms.list()[1].torque);
+        assert!(r[0]["result"] == "torque off" && r[1]["result"].as_str().unwrap().contains("coming down"), "{r:?}");
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(arms.list()[1].lowering && arms.list()[1].torque);
+        let t = Instant::now();
+        while arms.list()[1].torque && t.elapsed().as_secs() < 14 {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!arms.list()[1].torque && t.elapsed().as_millis() > 800, "{:?}", t.elapsed());
         assert!(arms.torque("sim-2", true).is_err());
         arms.release();
         arms.torque("sim-2", true).unwrap();
@@ -660,9 +796,9 @@ mod tests {
             zero: 2000, homing_offset: 0 }).collect());
         let state = Arc::new(Mutex::new(ArmState { id: "t".into(), port: String::new(), nickname: String::new(), role: None, sim: true,
             connected: true, torque: false, joints: vec![None; 6], hz: 0.0, error: None, updated: 0.0, vitals: vec![None; 6],
-            calibrated: false, angles: None, calibrating: None }));
+            calibrated: false, angles: None, lowering: false, calibrating: None }));
         Worker { servos: Servos::new(bus), state, latched: Arc::new(AtomicBool::new(false)), design: d, max_step: 36, cal,
-            motion: None, recorder: None, offsets: vec![] }
+            motion: None, recorder: None, offsets: vec![], lowering: None }
     }
 
     fn step(w: &mut Worker<FakeBus>) -> Option<String> {
@@ -707,6 +843,79 @@ mod tests {
         });
         assert!(why.unwrap().contains("elbow_flex"));
         assert_eq!(w.motion.as_ref().unwrap().goal, [2000; 6]);
+    }
+
+    /// Shoulder and elbow held up, weight pulling them to 1700 and 2300.
+    fn raised() -> Worker<FakeBus> {
+        let mut w = worker_at([2000; 6], true);
+        w.torque(true).unwrap();
+        w.servos.bus().weight = vec![(2, 1700), (3, 2300), (6, 1500)];
+        w
+    }
+
+    #[test]
+    fn a_stopped_arm_comes_down_slowly_and_lets_go() {
+        let mut w = raised();
+        w.goals(&[(1, 2500)]).unwrap();
+        step(&mut w);
+        assert!(w.lower().unwrap().contains("coming down"));
+        assert!(w.goals(&[(1, 2100)]).unwrap_err().contains("coming down"));
+        let (mut last, mut n) = (w.servos.positions(&IDS).unwrap(), 0);
+        while w.lowering.is_some() {
+            assert_eq!(step(&mut w), None);
+            let now: Vec<u16> = IDS.iter().map(|i| w.servos.bus().position(*i).unwrap()).collect();
+            // 6 ticks a reading is 0.46 rad/s.
+            assert!(now.iter().zip(&last).all(|(a, b)| (*a as i32 - b.unwrap() as i32).abs() <= 8), "{last:?} {now:?}");
+            assert!(w.lowering.is_none() || now[5] >= 1992, "the gripper keeps hold: {now:?}");
+            (last, n) = (now.into_iter().map(Some).collect(), n + 1);
+        }
+        // Down where the weight rests, the unloaded joints where they stopped, and only then torque off.
+        assert_eq!((last[1], last[2]), (Some(1700), Some(2300)));
+        assert_eq!((last[0], last[3]), (Some(2036), Some(2000)));
+        assert!((90..150).contains(&n), "{n} readings");
+        assert!(IDS.iter().all(|i| !w.servos.bus().torque_on(*i)) && !w.state.lock().unwrap().torque);
+    }
+
+    #[test]
+    fn a_second_stop_cuts_the_power() {
+        let mut w = raised();
+        w.lower().unwrap();
+        // The same press twice is one press.
+        w.lower().unwrap();
+        assert!(w.servos.bus().torque_on(2));
+        w.lowering.as_mut().unwrap().since -= SAME_PRESS;
+        assert!(w.lower().unwrap().contains("power cut"));
+        assert!(!w.servos.bus().torque_on(2) && w.lowering.is_none());
+        // Stopping an arm that is already off is fine.
+        assert_eq!(w.lower().unwrap(), "torque off");
+    }
+
+    #[test]
+    fn an_arm_that_goes_silent_or_never_settles_still_lets_go() {
+        let mut w = raised();
+        w.lower().unwrap();
+        for _ in 0..=BLOCKED_TICKS {
+            w.advance(&vec![None; 6]);
+        }
+        assert!(!w.servos.bus().torque_on(2));
+        // Never still: someone keeps moving it.
+        let mut w = raised();
+        w.lower().unwrap();
+        let mut n = 0;
+        while w.lowering.is_some() {
+            w.advance(&vec![Some(2000 + 40 * (n % 2)); 6]);
+            n += 1;
+        }
+        assert_eq!(n as f64, LOWER_MAX_S * READ_HZ + 1.0);
+        // Torque off that does not get through is tried again.
+        let mut w = raised();
+        w.lower().unwrap();
+        w.lowering.as_mut().unwrap().readings = 10_000;
+        w.servos.bus().mute = vec![4];
+        assert!(step(&mut w).unwrap().contains("servo 4") && w.lowering.is_some());
+        w.servos.bus().mute.clear();
+        assert_eq!(step(&mut w), None);
+        assert!(w.lowering.is_none() && !w.state.lock().unwrap().torque);
     }
 
     #[test]
