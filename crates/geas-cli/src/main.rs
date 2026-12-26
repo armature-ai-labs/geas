@@ -14,6 +14,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 
 mod cloud;
+mod robots;
 
 const TASKS: &[&str] = &[
     "velocity",
@@ -57,6 +58,11 @@ enum Cmd {
     Transfer {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+    /// Robot profiles: what each robot is, what it may be asked to do, and its limits
+    Robots {
+        #[command(subcommand)]
+        cmd: Option<robots::RobotsCmd>,
     },
     /// List training runs with their progress
     Runs {
@@ -305,6 +311,16 @@ fn main() -> ExitCode {
             }
         };
     }
+    // Built-in profiles need no workspace; a workspace's robots/ folder adds to them.
+    if let Cmd::Robots { cmd } = cli.cmd {
+        return match robots::run(find_root(cli.root).ok().as_deref(), cmd) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("geas: {e:#}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let result = find_root(cli.root.clone()).and_then(|root| match cli.cmd {
         Cmd::Train(a) => train(&root, a),
         Cmd::Eval(a) => eval(&root, a),
@@ -313,7 +329,7 @@ fn main() -> ExitCode {
         Cmd::Transfer { args } => transfer(&root, args),
         Cmd::Runs { limit } => runs(&root, limit),
         Cmd::Doctor => doctor(&root),
-        Cmd::Init { .. } => unreachable!(),
+        Cmd::Init { .. } | Cmd::Robots { .. } => unreachable!(),
         Cmd::Serve { args } => serve(&root, args),
         Cmd::Cloud { cmd } => match cmd {
             CloudCmd::Login { token_stdin: true } => cloud::login_stdin(),

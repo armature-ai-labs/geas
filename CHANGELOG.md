@@ -8,6 +8,10 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 ## [Unreleased]
 
 ### Added
+- Robot profiles: `geas robots` lists the robots Geas knows and `geas robots show <id>` prints what an
+  AI agent is told about one (guide, limits, commands, safety). Built in: microDuck and SO-101. Add
+  your own in a workspace's `robots/` folder and check it with `geas robots check`. New crate
+  `geas-robot`. See docs/robot-profiles.md.
 - `geas transfer <model.npz>`: a paired transfer check. One walking policy plays the same episodes
   (start states, commands, pushes, noise) on CPU MuJoCo and on Geas GPU physics, beside a control
   run with a 1e-6 m/s nudge, and fails when falls in one engine only split lopsidedly (McNemar's
