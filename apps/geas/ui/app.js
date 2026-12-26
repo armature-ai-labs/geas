@@ -253,6 +253,12 @@ function ArmPage({ id, arms }) {
   const [nick, setNick] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => { if (arm) setNick(arm.nickname); }, [arm?.id]);
+  // The "stop again to cut the power" message must not outlive the lowering.
+  const wasLowering = useRef(false);
+  useEffect(() => {
+    if (wasLowering.current && arm && !arm.lowering && !arm.torque) setMsg((m) => (m && !m.ok ? m : { ok: true, t: 'Stopped. Torque is off.' }));
+    wasLowering.current = !!arm?.lowering;
+  }, [arm?.lowering, arm?.torque]);
   if (!arm) return html`<main><h1>Not found</h1><p class="lede">This arm is not connected. Plug it in, then use Add hardware to find it.</p><a href="#/add">Add hardware</a></main>`;
   const run = async (cmd, args, ok) => {
     try { const r = await tauri.invoke(cmd, { id: arm.id, ...args }); setMsg({ ok: true, t: typeof ok === 'function' ? ok(r) : ok }); } catch (e) { setMsg({ ok: false, t: String(e) }); }
