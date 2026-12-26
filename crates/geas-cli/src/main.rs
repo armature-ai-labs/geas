@@ -20,6 +20,7 @@ mod sim;
 
 const TASKS: &[&str] = &[
     "velocity",
+    "velocity-real",
     "standup",
     "standup-roll",
     "standup-roll2",
@@ -853,7 +854,7 @@ fn mcp_server(root: Option<PathBuf>, policy: Option<PathBuf>, motor: Option<Stri
         let (policy, servo) = match policy {
             Some(p) => {
                 let (task, servo) = task_motor(&p, None, motor).map_err(|e| format!("{e:#}"))?;
-                if task != "velocity" {
+                if !task.starts_with("velocity") {
                     return Err(format!("{} is a {task} policy, not a walking one", p.display()));
                 }
                 (p, servo)

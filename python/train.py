@@ -27,7 +27,7 @@ from armature_gym import ROOT, ArmatureVecEnv  # noqa: E402
 RB = ROOT / "third_party/microduck-replica/software/training/src/mjlab_microduck/robot"
 PARAMS = {"hd1910": RB / "hd1910/1910_m6.json", "xl330": ROOT / "params/xl330_m6.json"}
 # Walking uses the replica's walk model; stand-up needs the all-collisions model (scene.xml).
-SCENES = {"velocity": RB / "microduck/scene_walk.xml", "standup": RB / "microduck/scene.xml",
+SCENES = {"velocity": RB / "microduck/scene_walk.xml", "velocity-real": RB / "microduck/scene_walk.xml", "standup": RB / "microduck/scene.xml",
           "standup-roll": RB / "microduck/scene.xml", "standup-roll2": RB / "microduck/scene.xml", "standup-smooth": RB / "microduck/scene.xml"}
 
 
@@ -75,7 +75,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--envs", type=int, default=4096)
     ap.add_argument("--motor", default="hd1910", choices=["hd1910", "xl330"])
-    ap.add_argument("--task", default="velocity", choices=["velocity", "standup", "standup-roll", "standup-roll2", "standup-smooth"])
+    ap.add_argument("--task", default="velocity", choices=["velocity", "velocity-real", "standup", "standup-roll", "standup-roll2", "standup-smooth"])
     ap.add_argument("--iters", type=int, default=1000)
     ap.add_argument("--device", default="mps" if torch.backends.mps.is_available() else "cpu")
     ap.add_argument("--threads", type=int, default=0, help="env threads, 0 = all cores")

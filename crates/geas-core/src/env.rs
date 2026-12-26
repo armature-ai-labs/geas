@@ -59,6 +59,17 @@ pub const TERM_NAMES: [&str; 14] = [
     "self_collision",
     "head_pose",
 ];
+/// `velocity-real`: the same, then the two sharper tracking terms.
+pub const TERM_NAMES_REAL: [&str; 16] = {
+    let mut names = ["slow_track_lin"; 16];
+    let mut i = 0;
+    while i < TERM_NAMES.len() {
+        names[i] = TERM_NAMES[i];
+        i += 1;
+    }
+    names[15] = "slow_track_ang";
+    names
+};
 const FRICTION_DOF: i32 = 1; // mjCNSTR_FRICTION_DOF
 const SOLREF_FRICTION: [f64; 2] = [-5.0e4, -2.0e2];
 const SOLIMP_FRICTION: [f64; 5] = [0.99, 0.9999, 0.001, 0.5, 2.0];
@@ -108,6 +119,9 @@ pub struct Layout {
     pub default_pos: Vec<f64>,
     pub soft_lo: Vec<f64>,
     pub soft_hi: Vec<f64>,
+    /// Joint targets are held inside these; infinite unless `TaskCfg::real_limits`.
+    pub target_lo: Vec<f64>,
+    pub target_hi: Vec<f64>,
     pub leg_mask: Vec<bool>,
     pub std_stand: Vec<f64>,
     pub std_walk: Vec<f64>,
@@ -176,6 +190,8 @@ struct EnvState {
     prev_force: Vec<f64>,
     have_prev_force: bool,
     head_bias_ema: [f64; 4],
+    /// Commanded minus real speed (forward, sideways, turn), averaged over `slow_track_tau`.
+    slow_err: V3,
     critic_foot_h: bool,
     // stats
     ep_return: f64,
@@ -499,6 +515,15 @@ impl BatchEnv {
         }
     }
 
+    /// `set_command` with its own command for every env: 7 numbers each, 3 speeds then 4 head angles.
+    pub fn set_commands(&mut self, all: &[f64]) {
+        assert_eq!(all.len(), 7 * self.num_envs);
+        for (e, c) in self.chunks.iter_mut().flat_map(|ch| ch.envs.iter_mut()).zip(all.chunks_exact(7)) {
+            (e.twist, e.head_cmd, e.body_cmd) = ([c[0], c[1], c[2]], [c[3], c[4], c[5], c[6]], [0.0; 6]);
+            (e.t_twist, e.t_head, e.t_body) = (f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        }
+    }
+
     /// Re-seed every env's random stream as `new` did, and reset every env. Two envs built
     /// alike and re-seeded alike start from the same states and draw the same commands, pushes
     /// and observation noise (with a fixed command delay), whichever physics steps them.
@@ -616,6 +641,7 @@ impl BatchEnv {
 
     pub fn term_names(&self) -> &'static [&'static str] {
         match self.cfg.kind {
+            TaskKind::Velocity if self.cfg.w_slow_lin != 0.0 || self.cfg.w_slow_ang != 0.0 => &TERM_NAMES_REAL,
             TaskKind::Velocity => &TERM_NAMES,
             TaskKind::StandUp => &STANDUP_TERM_NAMES,
         }
@@ -851,6 +877,7 @@ fn resolve_layout(m: &mjModel, cfg: &TaskCfg) -> Result<Layout, String> {
     let nj = joint_names.len();
     let mut default_pos = vec![0.0; nj];
     let (mut soft_lo, mut soft_hi) = (vec![-1e9; nj], vec![1e9; nj]);
+    let (mut target_lo, mut target_hi) = (vec![f64::NEG_INFINITY; nj], vec![f64::INFINITY; nj]);
     let (mut std_stand, mut std_walk, mut leg_mask) =
         (vec![1.0; nj], vec![1.0; nj], vec![false; nj]);
     for (i, n) in joint_names.iter().enumerate() {
@@ -868,7 +895,13 @@ fn resolve_layout(m: &mjModel, cfg: &TaskCfg) -> Result<Layout, String> {
         let j = id_of(m, mjtObj::mjOBJ_JOINT, n) as usize;
         unsafe {
             if *m.jnt_limited.add(j) {
-                let (lo, hi) = (*m.jnt_range.add(2 * j), *m.jnt_range.add(2 * j + 1));
+                let (mut lo, mut hi) = (*m.jnt_range.add(2 * j), *m.jnt_range.add(2 * j + 1));
+                if cfg.real_limits {
+                    if let Some(r) = task::REAL_LIMITS.iter().find(|r| r.0 == n) {
+                        (lo, hi) = (lo.max(r.1), hi.min(r.2));
+                    }
+                    (target_lo[i], target_hi[i]) = (lo, hi);
+                }
                 let (c, h) = (0.5 * (lo + hi), 0.5 * (hi - lo) * cfg.soft_limit_factor);
                 soft_lo[i] = c - h;
                 soft_hi[i] = c + h;
@@ -962,6 +995,8 @@ fn resolve_layout(m: &mjModel, cfg: &TaskCfg) -> Result<Layout, String> {
         default_pos,
         soft_lo,
         soft_hi,
+        target_lo,
+        target_hi,
         leg_mask,
         std_stand,
         std_walk,
@@ -1048,6 +1083,7 @@ fn new_env_state(
         prev_force: vec![0.0; nj],
         have_prev_force: false,
         head_bias_ema: [0.0; 4],
+        slow_err: [0.0; 3],
         critic_foot_h: cfg.kind == TaskKind::Velocity,
         ep_return: 0.0,
         term_sums: [0.0; NTERMS],
@@ -1091,7 +1127,10 @@ fn sample_twist(e: &mut EnvState, cfg: &TaskCfg) {
         t[0] = 0.0;
         t[1] = 0.0;
     }
-    if r.f64() <= cfg.rel_standing {
+    if cfg.rel_slow > 0.0 && r.f64() <= cfg.rel_slow {
+        t = t.map(|x| x * cfg.slow_scale);
+    }
+    if r.f64() <= cfg.rel_standing || t[0].hypot(t[1]) + t[2].abs() < cfg.min_twist {
         t = [0.0; 3];
     }
     e.twist = t;
@@ -1156,6 +1195,7 @@ fn reset_env(
     e.air_time = [0.0; 2];
     e.contact_time = [0.0; 2];
     e.peak_height = [0.0; 2];
+    e.slow_err = [0.0; 3];
     e.imu_lag = [e.rng.int_incl(0, 1), e.rng.int_incl(0, 1)];
     e.imu_lag_timer = [e.rng.int_incl(0, 63) as u32, e.rng.int_incl(0, 63) as u32];
     sample_twist(e, cfg);
@@ -1299,7 +1339,7 @@ fn step_env(
     }
     let mut target = [0.0f64; 32];
     for j in 0..nj {
-        target[j] = lay.default_pos[j] + e.action[j];
+        target[j] = (lay.default_pos[j] + e.action[j]).clamp(lay.target_lo[j], lay.target_hi[j]);
     }
     let (mut q, mut dq, mut ext, mut prev_act, mut torque) = (
         [0.0f64; 32],
@@ -1699,6 +1739,19 @@ unsafe fn rewards_and_terms_with(
         let t = cfg.w_head_pose * hp / 4.0;
         r += t;
         e.term_sums[13] += t;
+    }
+    // Sharper tracking of the stride-averaged speed (velocity-real)
+    if cfg.w_slow_lin != 0.0 || cfg.w_slow_ang != 0.0 {
+        let k = (dt / cfg.slow_track_tau).min(1.0);
+        for (s, x) in e.slow_err.iter_mut().zip([tw[0] - lin_b[0], tw[1] - lin_b[1], tw[2] - ang_b[2]]) {
+            *s += k * (x - *s);
+        }
+        let s = e.slow_err;
+        let lin = cfg.w_slow_lin * (-(s[0] * s[0] + s[1] * s[1]) / cfg.std_slow_lin.powi(2)).exp();
+        let ang = cfg.w_slow_ang * (-(s[2] * s[2]) / cfg.std_slow_ang.powi(2)).exp();
+        r += lin + ang;
+        e.term_sums[14] += lin;
+        e.term_sums[15] += ang;
     }
 
     // Air-time bookkeeping after the reward reads it (mjlab sensor updates before rewards,
@@ -2294,7 +2347,8 @@ pub(crate) mod gpu_backend {
                         e.prev_action.copy_from_slice(&e.action);
                         for j in 0..nj {
                             e.action[j] = actions[w * nj + j] as f64;
-                            *tgt.add(w * nj + j) = lay.default_pos[j] + e.action[j];
+                            *tgt.add(w * nj + j) =
+                                (lay.default_pos[j] + e.action[j]).clamp(lay.target_lo[j], lay.target_hi[j]);
                         }
                         e.t_push -= dt_tick;
                         let qvel = sl((*d).qvel, nv);

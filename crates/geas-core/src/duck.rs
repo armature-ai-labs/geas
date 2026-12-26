@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! One simulated microDuck that walks where it is told: MuJoCo physics, the servo model and sensor
-//! noise the policies trained with, and a trained walking policy driving the joints. No random
-//! pushes and no random commands.
+//! noise the policies trained with, and a trained walking policy driving the joints, its targets held
+//! inside the real duck's limits. No random pushes and no random commands.
 
 use std::path::Path;
 
@@ -38,7 +38,7 @@ pub struct DuckState {
 impl Duck {
     /// `robot_dir`: the replica's `mjlab_microduck/robot` folder. `servo`: "hd1910" or "xl330".
     pub fn new(robot_dir: &Path, params: &Path, servo: &str, policy: Policy) -> Result<Self, String> {
-        let cfg = TaskCfg { episode_ticks: u32::MAX, push_vel: 0.0, ..TaskCfg::for_kind(TaskKind::Velocity) };
+        let cfg = TaskCfg { episode_ticks: u32::MAX, push_vel: 0.0, real_limits: true, ..TaskCfg::for_kind(TaskKind::Velocity) };
         let env = BatchEnv::new(
             &robot_dir.join("microduck/scene_walk.xml").to_string_lossy(),
             M6Params::from_json_file(&params.to_string_lossy())?,

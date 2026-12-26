@@ -351,7 +351,7 @@ pub fn newest_walk(root: &Path, task_motor: impl Fn(&Path) -> Option<(String, St
         if n < 1000 || best.as_ref().is_some_and(|b| (b.0, b.1) >= (time, n)) {
             continue;
         }
-        if let Some((_, servo)) = task_motor(&path).filter(|(task, _)| task == "velocity") {
+        if let Some((_, servo)) = task_motor(&path).filter(|(task, _)| task.starts_with("velocity")) {
             best = Some((time, n, path, servo));
         }
     }
