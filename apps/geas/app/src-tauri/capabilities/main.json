@@ -50,6 +50,7 @@
     "allow-arms-list",
     "allow-arm-lower",
     "allow-arm-nudge",
+    "allow-arm-measure",
     "allow-arm-calibrate",
     "allow-arm-torque",
     "allow-arm-rename",

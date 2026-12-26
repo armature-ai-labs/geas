@@ -13,7 +13,10 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   nothing is written to the servos. An arm that is not calibrated does not move; one that is stays inside
   its measured range and its profile's speed, and stops where it is when a joint is blocked. A
   stopped arm comes down slowly under its own weight before torque goes off, instead of dropping; a
-  second stop cuts the power at once. Tried on simulated arms only so far.
+  second stop cuts the power at once. See docs/so101-arm.md. Tried on simulated arms only so far.
+- Measure an SO-101: each joint swings slowly, and Geas fits how its servo sticks, lags and sags and says
+  how much closer to the real joint that is than a perfect servo. `geas_robot::servo` has the fit and a
+  simulated joint that uses it.
 - `geas mcp`: an MCP server that lets an AI agent operate simulated robots. The microDuck walks in
   MuJoCo physics with your trained policy; the SO-101 moves its joints. Requests outside a robot's
   profile are refused, a stop acts during a move and latches, and no real robot can be reached.

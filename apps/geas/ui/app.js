@@ -216,6 +216,7 @@ function useArms(ms = 200) {
 const JOINT_NAMES = ['Shoulder pan', 'Shoulder lift', 'Elbow flex', 'Wrist flex', 'Wrist roll', 'Gripper'];
 // Before calibration: ticks (0..4095, 2048 = the middle of the turn) as degrees from the middle.
 const deg = (t) => (t == null ? '—' : `${(((t - 2048) * 360) / 4096).toFixed(1)}°`);
+const JOINT_IDS = ['shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll', 'gripper'];
 const num = (v, d, unit) => (v == null ? '—' : `${v.toFixed(d)}${unit}`);
 const roleName = (r) => (r === 'leader' ? 'Leader' : r === 'follower' ? 'Follower' : 'No role yet');
 
@@ -261,7 +262,12 @@ function ArmPage({ id, arms }) {
     await run('arm_nudge', { joint, deg: d }, (r) => `${JOINT_NAMES[joint]}: asked for ${d}°, moved ${r.moved_deg.toFixed(1)}°, came back within ${r.came_back_within_deg.toFixed(1)}°. The most any other joint moved was ${r.largest_other_joint_deg.toFixed(1)}°.`);
     setBusy(false);
   };
+  const measure = (joints) => run('arm_measure', { joints }, (r) => {
+    const bad = Object.values(r).filter((f) => f.problem).length;
+    return bad ? `Measured. ${bad === 1 ? 'One joint needs' : `${bad} joints need`} a look: see the table.` : 'Measured. The numbers are kept with this arm.';
+  });
   const cal = arm.calibrating;
+  const ms = arm.measuring;
   return html`<main>
     <div class="row" style="align-items:flex-end"><div class="grow">
       <div class="mono muted">SO-101 · ${roleName(arm.role)} · ${arm.sim ? 'simulated' : arm.port}</div>
@@ -293,7 +299,20 @@ function ArmPage({ id, arms }) {
         : html`<button type="button" class="btn" disabled=${arms.latched || !arm.connected || !!cal} onClick=${() => run('arm_torque', { on: true }, 'Torque on: holding this pose.')}>Torque on (hold this pose)</button>`}</div></section>
     ${arm.torque && arm.calibrated && !arm.lowering ? html`<section class="panel"><h2>Test move</h2>
       <p class="muted" style="margin:0">Moves one joint 5° slowly and back, and says what the servos measured. Keep clear of the arm and keep its power switch in reach.</p>
-      <div class="row">${[5, 4, 3, 0].map((j) => html`<button type="button" class="btn" disabled=${busy || arms.latched} onClick=${() => nudge(j, 5)}>${JOINT_NAMES[j]}</button>`)}</div></section>` : null}
+      <div class="row">${[5, 4, 3, 0].map((j) => html`<button type="button" class="btn" disabled=${busy || arms.latched || !!ms} onClick=${() => nudge(j, 5)}>${JOINT_NAMES[j]}</button>`)}</div></section>` : null}
+    ${arm.calibrated ? html`<section class="panel"><h2>Measure</h2>
+      <p class="muted" style="margin:0">Finds how this arm's own servos stick, lag and sag, so a simulation of it can behave the same. Each joint swings 12° to either side, slowly, for about half a minute.</p>
+      ${ms ? html`<div class="row" style="flex-wrap:nowrap"><span style="white-space:nowrap">${JOINT_NAMES[JOINT_IDS.indexOf(ms[0])]}</span>
+          <progress max="1" value=${ms[1]} aria-label="Measuring" style="flex:1;accent-color:currentColor"></progress><span class="mono">${Math.round(ms[1] * 100)}%</span></div>
+          <p class="muted" style="margin:0">Do not touch the arm or the table. Stop ends it.</p>`
+        : arm.torque && !arm.lowering ? html`<p style="margin:0">First hold the arm half way out with the gripper at least 10 cm above the table, half open and empty, and nothing in reach.</p>
+          <div class="row"><button type="button" class="btn" disabled=${arms.latched || busy} onClick=${() => measure([4])}>Wrist roll only</button>
+            <button type="button" class="btn" disabled=${arms.latched || busy} onClick=${() => measure([4, 3, 5, 0, 2, 1])}>All joints, 3 min</button></div>`
+        : html`<p style="margin:0">To measure, hold the arm half way out and turn torque on.</p>`}
+      ${Object.keys(arm.servos).length ? html`<table class="t"><thead><tr><th scope="col" style="width:28%">Joint</th><th scope="col">Sticks</th><th scope="col">Lags</th><th scope="col">Error, perfect servo</th><th scope="col">Error, this model</th></tr></thead>
+        <tbody>${JOINT_IDS.map((id, i) => { const f = arm.servos[id]; return f ? html`<tr><th scope="row" style="font-weight:400">${JOINT_NAMES[i]}</th>
+          ${f.problem ? html`<td colspan="4">Not used: ${f.problem}.</td>` : html`<td class="mono">${Math.max(...f.stick_deg).toFixed(2)}°</td><td class="mono">${Math.round(f.params.delay * 1000)} ms</td><td class="mono">${f.ideal_error_deg.toFixed(2)}°</td><td class="mono">${f.error_deg.toFixed(2)}°</td>`}</tr>` : null; })}</tbody></table>
+        <p class="muted" style="margin:0">Sticks: how far the goal gets ahead before the joint moves. Errors are on a sweep the model was not fitted to.</p>` : null}</section>` : null}
     <section class="panel"><h2>Name and role</h2>
       <form class="row" onSubmit=${(e) => { e.preventDefault(); run('arm_rename', { nickname: nick }, 'Saved. The name stays with this arm on any USB port.'); }}>
         <div class="field"><label for="armnick">Nickname</label><input id="armnick" type="text" maxlength="40" value=${nick} onInput=${(e) => setNick(e.target.value)} /></div>

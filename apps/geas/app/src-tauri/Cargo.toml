@@ -23,6 +23,10 @@ serialport = "4"
 armature-core = { version = "0.1.0", path = "../../core" }
 geas-robot = { path = "../../../../crates/geas-robot" }
 
+# Fitting a servo model tries thousands of simulations.
+[profile.dev.package.geas-robot]
+opt-level = 2
+
 [profile.release]
 codegen-units = 1
 lto = true

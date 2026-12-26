@@ -361,6 +361,9 @@ impl<B: Bus> Servos<B> {
     }
 }
 
+/// See [`FakeBus::physics`].
+pub type Physics = Box<dyn FnMut(&[(Option<u16>, u16)]) -> Vec<u16> + Send>;
+
 /// A simulated arm: STS3215 control tables for a set of servo ids, answering like the real ones. A goal position
 /// moves the servo there at once while torque is on, and switching torque on moves it to the goal it was last
 /// given, which is how a real arm jumps. With torque off the position stays wherever it was put
@@ -377,6 +380,9 @@ pub struct FakeBus {
     /// Joints that carry weight, and where each comes to rest. Such a joint sags 8 ticks from its goal with torque on
     /// and falls 100 ticks a reading with it off.
     pub weight: Vec<(u8, u16)>,
+    /// Moves the arm 20 ms on at every reading, in place of jumping to goals: given each servo's goal (`None` with
+    /// torque off) and position, returns the new positions.
+    pub physics: Option<Physics>,
     reads: i32,
 }
 
@@ -393,7 +399,7 @@ impl FakeBus {
             t[addr::PRESENT_TEMPERATURE as usize] = 30;
             tables.insert(id, t);
         }
-        Self { tables, out: Vec::new(), sent: Vec::new(), mute: Vec::new(), by_hand: false, weight: Vec::new(), reads: 0 }
+        Self { tables, out: Vec::new(), sent: Vec::new(), mute: Vec::new(), by_hand: false, weight: Vec::new(), physics: None, reads: 0 }
     }
 
     pub fn set_position(&mut self, id: u8, ticks: u16) {
@@ -428,7 +434,7 @@ impl FakeBus {
         let goal = addr::GOAL_POSITION as usize;
         let torque = addr::TORQUE_ENABLE as usize;
         let switched_on = a <= torque && a + data.len() > torque && t[torque] == 1;
-        if switched_on || a <= goal && a + data.len() >= goal + 2 && t[torque] == 1 {
+        if self.physics.is_none() && (switched_on || a <= goal && a + data.len() >= goal + 2 && t[torque] == 1) {
             let g = [t[goal], t[goal + 1]];
             t[addr::PRESENT_POSITION as usize..addr::PRESENT_POSITION as usize + 2].copy_from_slice(&g);
         }
@@ -455,13 +461,25 @@ impl FakeBus {
             }
             inst::SYNC_READ if params.len() >= 2 => {
                 let (a, n) = (params[0] as usize, params[1] as usize);
+                if params[0] == addr::PRESENT_POSITION && let Some(mut physics) = self.physics.take() {
+                    let ids: Vec<u8> = self.tables.keys().copied().collect();
+                    let g = addr::GOAL_POSITION as usize;
+                    let now: Vec<_> = ids.iter().map(|id| {
+                        let t = &self.tables[id];
+                        (self.torque_on(*id).then(|| u16::from_le_bytes([t[g], t[g + 1]])), self.position(*id).unwrap())
+                    }).collect();
+                    ids.iter().zip(physics(&now)).for_each(|(id, p)| self.set_position(*id, p));
+                    self.physics = Some(physics);
+                }
                 if self.by_hand && params[0] == addr::PRESENT_POSITION {
                     self.reads += 1;
+                    // Moved about for 8 s, then held in the middle for 12.
+                    let moving = self.reads % 1000 < 400;
                     for (id, half) in [(1, 1230), (2, 1120), (3, 1080), (4, 1060), (5, 1800), (6, 620)] {
                         if !self.torque_on(id) {
                             // Up, down and up again, 40 ticks a reading.
                             let t = (self.reads * 40 + half).rem_euclid(4 * half);
-                            self.set_position(id, (2048 - half + t.min(4 * half - t)) as u16);
+                            self.set_position(id, if moving { (2048 - half + t.min(4 * half - t)) as u16 } else { 2048 });
                         }
                     }
                 }
