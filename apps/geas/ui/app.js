@@ -261,7 +261,7 @@ function DuckCard({ duck, open }) {
 }
 
 // ---------- A duck's own computer ----------
-const LEVEL = { keeps_up: 'ok', no_policy: '', watch: 'warn', too_slow: 'bad', unknown: '' };
+const LEVEL = { keeps_up: 'ok', so_far: '', no_policy: '', watch: 'warn', too_slow: 'bad', unknown: '' };
 const minSec = (s) => (s >= 60 ? `${Math.floor(s / 60)} min${Math.round(s % 60) ? ` ${Math.round(s % 60)} s` : ''}` : `${Math.round(s)} s`);
 
 function HeatChart({ samples, seconds }) {

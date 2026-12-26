@@ -29,7 +29,8 @@ Studio asks the control program for these every 2 seconds.
 
 | Verdict | When |
 |---|---|
-| Fast enough | none of the below, with a policy running for 30 s or more |
+| Fast enough | none of the below, over 5 minutes or more, with a policy running for 30 s or more |
+| Keeps up so far | the same, but in a shorter check |
 | Keeps up, but no policy was running | none of the below, but it was not tested under load |
 | Something to watch | a dip under 95% of the rate, more than 0.1% late steps, 80 °C or more, a restart, or readings missing for over 10% of the time |
 | Does not keep up | the average rate is under 95%, more than 1% late steps, or the processor was slowed down by heat |

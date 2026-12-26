@@ -13,7 +13,7 @@ from armature_service import server as srv
 from armature_service.paths import default_ui_dir
 
 
-def rows(n=61, step=2.0, hz=50.0, late=0, c=50.0, slowed=False, posture="walking"):
+def rows(n=181, step=2.0, hz=50.0, late=0, c=50.0, slowed=False, posture="walking"):
     return [{"t": i * step, "hz": hz, "target": 50.0, "missed": 7 + i * late, "c": c, "slowed": slowed, "posture": posture}
             for i in range(n)]
 
@@ -25,8 +25,8 @@ def level(samples):
 class Counting(unittest.TestCase):
     def test_late_steps_are_counted_from_the_start_of_the_check(self):
         s = computer.summarise(rows(late=3))
-        self.assertEqual((s["late"], s["steps"], s["seconds"]), (180, 6000, 120.0))
-        self.assertEqual(sum(s["late_by_minute"]), 180)
+        self.assertEqual((s["late"], s["steps"], s["seconds"]), (540, 18000, 360.0))
+        self.assertEqual(sum(s["late_by_minute"]), 540)
 
     def test_a_restart_is_not_a_negative_count(self):
         a, b = rows(20, late=5), rows(20)
@@ -58,6 +58,7 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(level(rows(posture="policy")), "keeps_up")       # standing, but its policy runs
         self.assertEqual(level(rows(posture="holding")), "no_policy")
         self.assertEqual(level(rows(5)), "unknown")
+        self.assertEqual(level(rows(31)), "so_far")                       # a minute says little about heat
         self.assertEqual(level([]), "unknown")
         self.assertEqual(level(rows(hz=43.9)), "too_slow")
         self.assertEqual(level(rows(late=2)), "too_slow")                 # 2% late

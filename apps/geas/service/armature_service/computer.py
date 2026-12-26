@@ -13,6 +13,7 @@ import aiohttp
 from . import ducks
 
 MIN_S = 30                  # Less than this says nothing
+FULL_S = 300                # A pass needs this long: heat builds up over minutes
 MAX_MINUTES = 30
 STALE_MS = 8000             # The duck's Studio asks its control program for these numbers every 2 s
 QUIET_S = 10.0              # No fresh reading for this long: a gap
@@ -80,7 +81,7 @@ def summarise(samples):
 
 
 def verdict(s):
-    """keeps_up / no_policy / watch / too_slow / unknown, with the reasons in plain words."""
+    """keeps_up / so_far / no_policy / watch / too_slow / unknown, with the reasons in plain words."""
     if not s or s["seconds"] < MIN_S:
         return {"level": "unknown", "title": "Not enough readings yet",
                 "why": [f"Geas needs at least {MIN_S} seconds of readings from the duck."]}
@@ -111,6 +112,9 @@ def verdict(s):
     if s["policy_s"] < MIN_S:
         return {"level": "no_policy", "title": "Keeps up, but no policy was running",
                 "why": [f"A policy ran for {s['policy_s']:.0f} s of this check. Check again with one running to be sure."]}
+    if s["seconds"] < FULL_S:
+        return {"level": "so_far", "title": "Keeps up so far",
+                "why": ["This was a short look, and heat builds up over minutes. Run the 10-minute check to be sure."]}
     return {"level": "keeps_up", "title": "Fast enough. Nothing to fit.",
             "why": ["A smaller or faster model would not help this duck."]}
 
@@ -220,7 +224,7 @@ class Checks:
         else:
             self._save(duck["id"], {**self.last(duck["id"]), "failed_since": why})
         self.log.add(f"Computer check of {duck['nickname']}: {r['verdict']['title']}" + (f" ({why})" if why else ""),
-                     level="info" if r["verdict"]["level"] in ("keeps_up", "no_policy") else "warn", device=duck["nickname"], source="check")
+                     level="info" if r["verdict"]["level"] in ("keeps_up", "so_far", "no_policy") else "warn", device=duck["nickname"], source="check")
 
     def _save(self, duck_id, r):
         self.folder.mkdir(parents=True, exist_ok=True)
