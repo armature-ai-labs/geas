@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/geas-bench", "crates/geas-cli", "crates/geas-core", "crates/geas-ggml-sys", "crates/geas-gpu", "crates/geas-robot", "crates/geas-vla", "crates/geas-vla-py"]
+# Workspaces of their own; without this Cargo looks for their shared settings here.
+exclude = ["apps", "commutator"]
 
 [profile.release]
 opt-level = 3

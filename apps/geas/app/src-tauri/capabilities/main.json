@@ -48,6 +48,8 @@
     "allow-serve-start",
     "allow-arms-scan",
     "allow-arms-list",
+    "allow-arm-nudge",
+    "allow-arm-calibrate",
     "allow-arm-torque",
     "allow-arm-rename",
     "allow-arm-role",

@@ -214,8 +214,9 @@ function useArms(ms = 200) {
   return st;
 }
 const JOINT_NAMES = ['Shoulder pan', 'Shoulder lift', 'Elbow flex', 'Wrist flex', 'Wrist roll', 'Gripper'];
-// Ticks (0..4095, 2048 = the middle of the turn) as degrees from the middle; calibration comes next.
+// Before calibration: ticks (0..4095, 2048 = the middle of the turn) as degrees from the middle.
 const deg = (t) => (t == null ? '—' : `${(((t - 2048) * 360) / 4096).toFixed(1)}°`);
+const num = (v, d, unit) => (v == null ? '—' : `${v.toFixed(d)}${unit}`);
 const roleName = (r) => (r === 'leader' ? 'Leader' : r === 'follower' ? 'Follower' : 'No role yet');
 
 function ArmCard({ arm }) {
@@ -237,7 +238,7 @@ function FindArms() {
   };
   if (!tauri) return html`<section class="panel"><h2>Arms are found by the desktop app</h2><p class="muted" style="margin:0">Open the Geas app on the computer the arms are plugged into.</p></section>`;
   return html`<section class="panel"><h2>Find SO-101 arms on USB</h2>
-    <p class="muted" style="margin:0">Plug each arm's USB adapter into this computer and switch on its power supply. Geas looks on every USB serial port and asks each servo for its ID. Nothing moves, and torque stays off.</p>
+    <p class="muted" style="margin:0">Plug each arm's USB adapter into this computer and switch on its power supply. Geas looks on the USB ports that have a servo adapter and asks each servo for its ID. Nothing moves, and torque stays off.</p>
     <div class="row"><button type="button" class="btn primary" disabled=${busy} onClick=${find}>${busy ? 'Looking…' : 'Find arms'}</button></div>
     ${res?.error ? html`<div class="msg bad" role="status">${res.error}</div>` : null}
     ${res && !res.error ? html`<div class="msg ok" role="status">${res.found.length ? res.found.map((f) => html`<div><span class="mono">${f.port}</span>: ${f.result}</div>`) : 'No new USB serial ports. Arms already found are listed under Robots.'}</div>` : null}
@@ -249,11 +250,18 @@ function ArmPage({ id, arms }) {
   const arm = arms.arms.find((a) => a.id === id);
   const [msg, setMsg] = useState(null);
   const [nick, setNick] = useState('');
+  const [busy, setBusy] = useState(false);
   useEffect(() => { if (arm) setNick(arm.nickname); }, [arm?.id]);
   if (!arm) return html`<main><h1>Not found</h1><p class="lede">This arm is not connected. Plug it in, then use Add hardware to find it.</p><a href="#/add">Add hardware</a></main>`;
   const run = async (cmd, args, ok) => {
-    try { await tauri.invoke(cmd, { id: arm.id, ...args }); setMsg({ ok: true, t: ok }); } catch (e) { setMsg({ ok: false, t: String(e) }); }
+    try { const r = await tauri.invoke(cmd, { id: arm.id, ...args }); setMsg({ ok: true, t: typeof ok === 'function' ? ok(r) : ok }); } catch (e) { setMsg({ ok: false, t: String(e) }); }
   };
+  const nudge = async (joint, d) => {
+    setBusy(true);
+    await run('arm_nudge', { joint, deg: d }, (r) => `${JOINT_NAMES[joint]}: asked for ${d}°, moved ${r.moved_deg.toFixed(1)}°, came back within ${r.came_back_within_deg.toFixed(1)}°. The most any other joint moved was ${r.largest_other_joint_deg.toFixed(1)}°.`);
+    setBusy(false);
+  };
+  const cal = arm.calibrating;
   return html`<main>
     <div class="row" style="align-items:flex-end"><div class="grow">
       <div class="mono muted">SO-101 · ${roleName(arm.role)} · ${arm.sim ? 'simulated' : arm.port}</div>
@@ -261,18 +269,31 @@ function ArmPage({ id, arms }) {
       <span class="chip ${arm.connected ? 'ok' : 'bad'}">${arm.connected ? `Connected · ${Math.round(arm.hz)} Hz` : 'Not answering'}</span>
       ${arm.torque ? html`<button type="button" class="btn estop" onClick=${() => run('arm_torque', { on: false }, 'Torque off: the arm is free to move by hand.')}><i></i>Torque off</button>` : null}
     </div>
-    <div class="row"><span class="chip ok">Control</span><span class="chip">Calibrate · next</span><span class="chip">Teleop · next</span><span class="chip">Teach · next</span></div>
+    <div class="row"><span class="chip ok">Control</span><span class="chip ${arm.calibrated ? 'ok' : ''}">${arm.calibrated ? 'Calibrated' : 'Not calibrated'}</span><span class="chip">Teleop · next</span><span class="chip">Teach · next</span></div>
     ${arm.error ? html`<div class="msg bad" role="status">${arm.error}</div>` : null}
     ${arms.latched ? html`<div class="msg bad" role="status">Stop all is on. Reset it in the banner above before torque can come back on.</div>` : null}
+    ${msg ? html`<div class="msg ${msg.ok ? 'ok' : 'bad'}" role="status" style="white-space:pre-line">${msg.t}</div>` : null}
     <section class="panel"><h2>Joints</h2>
-      <table class="t"><thead><tr><th scope="col" style="width:40%">Joint</th><th scope="col" style="width:30%">Position</th><th scope="col" style="width:30%">Raw</th></tr></thead>
-      <tbody>${JOINT_NAMES.map((n, i) => html`<tr><th scope="row" style="font-weight:400">${n}</th><td class="mono">${deg(arm.joints[i])}</td><td class="mono muted">${arm.joints[i] ?? '—'}</td></tr>`)}</tbody></table>
-      <p class="muted" style="margin:0">Degrees from the middle of each servo's turn. After calibration they become joint angles.</p></section>
+      <table class="t"><thead><tr><th scope="col" style="width:28%">Joint</th><th scope="col">Position</th><th scope="col">Raw</th><th scope="col">Volts</th><th scope="col">Heat</th><th scope="col">Load</th></tr></thead>
+      <tbody>${JOINT_NAMES.map((n, i) => html`<tr><th scope="row" style="font-weight:400">${n}</th><td class="mono">${arm.angles ? num(arm.angles[i], 1, '°') : deg(arm.joints[i])}</td><td class="mono muted">${arm.joints[i] ?? '—'}</td>
+        <td class="mono">${num(arm.vitals[i]?.volts, 1, ' V')}</td><td class="mono">${num(arm.vitals[i]?.celsius, 0, ' °C')}</td><td class="mono">${num(arm.vitals[i]?.load, 0, '%')}</td></tr>`)}</tbody></table>
+      <p class="muted" style="margin:0">${arm.calibrated ? 'Joint angles, zero as in the SO-101 design.' : 'Degrees from the middle of each servo\'s turn. After calibration they become joint angles.'}</p></section>
+    <section class="panel"><h2>Calibrate</h2>
+      ${cal ? html`<p style="margin:0">Move every joint by hand, slowly, from one end to the other, the gripper too. Each bar fills as its travel is covered.</p>
+        <table class="t"><tbody>${JOINT_NAMES.map((n, i) => html`<tr><th scope="row" style="font-weight:400;width:28%">${n}</th>
+          <td><progress max="1" value=${Math.min(1, cal[i])} aria-label=${`${n} travel covered`} style="width:100%;accent-color:currentColor"></progress></td><td class="mono" style="width:16%">${Math.round(cal[i] * 100)}%</td></tr>`)}</tbody></table>
+        <div class="row"><button type="button" class="btn primary" onClick=${() => run('arm_calibrate', { step: 'finish' }, 'Calibrated. Saved with this arm on this computer; nothing was written to the servos.')}>Finish</button>
+          <button type="button" class="btn" onClick=${() => run('arm_calibrate', { step: 'cancel' }, 'Calibration cancelled.')}>Cancel</button></div>`
+      : html`<p class="muted" style="margin:0">${arm.calibrated ? 'Geas knows where each joint\'s ends are and stays inside them. Calibrate again after changing a servo or a horn.' : 'Show Geas where each joint\'s ends are by moving the arm by hand. It will not move by itself until this is done.'} Nothing is written to the servos.</p>
+        <div class="row"><button type="button" class="btn" disabled=${arm.torque || !arm.connected} onClick=${() => run('arm_calibrate', { step: 'start' }, 'Move every joint from end to end.')}>${arm.calibrated ? 'Calibrate again' : 'Start calibrating'}</button>${arm.torque ? html`<span class="muted">Turn torque off first, holding the arm.</span>` : null}</div>`}</section>
     <section class="panel"><h2>Torque</h2>
       <p class="muted" style="margin:0">${arm.torque ? 'Torque is on: the arm holds its pose. Torque off lets it fall under its own weight, so hold it first.' : 'Torque is off: the arm moves freely by hand. Torque on makes it hold where it is now.'}</p>
       <div class="row">${arm.torque
         ? html`<button type="button" class="btn estop" onClick=${() => run('arm_torque', { on: false }, 'Torque off.')}><i></i>Torque off</button>`
-        : html`<button type="button" class="btn" disabled=${arms.latched || !arm.connected} onClick=${() => run('arm_torque', { on: true }, 'Torque on: holding this pose.')}>Torque on (hold this pose)</button>`}</div></section>
+        : html`<button type="button" class="btn" disabled=${arms.latched || !arm.connected || !!cal} onClick=${() => run('arm_torque', { on: true }, 'Torque on: holding this pose.')}>Torque on (hold this pose)</button>`}</div></section>
+    ${arm.torque && arm.calibrated ? html`<section class="panel"><h2>Test move</h2>
+      <p class="muted" style="margin:0">Moves one joint 5° slowly and back, and says what the servos measured. Keep clear of the arm and keep its power switch in reach.</p>
+      <div class="row">${[5, 4, 3, 0].map((j) => html`<button type="button" class="btn" disabled=${busy || arms.latched} onClick=${() => nudge(j, 5)}>${JOINT_NAMES[j]}</button>`)}</div></section>` : null}
     <section class="panel"><h2>Name and role</h2>
       <form class="row" onSubmit=${(e) => { e.preventDefault(); run('arm_rename', { nickname: nick }, 'Saved. The name stays with this arm on any USB port.'); }}>
         <div class="field"><label for="armnick">Nickname</label><input id="armnick" type="text" maxlength="40" value=${nick} onInput=${(e) => setNick(e.target.value)} /></div>
@@ -280,7 +301,6 @@ function ArmPage({ id, arms }) {
       <div class="row" role="group" aria-label="Role">
         ${['leader', 'follower'].map((r) => html`<button type="button" class="btn" aria-pressed=${arm.role === r ? 'true' : 'false'} onClick=${() => run('arm_role', { role: r }, `Now the ${r}.`)}>${roleName(r)}</button>`)}</div>
       <p class="muted" style="margin:0">The leader is the arm you move by hand; the follower copies it. Known by its USB adapter: <span class="mono">${arm.id}</span></p></section>
-    ${msg ? html`<div class="msg ${msg.ok ? 'ok' : 'bad'}" role="status">${msg.t}</div>` : null}
   </main>`;
 }
 

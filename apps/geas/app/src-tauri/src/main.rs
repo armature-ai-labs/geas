@@ -277,7 +277,7 @@ fn stop_service(app: &AppHandle) {
 // ---------- SO-101 arms (arms.rs) ----------
 
 /// Look for arms on USB, then list every arm with its joints.
-#[tauri::command]
+#[tauri::command(async)]
 fn arms_scan(arms: tauri::State<arms::Arms>) -> serde_json::Value {
     let found = arms.scan();
     serde_json::json!({ "found": found, "arms": arms.list(), "latched": arms.latched() })
@@ -286,9 +286,20 @@ fn arms_scan(arms: tauri::State<arms::Arms>) -> serde_json::Value {
 fn arms_list(arms: tauri::State<arms::Arms>) -> serde_json::Value {
     serde_json::json!({ "arms": arms.list(), "latched": arms.latched() })
 }
-#[tauri::command]
+// These wait for the arm, so they run off the main thread: Stop all must never queue behind them.
+#[tauri::command(async)]
 fn arm_torque(arms: tauri::State<arms::Arms>, id: String, on: bool) -> Result<(), String> {
     arms.torque(&id, on)
+}
+/// Move one joint a few degrees and back; answers with what the encoders measured.
+#[tauri::command(async)]
+fn arm_nudge(arms: tauri::State<arms::Arms>, id: String, joint: usize, deg: f64) -> Result<serde_json::Value, String> {
+    arms.nudge(&id, joint, deg)
+}
+/// Calibration by hand: "start", "finish" or "cancel".
+#[tauri::command(async)]
+fn arm_calibrate(arms: tauri::State<arms::Arms>, id: String, step: String) -> Result<(), String> {
+    arms.calibrate(&id, &step)
 }
 #[tauri::command]
 fn arm_rename(arms: tauri::State<arms::Arms>, id: String, nickname: String) -> Result<(), String> {
@@ -309,7 +320,7 @@ fn arms_release(arms: tauri::State<arms::Arms>) {
 fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         stop_all, stop_duck, open_ducks, open_duck, app_info, open_releases,
-        arms_scan, arms_list, arm_torque, arm_rename, arm_role, arms_release,
+        arms_scan, arms_list, arm_torque, arm_nudge, arm_calibrate, arm_rename, arm_role, arms_release,
         models::models_overview, models::models_route, models::models_key_set, models::models_key_clear,
         models::models_config_edit, models::models_config_check,
         geas::workspace_info, geas::set_workspace, geas::overview, geas::run_detail, geas::start_run, geas::stop_run, geas::export_duck, geas::evaluate, geas::log_tail, geas::system_info, geas::cloud_status, geas::cloud_gpus, geas::cloud_login, geas::reveal, geas::serve_models, geas::serve_env, geas::serve_hold, geas::serve_start, geas::serve_status, geas::serve_stop, geas::serve_sim
@@ -319,7 +330,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
 fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         stop_all, stop_duck, open_ducks, open_duck, app_info, open_releases,
-        arms_scan, arms_list, arm_torque, arm_rename, arm_role, arms_release,
+        arms_scan, arms_list, arm_torque, arm_nudge, arm_calibrate, arm_rename, arm_role, arms_release,
         models::models_overview, models::models_route, models::models_key_set, models::models_key_clear,
         models::models_config_edit, models::models_config_check
     ]

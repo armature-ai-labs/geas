@@ -57,6 +57,8 @@ pub enum FeetechError {
     Servo { id: u8, flags: u8 },
     #[error("servo {0} sent a reply that does not fit the request")]
     Garbled(u8),
+    #[error("no confirmation of the torque change from servo {}", .0.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", "))]
+    Torque(Vec<u8>),
 }
 
 pub type Result<T> = std::result::Result<T, FeetechError>;
@@ -179,6 +181,17 @@ pub trait Bus: Send {
     fn recv(&mut self, buf: &mut [u8], timeout: Duration) -> std::io::Result<usize>;
 }
 
+/// What one servo reports about itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vitals {
+    pub position: u16,
+    /// Drive output, percent, signed by direction.
+    pub load: f32,
+    pub volts: f32,
+    pub celsius: u8,
+    pub amps: f32,
+}
+
 /// Request-and-reply over a [`Bus`].
 pub struct Servos<B: Bus> {
     bus: B,
@@ -197,16 +210,22 @@ impl<B: Bus> Servos<B> {
     }
 
     fn reply(&mut self, id: u8) -> Result<Status> {
+        let s = self.reply_any(id)?;
+        if s.error & 0x20 != 0 || s.error & 0x04 != 0 {
+            // Overload or overheat: report, the caller decides.
+            return Err(FeetechError::Servo { id, flags: s.error });
+        }
+        Ok(s)
+    }
+
+    /// A reply whatever its error flags say: the servo is there and took the request.
+    fn reply_any(&mut self, id: u8) -> Result<Status> {
         let end = Instant::now() + self.timeout;
         let mut chunk = [0u8; 256];
         loop {
             while let Some((s, used)) = parse(&self.rx) {
                 self.rx.drain(..used);
                 if s.id == id {
-                    if s.error & 0x20 != 0 || s.error & 0x04 != 0 {
-                        // Overload or overheat: report, the caller decides.
-                        return Err(FeetechError::Servo { id, flags: s.error });
-                    }
                     return Ok(s);
                 }
             }
@@ -267,12 +286,72 @@ impl<B: Bus> Servos<B> {
         Ok(out)
     }
 
-    /// Torque on or off for each servo, acknowledged one by one so a stop is known to have landed.
+    /// Torque on or off for each servo, acknowledged one by one so a stop is known to have landed. Every servo
+    /// is tried, three times if need be, whatever the others did; the error names those that never answered.
     pub fn set_torque(&mut self, ids: &[u8], on: bool) -> Result<()> {
-        for &id in ids {
-            self.write(id, addr::TORQUE_ENABLE, &[on as u8])?;
+        if !on {
+            // All at once first, without waiting for anyone.
+            let mut params = vec![addr::TORQUE_ENABLE, 1];
+            ids.iter().for_each(|&id| params.extend_from_slice(&[id, 0]));
+            let _ = self.bus.send(&packet(BROADCAST, inst::SYNC_WRITE, &params));
         }
-        Ok(())
+        let mut left = ids.to_vec();
+        for _ in 0..3 {
+            left.retain(|&id| {
+                self.rx.clear();
+                self.bus.send(&torque(id, on)).is_err() || self.reply_any(id).is_err()
+            });
+            if left.is_empty() {
+                return Ok(());
+            }
+        }
+        Err(FeetechError::Torque(left))
+    }
+
+    /// Torque on, holding the pose the arm is in now. A servo keeps its last goal, so each goal is first set to
+    /// the present position and read back; without that the arm would jump to wherever it was last sent. If
+    /// anything fails, torque goes off everywhere. Returns the pose held.
+    pub fn hold(&mut self, ids: &[u8]) -> Result<Vec<u16>> {
+        let r = self.try_hold(ids);
+        if r.is_err() {
+            let _ = self.set_torque(ids, false);
+        }
+        r
+    }
+
+    fn try_hold(&mut self, ids: &[u8]) -> Result<Vec<u16>> {
+        let mut at = Vec::with_capacity(ids.len());
+        for (&id, p) in ids.iter().zip(self.positions(ids)?) {
+            at.push(p.ok_or(FeetechError::NoAnswer(id))?);
+        }
+        for (&id, &p) in ids.iter().zip(&at) {
+            let [lo, hi] = p.to_le_bytes();
+            self.write(id, addr::GOAL_POSITION, &[lo, hi, 0, 0, 0, 0])?;
+            if self.read_u16(id, addr::GOAL_POSITION)? != p {
+                return Err(FeetechError::Garbled(id));
+            }
+        }
+        self.set_torque(ids, true)?;
+        Ok(at)
+    }
+
+    /// Position, load, voltage, temperature and current of one servo.
+    pub fn vitals(&mut self, id: u8) -> Result<Vitals> {
+        let d = self.read(id, addr::PRESENT_POSITION, 15)?;
+        let u = |i: usize| u16::from_le_bytes([d[i], d[i + 1]]);
+        let (load, amps) = (u(4), u(13));
+        Ok(Vitals {
+            position: u(0) % TICKS_PER_TURN,
+            load: (load & 0x3FF) as f32 * 0.1 * if load & 0x400 != 0 { -1.0 } else { 1.0 },
+            volts: d[6] as f32 * 0.1,
+            celsius: d[7],
+            amps: (amps & 0x7FFF) as f32 * 0.0065,
+        })
+    }
+
+    /// The zero-point offset stored in the servo.
+    pub fn offset(&mut self, id: u8) -> Result<i16> {
+        Ok(decode_offset(self.read_u16(id, addr::OFFSET)?))
     }
 
     /// Goal positions for many servos in one packet (no acknowledgement, as the teleop loop needs).
@@ -283,13 +362,19 @@ impl<B: Bus> Servos<B> {
 }
 
 /// A simulated arm: STS3215 control tables for a set of servo ids, answering like the real ones. A goal position
-/// moves the servo there at once while torque is on; with torque off the position stays wherever it was put
+/// moves the servo there at once while torque is on, and switching torque on moves it to the goal it was last
+/// given, which is how a real arm jumps. With torque off the position stays wherever it was put
 /// (by [`FakeBus::set_position`], standing in for a hand moving the arm).
 pub struct FakeBus {
     tables: BTreeMap<u8, [u8; 0x50]>,
     out: Vec<u8>,
     /// Every frame sent, for tests.
     pub sent: Vec<Vec<u8>>,
+    /// Servos that take requests but whose replies are lost, for tests.
+    pub mute: Vec<u8>,
+    /// While torque is off, move every joint from end to end of an SO-101's travel, as a person calibrating would.
+    pub by_hand: bool,
+    reads: i32,
 }
 
 impl FakeBus {
@@ -305,7 +390,7 @@ impl FakeBus {
             t[addr::PRESENT_TEMPERATURE as usize] = 30;
             tables.insert(id, t);
         }
-        Self { tables, out: Vec::new(), sent: Vec::new() }
+        Self { tables, out: Vec::new(), sent: Vec::new(), mute: Vec::new(), by_hand: false, reads: 0 }
     }
 
     pub fn set_position(&mut self, id: u8, ticks: u16) {
@@ -323,6 +408,9 @@ impl FakeBus {
     }
 
     fn status(&mut self, id: u8, data: &[u8]) {
+        if self.mute.contains(&id) {
+            return;
+        }
         let mut p = packet(id, 0, data);
         self.out.append(&mut p);
     }
@@ -335,7 +423,9 @@ impl FakeBus {
         }
         t[a..a + data.len()].copy_from_slice(data);
         let goal = addr::GOAL_POSITION as usize;
-        if a <= goal && a + data.len() >= goal + 2 && t[addr::TORQUE_ENABLE as usize] == 1 {
+        let torque = addr::TORQUE_ENABLE as usize;
+        let switched_on = a <= torque && a + data.len() > torque && t[torque] == 1;
+        if switched_on || a <= goal && a + data.len() >= goal + 2 && t[torque] == 1 {
             let g = [t[goal], t[goal + 1]];
             t[addr::PRESENT_POSITION as usize..addr::PRESENT_POSITION as usize + 2].copy_from_slice(&g);
         }
@@ -362,6 +452,16 @@ impl FakeBus {
             }
             inst::SYNC_READ if params.len() >= 2 => {
                 let (a, n) = (params[0] as usize, params[1] as usize);
+                if self.by_hand && params[0] == addr::PRESENT_POSITION {
+                    self.reads += 1;
+                    for (id, half) in [(1, 1230), (2, 1120), (3, 1080), (4, 1060), (5, 1800), (6, 620)] {
+                        if !self.torque_on(id) {
+                            // Up, down and up again, 40 ticks a reading.
+                            let t = (self.reads * 40 + half).rem_euclid(4 * half);
+                            self.set_position(id, (2048 - half + t.min(4 * half - t)) as u16);
+                        }
+                    }
+                }
                 for &sid in &params[2..] {
                     if let Some(t) = self.tables.get(&sid) {
                         let d = t[a..(a + n).min(t.len())].to_vec();
@@ -462,8 +562,8 @@ mod tests {
         // With torque off a goal does not move it; with torque on it does.
         s.goals(&[(2, 3000)], 0).unwrap();
         assert_eq!(s.bus().position(2), Some(1000));
-        s.set_torque(&ids, true).unwrap();
-        assert!(s.bus().torque_on(6));
+        s.hold(&ids).unwrap();
+        assert!(s.bus().torque_on(6) && s.bus().position(2) == Some(1000));
         s.goals(&[(2, 3000), (5, 100)], 0).unwrap();
         assert_eq!(s.positions(&[2, 5]).unwrap(), vec![Some(3000), Some(100)]);
         s.set_torque(&ids, false).unwrap();
@@ -471,5 +571,48 @@ mod tests {
         // A servo that is missing reads as None in a sync read.
         assert_eq!(s.positions(&[1, 7]).unwrap(), vec![Some(2048), None]);
         assert_eq!(s.read_u16(4, addr::PRESENT_POSITION).unwrap(), 2048);
+    }
+
+    #[test]
+    fn torque_on_holds_the_pose_instead_of_jumping_to_an_old_goal() {
+        let mut s = Servos::new(FakeBus::new(&[1, 2, 3]));
+        s.hold(&[1, 2, 3]).unwrap();
+        s.goals(&[(2, 3000)], 0).unwrap();
+        s.set_torque(&[1, 2, 3], false).unwrap();
+        s.bus().set_position(2, 1500); // moved by hand
+        assert_eq!(s.hold(&[1, 2, 3]).unwrap(), [2048, 1500, 2048]);
+        assert_eq!(s.bus().position(2), Some(1500));
+        // Torque on without it does jump, so the test means something.
+        s.set_torque(&[2], false).unwrap();
+        s.bus().set_position(2, 900);
+        s.set_torque(&[2], true).unwrap();
+        assert_eq!(s.bus().position(2), Some(1500));
+    }
+
+    #[test]
+    fn a_silent_servo_does_not_keep_a_stop_from_the_others() {
+        let mut s = Servos::new(FakeBus::new(&[1, 2, 3]));
+        s.timeout = Duration::from_millis(1);
+        s.hold(&[1, 2, 3]).unwrap();
+        s.bus().mute = vec![1];
+        let e = s.set_torque(&[1, 2, 3], false).unwrap_err();
+        assert!(matches!(&e, FeetechError::Torque(v) if v == &[1]), "{e}");
+        assert!([1, 2, 3].iter().all(|&i| !s.bus().torque_on(i)));
+    }
+
+    #[test]
+    fn hold_gives_up_with_torque_off_when_a_servo_is_silent() {
+        let mut s = Servos::new(FakeBus::new(&[1, 2, 3]));
+        s.timeout = Duration::from_millis(1);
+        s.bus().mute = vec![3];
+        assert!(s.hold(&[1, 2, 3]).is_err());
+        assert!([1, 2, 3].iter().all(|&i| !s.bus().torque_on(i)));
+    }
+
+    #[test]
+    fn vitals_read_volts_and_heat() {
+        let v = Servos::new(FakeBus::new(&[4])).vitals(4).unwrap();
+        assert_eq!((v.position, v.celsius), (2048, 30));
+        assert!((v.volts - 12.0).abs() < 1e-3);
     }
 }

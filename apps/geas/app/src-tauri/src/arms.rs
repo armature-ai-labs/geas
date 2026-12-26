@@ -4,7 +4,8 @@
 //!
 //! Nicknames and roles (leader or follower) are kept per adapter serial number in the app's data folder, so an arm
 //! keeps its name whichever port it lands on. `GEAS_SIM_ARMS=2` adds two simulated arms (a leader and a follower)
-//! for trying the app with no arm plugged in.
+//! for trying the app with no arm plugged in, and `GEAS_SIM_ARMS_MOVE=1` moves their joints end to end while torque
+//! is off, so that calibration can be tried too.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -14,7 +15,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use armature_core::feetech::{Bus, FakeBus, Servos};
+use armature_core::arm_calibration::{Design, JointCal, Recorder};
+use armature_core::feetech::{Bus, FakeBus, Servos, Vitals};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -26,6 +28,18 @@ const IDS: [u8; 6] = [1, 2, 3, 4, 5, 6];
 const BAUD: u32 = 1_000_000;
 /// Joint readings per second for each arm.
 const READ_HZ: f64 = 50.0;
+const TICKS_PER_RAD: f64 = 4096.0 / std::f64::consts::TAU;
+/// USB makers of the serial chips on servo adapters: WCH (Waveshare, Hiwonder), Silicon Labs, FTDI. Nothing is
+/// sent to any other device: a servo ping means something else to a printer or a dev board.
+const ADAPTERS: [u16; 3] = [0x1A86, 0x10C4, 0x0403];
+/// A test move is this fast: slow, but above the 0.085 rad/s where these servos stick and jerk.
+const NUDGE_RAD_S: f64 = 0.3;
+/// The largest test move, degrees.
+const NUDGE_MAX_DEG: f64 = 10.0;
+/// A joint this far behind its goal for `BLOCKED_TICKS` readings is blocked (26 degrees, 0.3 s). At full speed
+/// a healthy one trails by about 13 degrees.
+const BLOCKED: i32 = 300;
+const BLOCKED_TICKS: u32 = 15;
 
 /// A serial port as a Feetech bus.
 pub struct SerialBus(Box<dyn serialport::SerialPort>);
@@ -54,6 +68,9 @@ pub struct Saved {
     pub nickname: String,
     #[serde(default)]
     pub role: Option<String>,
+    /// Where each joint's ends and zero are, from calibrating by hand. The arm does not move without it.
+    #[serde(default)]
+    pub calibration: Option<Vec<JointCal>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -71,12 +88,81 @@ pub struct ArmState {
     pub hz: f64,
     pub error: Option<String>,
     pub updated: f64,
+    /// Volts, temperature, load and current of each joint, refreshed about once a second.
+    pub vitals: Vec<Option<VitalsOut>>,
+    pub calibrated: bool,
+    /// Joint angles in degrees, zero as in the robot profile; only with a calibration.
+    pub angles: Option<Vec<Option<f64>>>,
+    /// Share of each joint's designed travel covered so far, while calibrating.
+    pub calibrating: Option<Vec<f64>>,
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct VitalsOut {
+    volts: f32,
+    celsius: u8,
+    load: f32,
+    amps: f32,
+}
+
+impl From<Vitals> for VitalsOut {
+    fn from(v: Vitals) -> Self {
+        Self { volts: v.volts, celsius: v.celsius, load: v.load, amps: v.amps }
+    }
+}
+
+type Reply<T> = Sender<Result<T, String>>;
+
 enum Cmd {
-    Torque(bool, Sender<Result<(), String>>),
-    Goals(Vec<(u8, u16)>),
+    Torque(bool, Reply<()>),
+    Goals(Vec<(u8, u16)>, Reply<()>),
+    /// Move one joint by so many degrees, slowly, and back; answers with what was measured.
+    Nudge(usize, f64, Reply<Value>),
+    CalStart(Reply<()>),
+    CalFinish(Reply<Vec<JointCal>>),
+    CalCancel,
     Quit,
+}
+
+/// The six joints as designed, from the SO-101 robot profile.
+fn design() -> (Vec<Design>, f64) {
+    let r = geas_robot::built_in().into_iter().find(|r| r.id == "so101").expect("the SO-101 profile is built in");
+    let speed = r.safety.max_joint_speed.expect("the SO-101 profile has a speed limit");
+    (r.joints.iter().map(|j| Design { id: j.id.unwrap_or(0) as u8, name: j.name.clone(), min: j.min, max: j.max }).collect(), speed)
+}
+
+/// Goals the arm is being walked to while torque is on.
+struct Motion {
+    goal: [i32; 6],
+    target: [i32; 6],
+    /// Most a goal may change per reading.
+    step: i32,
+    behind: u32,
+    nudge: Option<Nudge>,
+}
+
+struct Nudge {
+    joint: usize,
+    start: [i32; 6],
+    out: Option<[i32; 6]>,
+    settle: u32,
+    reply: Reply<Value>,
+}
+
+impl Motion {
+    fn at(pose: &[u16], step: i32) -> Self {
+        let mut goal = [0; 6];
+        goal.iter_mut().zip(pose).for_each(|(g, p)| *g = *p as i32);
+        Self { goal, target: goal, step, behind: 0, nudge: None }
+    }
+
+    /// Stop where the arm is now, and end a test move with `why`.
+    fn freeze(&mut self, pos: &[i32; 6], why: &str) {
+        (self.goal, self.target, self.behind) = (*pos, *pos, 0);
+        if let Some(n) = self.nudge.take() {
+            let _ = n.reply.send(Err(why.to_string()));
+        }
+    }
 }
 
 struct Handle {
@@ -94,63 +180,237 @@ fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
-fn worker<B: Bus + 'static>(mut servos: Servos<B>, state: Arc<Mutex<ArmState>>, rx: Receiver<Cmd>, latched: Arc<AtomicBool>) {
-    let period = Duration::from_secs_f64(1.0 / READ_HZ);
-    let mut last = Instant::now();
-    loop {
-        let start = Instant::now();
-        loop {
-            match rx.try_recv() {
-                Ok(Cmd::Torque(on, reply)) => {
-                    let r = if on && latched.load(Ordering::SeqCst) {
-                        Err("Stop all is on: reset it before turning torque on".to_string())
-                    } else {
-                        servos.set_torque(&IDS, on).map_err(|e| e.to_string())
-                    };
-                    if r.is_ok() {
-                        state.lock().unwrap().torque = on;
+struct Worker<B: Bus> {
+    servos: Servos<B>,
+    state: Arc<Mutex<ArmState>>,
+    latched: Arc<AtomicBool>,
+    design: Vec<Design>,
+    max_step: i32,
+    cal: Option<Vec<JointCal>>,
+    motion: Option<Motion>,
+    recorder: Option<Recorder>,
+    offsets: Vec<i16>,
+}
+
+impl<B: Bus> Worker<B> {
+    fn torque(&mut self, on: bool) -> Result<(), String> {
+        if on {
+            if self.latched.load(Ordering::SeqCst) {
+                return Err("Stop all is on: reset it before turning torque on".into());
+            }
+            if self.recorder.is_some() {
+                return Err("Finish or cancel the calibration first".into());
+            }
+            let pose = self.servos.hold(&IDS).map_err(|e| format!("{e}. Torque is off"))?;
+            self.motion = Some(Motion::at(&pose, self.max_step));
+        } else {
+            if let Some(m) = self.motion.as_mut() {
+                let g = m.goal;
+                m.freeze(&g, "Torque went off during the move");
+            }
+            self.motion = None;
+            self.servos.set_torque(&IDS, false).map_err(|e| e.to_string())?;
+        }
+        self.state.lock().unwrap().torque = on;
+        Ok(())
+    }
+
+    /// The motion and calibration, if the arm may move at all.
+    fn movable(&mut self) -> Result<(&mut Motion, &[JointCal]), String> {
+        if self.latched.load(Ordering::SeqCst) {
+            return Err("Stop all is on".into());
+        }
+        let cal = self.cal.as_deref().ok_or("Calibrate this arm before moving it")?;
+        let m = self.motion.as_mut().ok_or("Torque is off")?;
+        if m.nudge.is_some() {
+            return Err("A test move is running".into());
+        }
+        Ok((m, cal))
+    }
+
+    /// New targets, all or none: one bad value refuses the lot.
+    fn goals(&mut self, goals: &[(u8, u16)]) -> Result<(), String> {
+        let (m, cal) = self.movable()?;
+        let mut target = m.target;
+        for &(id, ticks) in goals {
+            let j = IDS.iter().position(|i| *i == id).ok_or_else(|| format!("no servo {id}"))?;
+            target[j] = cal[j].check(ticks as f64)? as i32;
+        }
+        m.target = target;
+        Ok(())
+    }
+
+    fn nudge(&mut self, joint: usize, deg: f64, reply: Reply<Value>) {
+        let r = (|| {
+            if joint >= 6 || !(deg.abs() >= 1.0 && deg.abs() <= NUDGE_MAX_DEG) {
+                return Err(format!("A test move is 1 to {NUDGE_MAX_DEG} degrees on one joint"));
+            }
+            let (m, cal) = self.movable()?;
+            let to = cal[joint].check(m.goal[joint] as f64 + deg.to_radians() * TICKS_PER_RAD)?;
+            m.step = (NUDGE_RAD_S * TICKS_PER_RAD / READ_HZ).round() as i32;
+            let start = m.goal;
+            m.target[joint] = to as i32;
+            m.nudge = Some(Nudge { joint, start, out: None, settle: 0, reply: reply.clone() });
+            Ok(())
+        })();
+        if let Err(e) = r {
+            let _ = reply.send(Err(e));
+        }
+    }
+
+    fn cal_start(&mut self) -> Result<(), String> {
+        if self.motion.is_some() {
+            return Err("Hold the arm and turn torque off first: calibration is done by hand".into());
+        }
+        self.offsets = IDS.iter().map(|&i| self.servos.offset(i).map_err(|e| e.to_string())).collect::<Result<_, _>>()?;
+        self.recorder = Some(Recorder::new(6));
+        Ok(())
+    }
+
+    /// Walk the goals one step nearer their targets, or stop if a joint is silent or blocked.
+    fn advance(&mut self, read: &[Option<u16>]) -> Option<String> {
+        let max = self.max_step;
+        let m = self.motion.as_mut()?;
+        let mut pos = m.goal;
+        if read.len() != 6 || read.iter().any(|p| p.is_none()) {
+            // Goals stay where they are until every joint answers again.
+            m.target = m.goal;
+            m.freeze(&pos, "A servo stopped answering during the move");
+            return None;
+        }
+        pos.iter_mut().zip(read).for_each(|(p, r)| *p = r.unwrap() as i32);
+        let behind = (0..6).find(|&j| (m.goal[j] - pos[j]).abs() > BLOCKED);
+        m.behind = if behind.is_some() { m.behind + 1 } else { 0 };
+        if let (Some(j), true) = (behind, m.behind > BLOCKED_TICKS) {
+            let why = format!("{} is blocked or overloaded: the arm stopped where it is", JOINTS[j].1);
+            m.freeze(&pos, &why);
+            m.step = max;
+            self.send_goals();
+            return Some(why);
+        }
+        if m.goal != m.target {
+            for (g, t) in m.goal.iter_mut().zip(m.target) {
+                *g += (t - *g).clamp(-m.step, m.step);
+            }
+            self.send_goals();
+        } else if let Some(n) = m.nudge.as_mut() {
+            n.settle += 1;
+            if n.settle as f64 >= 0.5 * READ_HZ {
+                let deg = |a: i32, b: i32| ((a - b) as f64 / TICKS_PER_RAD).to_degrees();
+                match n.out {
+                    None => {
+                        (n.out, n.settle) = (Some(pos), 0);
+                        m.target = n.start;
                     }
-                    let _ = reply.send(r);
-                }
-                Ok(Cmd::Goals(goals)) => {
-                    if !latched.load(Ordering::SeqCst) && state.lock().unwrap().torque {
-                        let _ = servos.goals(&goals, 0);
+                    Some(out) => {
+                        let n = m.nudge.take().unwrap();
+                        let j = n.joint;
+                        let other = (0..6).filter(|&k| k != j).map(|k| deg(out[k], n.start[k]).abs()).fold(0.0, f64::max);
+                        let _ = n.reply.send(Ok(json!({ "joint": JOINTS[j].1, "moved_deg": deg(out[j], n.start[j]),
+                            "came_back_within_deg": deg(pos[j], n.start[j]).abs(), "largest_other_joint_deg": other })));
+                        m.step = max;
                     }
                 }
-                Ok(Cmd::Quit) | Err(mpsc::TryRecvError::Disconnected) => {
-                    let _ = servos.set_torque(&IDS, false);
-                    return;
-                }
-                Err(mpsc::TryRecvError::Empty) => break,
             }
         }
-        let read = servos.positions(&IDS);
-        {
-            let mut s = state.lock().unwrap();
-            match read {
-                Ok(j) => {
-                    s.connected = j.iter().any(|x| x.is_some());
-                    s.error = if j.iter().all(|x| x.is_some()) { None } else {
-                        let missing: Vec<&str> = JOINTS.iter().zip(&j).filter(|(_, v)| v.is_none()).map(|((_, n), _)| *n).collect();
-                        Some(format!("no answer from {}", missing.join(", ")))
-                    };
-                    s.joints = j;
-                }
-                Err(e) => {
-                    s.connected = false;
-                    s.error = Some(e.to_string());
-                }
-            }
-            let dt = last.elapsed().as_secs_f64();
-            s.hz = if dt > 0.0 { (0.8 * s.hz + 0.2 / dt * 1.0).min(1000.0) } else { s.hz };
-            s.updated = now();
-            last = Instant::now();
-            if s.error.as_deref().is_some_and(|e| e.contains("serial port")) {
-                return; // Unplugged: the next scan finds it again.
-            }
+        None
+    }
+
+    fn send_goals(&mut self) {
+        if let Some(m) = &self.motion {
+            let g: Vec<(u8, u16)> = IDS.iter().zip(m.goal).map(|(i, t)| (*i, t.clamp(0, 4095) as u16)).collect();
+            let _ = self.servos.goals(&g, 0);
         }
-        if let Some(rest) = period.checked_sub(start.elapsed()) {
-            std::thread::sleep(rest);
+    }
+
+    fn run(mut self, rx: Receiver<Cmd>) {
+        let period = Duration::from_secs_f64(1.0 / READ_HZ);
+        let mut last = Instant::now();
+        let mut blocked: Option<String> = None;
+        for tick in 0usize.. {
+            let start = Instant::now();
+            loop {
+                match rx.try_recv() {
+                    Ok(Cmd::Torque(on, reply)) => {
+                        blocked = None;
+                        let _ = reply.send(self.torque(on));
+                    }
+                    Ok(Cmd::Goals(goals, reply)) => {
+                        let r = self.goals(&goals);
+                        if r.is_ok() {
+                            blocked = None;
+                        }
+                        let _ = reply.send(r);
+                    }
+                    Ok(Cmd::Nudge(j, deg, reply)) => {
+                        blocked = None;
+                        self.nudge(j, deg, reply);
+                    }
+                    Ok(Cmd::CalStart(reply)) => {
+                        let _ = reply.send(self.cal_start());
+                    }
+                    Ok(Cmd::CalFinish(reply)) => {
+                        let r = match &self.recorder {
+                            None => Err("Calibration has not been started".to_string()),
+                            Some(r) => r.finish(&self.design, &self.offsets).map_err(|no| no.join("\n")),
+                        };
+                        if let Ok(c) = &r {
+                            (self.cal, self.recorder) = (Some(c.clone()), None);
+                        }
+                        let _ = reply.send(r);
+                    }
+                    Ok(Cmd::CalCancel) => self.recorder = None,
+                    Ok(Cmd::Quit) | Err(mpsc::TryRecvError::Disconnected) => {
+                        let _ = self.torque(false);
+                        return;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                }
+            }
+            let read = self.servos.positions(&IDS);
+            // One servo's vitals every few readings, so each is about a second old at most.
+            let vital = (tick % 8 == 0).then(|| (tick / 8) % 6).map(|j| (j, self.servos.vitals(IDS[j]).ok()));
+            let none = vec![None; 6];
+            if let Some(why) = self.advance(read.as_ref().unwrap_or(&none)) {
+                blocked = Some(why);
+            }
+            if let (Some(r), Ok(p)) = (self.recorder.as_mut(), &read) {
+                r.add(p);
+            }
+            {
+                let mut s = self.state.lock().unwrap();
+                match read {
+                    Ok(j) => {
+                        s.connected = j.iter().any(|x| x.is_some());
+                        s.error = if j.iter().all(|x| x.is_some()) { blocked.clone() } else {
+                            let missing: Vec<&str> = JOINTS.iter().zip(&j).filter(|(_, v)| v.is_none()).map(|((_, n), _)| *n).collect();
+                            Some(format!("no answer from {}", missing.join(", ")))
+                        };
+                        s.joints = j;
+                    }
+                    Err(e) => {
+                        s.connected = false;
+                        s.error = Some(e.to_string());
+                    }
+                }
+                if let Some((j, v)) = vital {
+                    s.vitals[j] = v.map(Into::into);
+                }
+                s.calibrated = self.cal.is_some();
+                s.angles = self.cal.as_ref().filter(|_| s.joints.len() == 6)
+                    .map(|c| c.iter().zip(&s.joints).map(|(c, t)| t.map(|t| c.angle(t).to_degrees())).collect());
+                s.calibrating = self.recorder.as_ref().map(|r| r.progress(&self.design));
+                let dt = last.elapsed().as_secs_f64();
+                s.hz = if dt > 0.0 { (0.8 * s.hz + 0.2 / dt * 1.0).min(1000.0) } else { s.hz };
+                s.updated = now();
+                last = Instant::now();
+                if s.error.as_deref().is_some_and(|e| e.contains("serial port")) {
+                    return; // Unplugged: the next scan finds it again.
+                }
+            }
+            if let Some(rest) = period.checked_sub(start.elapsed()) {
+                std::thread::sleep(rest);
+            }
         }
     }
 }
@@ -162,6 +422,7 @@ impl Arms {
         for i in 0..n.min(8) {
             let id = format!("sim-{}", i + 1);
             let mut bus = FakeBus::new(&IDS);
+            bus.by_hand = std::env::var_os("GEAS_SIM_ARMS_MOVE").is_some();
             for (k, id) in IDS.iter().enumerate() {
                 bus.set_position(*id, 1800 + 100 * k as u16);
             }
@@ -186,17 +447,22 @@ impl Arms {
         Ok(out)
     }
 
-    fn start<B: Bus + 'static>(&self, id: String, port: String, sim: bool, servos: Servos<B>, default_role: &str) {
+    fn start<B: Bus + 'static>(&self, id: String, port: String, sim: bool, mut servos: Servos<B>, default_role: &str) {
         let saved = self.saved().remove(&id).unwrap_or_default();
+        // A calibration holds only while the servos keep the offsets it was made with.
+        let cal = saved.calibration.filter(|c| c.len() == 6 && c.iter().all(|j| servos.offset(j.id).is_ok_and(|o| o == j.homing_offset)));
+        let (design, speed) = design();
         let n = self.arms.lock().unwrap().len() + 1;
         let state = Arc::new(Mutex::new(ArmState {
             nickname: if saved.nickname.is_empty() { format!("Arm {n}") } else { saved.nickname },
             role: saved.role.or_else(|| (!default_role.is_empty()).then(|| default_role.to_string())),
             id: id.clone(), port, sim, connected: false, torque: false, joints: vec![None; 6], hz: 0.0, error: None, updated: 0.0,
+            vitals: vec![None; 6], calibrated: cal.is_some(), angles: None, calibrating: None,
         }));
         let (tx, rx) = mpsc::channel();
-        let (st, latched) = (state.clone(), self.latched.clone());
-        std::thread::Builder::new().name(format!("arm-{id}")).spawn(move || worker(servos, st, rx, latched)).ok();
+        let w = Worker { servos, state: state.clone(), latched: self.latched.clone(), design, cal, motion: None, recorder: None,
+            max_step: (speed * TICKS_PER_RAD / READ_HZ) as i32, offsets: Vec::new() };
+        std::thread::Builder::new().name(format!("arm-{id}")).spawn(move || w.run(rx)).ok();
         self.arms.lock().unwrap().insert(id, Handle { state, tx });
     }
 
@@ -217,6 +483,11 @@ impl Arms {
             }
             let id = usb.serial_number.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| p.port_name.clone());
             if self.arms.lock().unwrap().contains_key(&id) {
+                continue;
+            }
+            if !ADAPTERS.contains(&usb.vid) {
+                found.push(json!({ "port": p.port_name, "id": id, "result": "skipped: not a servo adapter Geas knows",
+                                   "vid": usb.vid, "pid": usb.pid, "product": usb.product }));
                 continue;
             }
             let Ok(port) = serialport::new(&p.port_name, BAUD).timeout(Duration::from_millis(20)).open() else {
@@ -244,14 +515,38 @@ impl Arms {
         self.arms.lock().unwrap().get(id).map(|h| h.tx.clone()).ok_or_else(|| format!("no arm {id}"))
     }
 
-    pub fn torque(&self, id: &str, on: bool) -> Result<(), String> {
+    fn ask<T>(&self, id: &str, wait_s: u64, cmd: impl FnOnce(Reply<T>) -> Cmd) -> Result<T, String> {
         let (tx, rx) = mpsc::channel();
-        self.handle_tx(id)?.send(Cmd::Torque(on, tx)).map_err(|_| "the arm's worker has stopped".to_string())?;
-        rx.recv_timeout(Duration::from_secs(2)).map_err(|_| "the arm did not answer in time".to_string())?
+        self.handle_tx(id)?.send(cmd(tx)).map_err(|_| "the arm's worker has stopped".to_string())?;
+        rx.recv_timeout(Duration::from_secs(wait_s)).map_err(|_| "the arm did not answer in time".to_string())?
     }
 
+    /// Torque on holds the pose the arm is in.
+    pub fn torque(&self, id: &str, on: bool) -> Result<(), String> {
+        self.ask(id, 3, |r| Cmd::Torque(on, r))
+    }
+
+    /// Walk the arm to these ticks at no more than its profile's speed. Refused whole if any is out of range.
+    #[allow(dead_code)] // Teleoperation, the next stage, is its first caller outside the tests.
     pub fn goals(&self, id: &str, goals: Vec<(u8, u16)>) -> Result<(), String> {
-        self.handle_tx(id)?.send(Cmd::Goals(goals)).map_err(|_| "the arm's worker has stopped".to_string())
+        self.ask(id, 2, |r| Cmd::Goals(goals, r))
+    }
+
+    /// Move one joint a few degrees and back, and report what the encoders saw.
+    pub fn nudge(&self, id: &str, joint: usize, deg: f64) -> Result<Value, String> {
+        self.ask(id, 10, |r| Cmd::Nudge(joint, deg, r))
+    }
+
+    pub fn calibrate(&self, id: &str, step: &str) -> Result<(), String> {
+        match step {
+            "start" => self.ask(id, 3, Cmd::CalStart),
+            "cancel" => self.handle_tx(id)?.send(Cmd::CalCancel).map_err(|_| "the arm's worker has stopped".into()),
+            "finish" => {
+                let cal = self.ask(id, 3, Cmd::CalFinish)?;
+                self.save(id, |s| s.calibration = Some(cal)).map(|_| ())
+            }
+            _ => Err("start, finish or cancel".into()),
+        }
     }
 
     pub fn rename(&self, id: &str, nickname: &str) -> Result<(), String> {
@@ -316,6 +611,9 @@ impl Arms {
 mod tests {
     use super::*;
 
+    /// The simulated arms are switched on by environment variables, which the tests share.
+    static ENV: Mutex<()> = Mutex::new(());
+
     fn sim_arms(n: usize) -> (Arms, PathBuf) {
         let dir = std::env::temp_dir().join(format!("geas-arms-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -327,6 +625,7 @@ mod tests {
 
     #[test]
     fn simulated_arms_read_stop_and_keep_names() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let (arms, dir) = sim_arms(2);
         std::thread::sleep(Duration::from_millis(150));
         let l = arms.list();
@@ -334,9 +633,7 @@ mod tests {
         assert!(l.iter().all(|a| a.connected && a.joints.iter().all(|j| j.is_some())));
         assert_eq!(l[0].role.as_deref(), Some("leader"));
         arms.torque("sim-2", true).unwrap();
-        arms.goals("sim-2", vec![(1, 3000)]).unwrap();
-        std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(arms.list()[1].joints[0], Some(3000));
+        assert!(arms.goals("sim-2", vec![(1, 2100)]).unwrap_err().contains("Calibrate"));
         // Stop all: torque off everywhere, and no torque until released.
         let r = arms.stop_all();
         assert!(r.iter().all(|x| x["ok"] == true));
@@ -351,6 +648,130 @@ mod tests {
         assert!(arms.rename("sim-1", " ").is_err());
         assert!(arms.set_role("sim-1", Some("boss".into())).is_err());
         arms.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A worker on a simulated arm whose joints read `pose`, stepped by hand.
+    fn worker_at(pose: [u16; 6], cal: bool) -> Worker<FakeBus> {
+        let mut bus = FakeBus::new(&IDS);
+        IDS.iter().zip(pose).for_each(|(i, p)| bus.set_position(*i, p));
+        let (d, _) = design();
+        let cal = cal.then(|| d.iter().map(|d| JointCal { id: d.id, name: d.name.clone(), range_min: 1000, range_max: 3000,
+            zero: 2000, homing_offset: 0 }).collect());
+        let state = Arc::new(Mutex::new(ArmState { id: "t".into(), port: String::new(), nickname: String::new(), role: None, sim: true,
+            connected: true, torque: false, joints: vec![None; 6], hz: 0.0, error: None, updated: 0.0, vitals: vec![None; 6],
+            calibrated: false, angles: None, calibrating: None }));
+        Worker { servos: Servos::new(bus), state, latched: Arc::new(AtomicBool::new(false)), design: d, max_step: 36, cal,
+            motion: None, recorder: None, offsets: vec![] }
+    }
+
+    fn step(w: &mut Worker<FakeBus>) -> Option<String> {
+        let r = w.servos.positions(&IDS).unwrap();
+        w.advance(&r)
+    }
+
+    #[test]
+    fn the_profile_matches_the_servo_ids() {
+        let (d, speed) = design();
+        assert!(d.iter().zip(JOINTS).all(|(d, (id, n))| d.id == id && d.name == n), "{d:?}");
+        assert!(speed > 0.0);
+    }
+
+    #[test]
+    fn goals_are_walked_at_the_speed_limit_and_kept_in_range() {
+        let mut w = worker_at([2000; 6], true);
+        assert!(w.goals(&[(1, 2100)]).unwrap_err().contains("Torque"));
+        w.torque(true).unwrap();
+        assert!(w.goals(&[(1, 2100), (2, 2990)]).unwrap_err().contains("shoulder_lift"));
+        assert_eq!(w.motion.as_ref().unwrap().target, [2000; 6], "one bad value refuses all");
+        w.goals(&[(1, 2100)]).unwrap();
+        let mut seen = vec![];
+        for _ in 0..5 {
+            assert_eq!(step(&mut w), None);
+            seen.push(w.servos.bus().position(1).unwrap());
+        }
+        assert_eq!(seen, [2036, 2072, 2100, 2100, 2100]);
+        w.latched.store(true, Ordering::SeqCst);
+        assert!(w.goals(&[(1, 2000)]).is_err() && w.torque(true).is_err());
+    }
+
+    #[test]
+    fn a_blocked_joint_stops_the_arm_where_it_is() {
+        let mut w = worker_at([2000; 6], true);
+        w.torque(true).unwrap();
+        w.goals(&[(3, 2900)]).unwrap();
+        // Something holds the elbow at 2000 whatever it is told.
+        let why = (0..60).find_map(|_| {
+            w.servos.bus().set_position(3, 2000);
+            step(&mut w)
+        });
+        assert!(why.unwrap().contains("elbow_flex"));
+        assert_eq!(w.motion.as_ref().unwrap().goal, [2000; 6]);
+    }
+
+    #[test]
+    fn a_silent_servo_freezes_the_goals() {
+        let mut w = worker_at([2000; 6], true);
+        w.torque(true).unwrap();
+        w.goals(&[(1, 2500)]).unwrap();
+        step(&mut w);
+        let mut r = vec![Some(2036); 6];
+        r[4] = None;
+        w.advance(&r);
+        let m = w.motion.as_ref().unwrap();
+        assert_eq!((m.goal[0], m.target[0]), (2036, 2036));
+    }
+
+    #[test]
+    fn a_test_move_goes_out_and_back_and_reports() {
+        let mut w = worker_at([2000; 6], true);
+        w.torque(true).unwrap();
+        let (tx, rx) = mpsc::channel();
+        w.nudge(3, 45.0, tx.clone());
+        assert!(rx.recv().unwrap().unwrap_err().contains("1 to 10"));
+        w.nudge(3, 5.0, tx);
+        assert!(w.goals(&[(1, 2100)]).unwrap_err().contains("test move"));
+        let r = (0..200).find_map(|_| {
+            step(&mut w);
+            rx.try_recv().ok()
+        });
+        let r = r.unwrap().unwrap();
+        assert!((r["moved_deg"].as_f64().unwrap() - 5.0).abs() < 0.1 && r["came_back_within_deg"] == 0.0, "{r}");
+        assert_eq!(w.servos.bus().position(4), Some(2000));
+    }
+
+    #[test]
+    fn calibration_needs_torque_off_and_is_kept_with_the_arm() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let (arms, _dir) = sim_arms(1);
+        arms.torque("sim-1", true).unwrap();
+        assert!(arms.calibrate("sim-1", "start").unwrap_err().contains("torque off"));
+        arms.torque("sim-1", false).unwrap();
+        arms.calibrate("sim-1", "start").unwrap();
+        assert!(arms.torque("sim-1", true).unwrap_err().contains("calibration"));
+        std::thread::sleep(Duration::from_millis(60));
+        let no = arms.calibrate("sim-1", "finish").unwrap_err();
+        assert!(no.contains("gripper: only 0%"), "{no}");
+        arms.calibrate("sim-1", "cancel").unwrap();
+        arms.shutdown();
+        // An arm moved through its whole travel is calibrated, moves, and still is after the app restarts.
+        std::env::set_var("GEAS_SIM_ARMS_MOVE", "1");
+        let (arms, dir) = sim_arms(1);
+        arms.calibrate("sim-1", "start").unwrap();
+        std::thread::sleep(Duration::from_millis(4500));
+        arms.calibrate("sim-1", "finish").unwrap();
+        arms.torque("sim-1", true).unwrap();
+        arms.goals("sim-1", vec![(1, 2048)]).unwrap();
+        std::thread::sleep(Duration::from_millis(1000));
+        let a = &arms.list()[0];
+        assert!(a.calibrated && a.angles.as_ref().unwrap()[0].unwrap().abs() < 3.0, "{:?}", a.angles);
+        arms.shutdown();
+        std::env::set_var("GEAS_SIM_ARMS", "1");
+        let again = Arms::new(dir.clone());
+        assert!(again.list()[0].calibrated);
+        std::env::remove_var("GEAS_SIM_ARMS");
+        std::env::remove_var("GEAS_SIM_ARMS_MOVE");
+        again.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

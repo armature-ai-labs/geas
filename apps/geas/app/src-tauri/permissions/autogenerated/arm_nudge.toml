@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-arm-nudge"
+description = "Enables the arm_nudge command without any pre-configured scope."
+commands.allow = ["arm_nudge"]
+
+[[permission]]
+identifier = "deny-arm-nudge"
+description = "Denies the arm_nudge command without any pre-configured scope."
+commands.deny = ["arm_nudge"]

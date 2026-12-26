@@ -21,6 +21,7 @@ tauri-plugin-opener = "2"
 keyring = "4"
 serialport = "4"
 armature-core = { version = "0.1.0", path = "../../core" }
+geas-robot = { path = "../../../../crates/geas-robot" }
 
 [profile.release]
 codegen-units = 1
