@@ -8,9 +8,21 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 ## [Unreleased]
 
 ### Added
+- `geas transfer <model.npz>`: a paired transfer check. One walking policy plays the same episodes
+  (start states, commands, pushes, noise) on CPU MuJoCo and on Geas GPU physics, beside a control
+  run with a 1e-6 m/s nudge, and fails when falls in one engine only split lopsidedly (McNemar's
+  test, p < 0.01). Fails the known-bad no-self-collision case (26 / 3), passes the others.
+  See docs/physics-agreement-checks.md.
+- `geas validate` checks that a world's GPU result has the same bits whatever the other worlds hold
+  (`neighbour_check`).
 - Contributor License Agreement: everyone, maintainers included, signs [CLA.md](CLA.md) once on
   their first pull request, by comment. `main` now only changes through pull requests with the
   `CLA` check passing, with no bypass. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+### Changed
+- CPU and GPU replays with the same seed are now pairable: a fixed command delay no longer draws
+  from the env's random stream (`ae_set_fixed_act_delay`, `ae_reseed`). Training, which uses a
+  delay range, is unchanged.
 
 ## [0.2.0] - 2026-12-20
 
