@@ -6,6 +6,7 @@
 //! A profile describes limits. The checks in [`limits`] enforce them, for every path that uses them.
 
 pub mod limits;
+pub mod servo;
 
 use std::collections::HashSet;
 use std::fmt::Write;

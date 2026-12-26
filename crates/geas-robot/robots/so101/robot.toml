@@ -20,7 +20,7 @@ accepts = "joints"
 hz = 30
 
 [safety]
-stop = "Torque goes off on every joint. The arm drops under its own weight, and so does anything it holds."
+stop = "The arm stops where it is and comes down slowly under its own weight, then torque goes off and it lets go of anything it holds. A second stop cuts the power at once and the arm drops."
 max_joint_speed = 2.76
 rules = [
   "Keep hands, faces and cables out of the arm's reach while torque is on.",

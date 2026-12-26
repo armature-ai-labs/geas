@@ -1,10 +1,10 @@
-"""The kinds of hardware Studio knows. Each kind says how it connects and whether this build drives it yet."""
+"""The kinds of hardware Geas knows. Each kind says how it connects and whether this build drives it yet."""
 
 KINDS = [
     {"id": "microduck", "name": "microDuck", "detail": "Armature Duck 2.0, over Wi-Fi", "transport": "network",
      "family": "robot", "ready": True},
     {"id": "so101", "name": "SO-101 leader + follower", "detail": "Feetech STS3215, USB", "transport": "usb",
-     "family": "arm", "ready": False},
+     "family": "arm", "ready": True},
     {"id": "piper_7dof", "name": "Piper + 7-DOF leader", "detail": "AgileX Piper on CAN, USB leader", "transport": "can",
      "family": "arm", "ready": False},
     {"id": "hiwonder_so101", "name": "Hiwonder SO-101", "detail": "Hiwonder bus servos (HX-30HM), USB",

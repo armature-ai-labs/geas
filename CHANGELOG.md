@@ -8,6 +8,15 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 ## [Unreleased]
 
 ### Added
+- SO-101 arms in the app: found on USB, read 50 times a second, stopped by Stop all, and calibrated by
+  moving each joint by hand from end to end. The calibration is kept with the arm on this computer and
+  nothing is written to the servos. An arm that is not calibrated does not move; one that is stays inside
+  its measured range and its profile's speed, and stops where it is when a joint is blocked. A
+  stopped arm comes down slowly under its own weight before torque goes off, instead of dropping; a
+  second stop cuts the power at once. See docs/so101-arm.md. Tried on simulated arms only so far.
+- Measure an SO-101: each joint swings slowly, and Geas fits how its servo sticks, lags and sags and says
+  how much closer to the real joint that is than a perfect servo. `geas_robot::servo` has the fit and a
+  simulated joint that uses it.
 - Task `velocity-real` (configs/hd1910-walk-real.toml): walking with joint targets held inside the real
   duck's limits and a reward that makes slow commands count. Trained on from the 16,384-robot policy it
   reaches 96% of the asked forward speed (was 65%), 81% turning on the spot (63%) and 63% sideways

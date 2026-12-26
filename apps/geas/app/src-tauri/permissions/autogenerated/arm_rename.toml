@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-arm-rename"
+description = "Enables the arm_rename command without any pre-configured scope."
+commands.allow = ["arm_rename"]
+
+[[permission]]
+identifier = "deny-arm-rename"
+description = "Denies the arm_rename command without any pre-configured scope."
+commands.deny = ["arm_rename"]

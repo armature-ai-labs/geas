@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-arm-role"
+description = "Enables the arm_role command without any pre-configured scope."
+commands.allow = ["arm_role"]
+
+[[permission]]
+identifier = "deny-arm-role"
+description = "Denies the arm_role command without any pre-configured scope."
+commands.deny = ["arm_role"]
