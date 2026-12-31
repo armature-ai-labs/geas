@@ -19,7 +19,8 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from armature_gym import ArmatureVecEnv  # noqa: E402
 from eval_policy import load_policy  # noqa: E402
-from train import PARAMS, SCENES  # noqa: E402
+from geas_task import scene  # noqa: E402
+from train import PARAMS  # noqa: E402
 
 
 def main():
@@ -31,7 +32,7 @@ def main():
     ap.add_argument("--seconds", type=float, default=20.0)
     a = ap.parse_args()
 
-    scene = str(SCENES[a.task])
+    xml = str(scene(a.task))
     env = ArmatureVecEnv(scene, str(PARAMS[a.motor]), a.envs, motor=a.motor, task=a.task, num_threads=8, seed=11)
     policy = load_policy(a.checkpoint, env)
     m = mujoco.MjModel.from_xml_path(scene)

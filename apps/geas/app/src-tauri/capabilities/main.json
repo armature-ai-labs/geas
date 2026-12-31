@@ -29,6 +29,7 @@
     "allow-set-workspace",
     "allow-overview",
     "allow-run-detail",
+    "allow-task-list",
     "allow-start-run",
     "allow-stop-run",
     "allow-export-duck",

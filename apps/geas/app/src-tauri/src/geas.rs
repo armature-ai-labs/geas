@@ -308,10 +308,13 @@ fn summary(dir: &Path, prog: &Progress) -> Value {
     let iter_s = if tail.is_empty() { None } else { Some(tail.iter().map(|p| p.iter_s).sum::<f64>() / tail.len() as f64) };
     let reward = if tail.is_empty() { None } else { Some(tail.iter().map(|p| p.reward).sum::<f64>() / tail.len() as f64) };
     let ev = latest_eval(dir);
+    let kept = kept_task(dir).unwrap_or(json!({}));
     json!({
         "name": name,
         "path": dir,
-        "task": a.get("task").or(cfg.get("task")),
+        "task": kept.get("name").or(a.get("task")).or(cfg.get("task")),
+        "task_title": kept.get("title"),
+        "task_kind": kept.get("kind"),
         "motor": a.get("motor").or(cfg.get("motor")),
         "envs": a.get("envs"),
         "seed": a.get("seed"),
@@ -373,7 +376,35 @@ pub fn run_detail(name: String) -> Result<Value, String> {
     Ok(s)
 }
 
-const TASKS: [&str; 6] = ["velocity", "velocity-real", "standup", "standup-roll", "standup-roll2", "standup-smooth"];
+/// What a robot can be taught: the tasks that come with Geas and the workspace's own (projects/<name>).
+/// One whose file is wrong has "error" and "file" instead.
+#[tauri::command(async)]
+pub fn task_list() -> Result<Value, String> {
+    let out = Command::new(geas_bin())
+        .args(["tasks", "list", "--json"])
+        .current_dir(workspace())
+        .output()
+        .map_err(|e| format!("could not run geas: {e}"))?;
+    if !out.status.success() {
+        return Err("The geas in this workspace is older than the app: update the workspace and build it again".into());
+    }
+    serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())
+}
+
+/// Name, title and kind of the task kept in a run folder (task.toml, written by `geas train`).
+fn kept_task(dir: &Path) -> Option<Value> {
+    let text = fs::read_to_string(dir.join("task.toml")).ok()?;
+    let mut t = json!({});
+    for l in text.lines().take_while(|l| !l.starts_with('[')) {
+        if let Some((k, v)) = l.split_once(" = ") {
+            if let Ok(v) = serde_json::from_str::<Value>(v) {
+                t[k] = v;
+            }
+        }
+    }
+    t["name"].is_string().then_some(t)
+}
+
 const MOTORS: [&str; 2] = ["hd1910", "xl330"];
 
 /// Start `geas train` in its own process group; output goes to <run>/train.log.
@@ -384,8 +415,13 @@ pub fn start_run(task: String, motor: String, physics: String, envs: u32, iters:
         (Some("jarvislabs"), Some(g)) if !g.is_empty() && g.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') => Some(g),
         _ => return Err("cloud runs need jarvislabs and a GPU type".into()),
     };
-    if !TASKS.contains(&task.as_str()) || !MOTORS.contains(&motor.as_str()) || !["cpu", "gpu"].contains(&physics.as_str()) {
-        return Err("unknown task, servo model or physics".into());
+    let known = task_list()?;
+    let Some(picked) = known.as_array().into_iter().flatten().find(|t| t["name"] == task.as_str()) else {
+        return Err(format!("there is no task {task}"));
+    };
+    let task_arg = picked["file"].as_str().unwrap_or(&task).to_string();
+    if !MOTORS.contains(&motor.as_str()) || !["cpu", "gpu"].contains(&physics.as_str()) {
+        return Err("unknown servo model or physics".into());
     }
     if !(64..=65536).contains(&envs) || !(1..=100_000).contains(&iters) {
         return Err("robots must be 64 to 65,536 and iterations 1 to 100,000".into());
@@ -406,7 +442,7 @@ pub fn start_run(task: String, motor: String, physics: String, envs: u32, iters:
     let log = fs::File::create(dir.join(if cloud_gpu.is_some() { "cloud.log" } else { "train.log" })).map_err(|e| e.to_string())?;
     let err = log.try_clone().map_err(|e| e.to_string())?;
     let mut cmd = Command::new("caffeinate");
-    cmd.args(["-i", "-s"]).arg(geas_bin()).arg("train").args(["--task", &task, "--motor", &motor]);
+    cmd.args(["-i", "-s"]).arg(geas_bin()).arg("train").args(["--task", &task_arg, "--motor", &motor]);
     match &cloud_gpu {
         Some(g) => {
             cmd.args(["--cloud", "jarvislabs", "--gpu", g, "--yes"]);

@@ -11,21 +11,15 @@ use std::process::{Command, ExitCode};
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use geas_core::task_file::TaskFile;
 use serde::{Deserialize, Serialize};
 
 mod cloud;
 mod mcp;
 mod robots;
 mod sim;
+mod tasks;
 
-const TASKS: &[&str] = &[
-    "velocity",
-    "velocity-real",
-    "standup",
-    "standup-roll",
-    "standup-roll2",
-    "standup-smooth",
-];
 const MOTORS: &[&str] = &["hd1910", "xl330"];
 const REPLICA_TRAINING: &str = "third_party/microduck-replica/software/training";
 const ROBOTS: &str = "third_party/microduck-replica/software/training/src/mjlab_microduck/robot";
@@ -66,6 +60,19 @@ enum Cmd {
     Robots {
         #[command(subcommand)]
         cmd: Option<robots::RobotsCmd>,
+    },
+    /// Tasks: what a robot can be taught. List them, print one in full or check a file you changed
+    Tasks {
+        #[command(subcommand)]
+        cmd: Option<tasks::TasksCmd>,
+    },
+    /// Make a project for your own task: projects/<name> with a task file and a run config
+    New {
+        /// Small letters, digits and dashes
+        name: String,
+        /// The task to start from (see `geas tasks`)
+        #[arg(long, default_value = "velocity")]
+        from: String,
     },
     /// Let an AI agent operate simulated robots: a Model Context Protocol server on stdin and stdout.
     /// For Claude Code: claude mcp add geas -- geas mcp
@@ -206,7 +213,7 @@ struct RunConfig {
 
 #[derive(Args)]
 struct TrainArgs {
-    /// Run config (TOML with a [train] table), e.g. configs/xl330-standup-smooth.toml
+    /// Run config (TOML with a [train] table), e.g. configs/xl330-standup-smooth.toml, or a project folder
     config: Option<PathBuf>,
     #[arg(long)]
     task: Option<String>,
@@ -334,6 +341,15 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Cmd::Tasks { cmd } = cli.cmd {
+        return match tasks::run(find_root(cli.root).ok().as_deref(), cmd) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("geas: {e:#}");
+                ExitCode::from(2)
+            }
+        };
+    }
     if let Cmd::Mcp { policy, motor } = cli.cmd {
         return match mcp_server(find_root(cli.root).ok(), policy, motor) {
             Ok(()) => ExitCode::SUCCESS,
@@ -351,7 +367,8 @@ fn main() -> ExitCode {
         Cmd::Transfer { args } => transfer(&root, args),
         Cmd::Runs { limit } => runs(&root, limit),
         Cmd::Doctor => doctor(&root),
-        Cmd::Init { .. } | Cmd::Robots { .. } | Cmd::Mcp { .. } => unreachable!(),
+        Cmd::New { name, from } => tasks::new(&root, &name, &from),
+        Cmd::Init { .. } | Cmd::Robots { .. } | Cmd::Tasks { .. } | Cmd::Mcp { .. } => unreachable!(),
         Cmd::Serve { args } => serve(&root, args),
         Cmd::Cloud { cmd } => match cmd {
             CloudCmd::Login { token_stdin: true } => cloud::login_stdin(),
@@ -513,7 +530,8 @@ fn git_commit(root: &Path) -> Option<String> {
 
 fn train(root: &Path, a: TrainArgs) -> Result<u8> {
     let mut file = RunConfig::default();
-    if let Some(p) = &a.config {
+    let config = a.config.clone().map(|p| if p.is_dir() { p.join("train.toml") } else { p });
+    if let Some(p) = &config {
         let text = fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?;
         file = toml::from_str(&text).with_context(|| format!("parsing {}", p.display()))?;
         // Relative paths in a config file are relative to the workspace.
@@ -535,8 +553,12 @@ fn train(root: &Path, a: TrainArgs) -> Result<u8> {
     } else {
         Learner::Torch
     };
-    let c = TrainCfg {
-        task: a.task.or(f.task),
+    // A path given as a flag counts from the current folder, one in a config file from the workspace.
+    let from = if a.task.is_some() { std::env::current_dir()? } else { root.to_path_buf() };
+    let spec = a.task.or(f.task).context("no task: give --task or set task in the config")?;
+    let picked = tasks::resolve(Some(root), &spec, &from)?;
+    let mut c = TrainCfg {
+        task: Some(picked.arg()),
         motor: a.motor.or(f.motor),
         // A cloud run uses the PyTorch learner and CPU physics whatever the config file says
         // (it was written for this Mac); flags still win, and are checked below.
@@ -562,15 +584,11 @@ fn train(root: &Path, a: TrainArgs) -> Result<u8> {
         hosts: a.hosts.clone().or(f.hosts.clone()).or(a.procs.map(|n| format!("local x{n}"))),
         sync: a.sync.clone().or(f.sync.clone()),
     };
-    let task = c
-        .task
-        .clone()
-        .context("no task: give --task or set task in the config")?;
+    let task = picked.file.name.clone();
     let motor = c
         .motor
         .clone()
         .context("no servo model: give --motor or set motor in the config")?;
-    check_choice("task", &task, TASKS)?;
     check_choice("motor", &motor, MOTORS)?;
     let learner = c.learner.unwrap();
     if let Some(r) = &c.resume {
@@ -587,13 +605,19 @@ fn train(root: &Path, a: TrainArgs) -> Result<u8> {
             .join(format!("{t}_{lname}_{task}_{motor}_{}", c.envs.unwrap()))
     });
 
+    // The run keeps the whole task, so it can be repeated, scored and exported after the file it came
+    // from has changed.
+    if picked.path.is_some() {
+        c.task = Some(out.join("task.toml").to_string_lossy().into_owned());
+    }
+    let task_arg = c.task.clone().unwrap();
     let (py, script) = match learner {
         Learner::Mlx => (mlx_python(root), root.join("python/mlx_ppo.py")),
         Learner::Torch => (torch_python(root), root.join("python/train.py")),
     };
     let mut cmd = Command::new(&py);
     cmd.arg(&script)
-        .args(["--task", &task, "--motor", &motor])
+        .args(["--task", &task_arg, "--motor", &motor])
         .args([
             "--envs",
             &c.envs.unwrap().to_string(),
@@ -681,19 +705,36 @@ fn train(root: &Path, a: TrainArgs) -> Result<u8> {
         show(&cmd),
         toml::to_string_pretty(&resolved)?
     );
+    for w in &picked.file.warnings {
+        eprintln!("geas: note: {w}");
+    }
     if a.dry_run {
         println!("{record}");
         return Ok(0);
     }
+    let keep_task = || -> Result<()> {
+        fs::create_dir_all(&out)?;
+        Ok(fs::write(out.join("task.toml"), picked.file.render())?)
+    };
     if c.cloud.is_some() {
         // python/train.py's arguments as above, without the local paths (the box sets them).
+        // The workspace is uploaded, so a task file goes along when it is inside it.
+        let box_task = match &picked.path {
+            None => task.clone(),
+            Some(p) => p
+                .strip_prefix(root.canonicalize()?)
+                .ok()
+                .context("a cloud run needs the task file inside the workspace, for example in projects/")?
+                .to_string_lossy()
+                .into_owned(),
+        };
         let targs: Vec<String> = vec![
-            "--task".into(), task.clone(), "--motor".into(), motor.clone(),
+            "--task".into(), box_task, "--motor".into(), motor.clone(),
             "--envs".into(), c.envs.unwrap().to_string(), "--iters".into(), c.iters.unwrap().to_string(),
             "--seed".into(), c.seed.unwrap().to_string(), "--lr".into(), c.lr.unwrap().to_string(),
             "--save-interval".into(), c.save_interval.unwrap().to_string(),
         ];
-        fs::create_dir_all(&out)?;
+        keep_task()?;
         fs::write(out.join("geas.toml"), &record)?;
         println!("geas: training {task} on {motor} on a JarvisLabs GPU, output {}", out.display());
         return cloud::train_jarvislabs(
@@ -717,7 +758,7 @@ fn train(root: &Path, a: TrainArgs) -> Result<u8> {
         Learner::Mlx => "uv venv .venv-mlx --python 3.12 && uv pip install --python .venv-mlx/bin/python mlx numpy",
         Learner::Torch => "cd third_party/microduck-replica/software/training && uv sync",
     })?;
-    fs::create_dir_all(&out)?;
+    keep_task()?;
     fs::write(out.join("geas.toml"), &record)?;
     println!(
         "geas: training {task} on {motor} with {lname}, output {}",
@@ -854,8 +895,8 @@ fn mcp_server(root: Option<PathBuf>, policy: Option<PathBuf>, motor: Option<Stri
         let (policy, servo) = match policy {
             Some(p) => {
                 let (task, servo) = task_motor(&p, None, motor).map_err(|e| format!("{e:#}"))?;
-                if !task.starts_with("velocity") {
-                    return Err(format!("{} is a {task} policy, not a walking one", p.display()));
+                if !tasks::is_walk(&task) {
+                    return Err(format!("{} is a {} policy, not a walking one", p.display(), task_name(&task)));
                 }
                 (p, servo)
             }
@@ -885,8 +926,10 @@ fn task_motor(
     task: Option<String>,
     motor: Option<String>,
 ) -> Result<(String, String)> {
-    let (mut t, mut m) = (task, motor);
     let dir = ckpt.parent().unwrap_or(Path::new("."));
+    let given = task.map(|t| tasks::resolve(None, &t, &std::env::current_dir()?)).transpose()?;
+    let (mut t, mut m) = (given.map(|t| t.arg()), motor);
+    let from_run = t.is_none();
     if t.is_none() || m.is_none() {
         if let Ok(text) = fs::read_to_string(dir.join("geas.toml")) {
             if let Ok(rc) = toml::from_str::<RunConfig>(&text) {
@@ -908,9 +951,17 @@ fn task_motor(
         "task unknown: give --task (no geas.toml or train_cfg.json next to the checkpoint)",
     )?;
     let m = m.context("servo model unknown: give --motor")?;
-    check_choice("task", &t, TASKS)?;
+    // A run of someone's own task keeps the task beside its checkpoints, also when the run has moved.
+    let kept = dir.join("task.toml");
+    let t = if from_run && t.ends_with(".toml") && kept.is_file() { abs(kept).to_string_lossy().into_owned() } else { t };
+    TaskFile::load(&t).map_err(anyhow::Error::msg)?;
     check_choice("motor", &m, MOTORS)?;
     Ok((t, m))
+}
+
+/// The name of a task given by name or file.
+fn task_name(task: &str) -> String {
+    TaskFile::load(task).map_or_else(|_| task.to_string(), |t| t.name)
 }
 
 /// The PyTorch checkpoint for `ckpt`: itself, the .pt next to an .npz, or a fresh conversion.
@@ -968,7 +1019,8 @@ fn eval(root: &Path, mut a: EvalArgs) -> Result<u8> {
         cmd.arg("--replica");
     }
     println!(
-        "geas: evaluating {stem} ({task}, {motor}), output {}",
+        "geas: evaluating {stem} ({}, {motor}), output {}",
+        task_name(&task),
         out.display()
     );
     run(&mut cmd)
@@ -1010,7 +1062,7 @@ fn export(root: &Path, mut a: ExportArgs) -> Result<u8> {
     }
     let zip = a
         .out
-        .unwrap_or_else(|| pt.parent().unwrap().join(format!("{stem}-{task}-duck.zip")));
+        .unwrap_or_else(|| pt.parent().unwrap().join(format!("{stem}-{}-duck.zip", task_name(&task))));
     let mut cmd = Command::new(torch_python(root));
     cmd.arg(root.join("python/duck_package.py"))
         .arg("--onnx")

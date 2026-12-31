@@ -1,0 +1,153 @@
+# SPDX-License-Identifier: Apache-2.0
+# The numbers are Mjlab-Velocity-Flat-MicroDuck-HD1910's, from fanhao375/microduck-replica at 034bb0c
+# (Apache-2.0), read from its resolved mjlab 1.3.0 config on 13 Dec 2026. See docs/velocity-hd1910-spec.md.
+schema = 1
+name = "velocity"
+title = "Walk and turn"
+about = "Follow speed and turn commands on flat ground, with head and body poses."
+kind = "walk"
+iterations = 3000
+
+[episode]
+length_s = 20.0  # Seconds before a robot starts over
+fell_over_angle = 1.2217304763960306  # Lean that counts as a fall and ends the episode (rad)
+
+[limits]
+real_duck = false  # Hold joint targets inside the real duck's limits, and count the joint-limit penalty from there
+soft_fraction = 0.9  # Share of each joint's range that is free of the joint-limit penalty
+
+[start]
+height = [0.12, 0.13]  # Trunk height at the start (m)
+
+[commands]
+forward = [-0.4, 0.4]  # Forward speed asked for (m/s)
+sideways = [-0.3, 0.3]  # Sideways speed asked for, left is positive (m/s)
+turn = [-1.0, 1.0]  # Turning speed asked for, left is positive (rad/s)
+new_speed_every_s = [3.0, 8.0]  # Seconds between new speed commands
+# stand_still_share: changes during training, see [curriculum]. Share of speed commands that ask to stand still
+turn_on_spot_share = 0.15  # Share that ask to turn on the spot
+straight_share = 0.2  # Share that ask to walk straight forward
+slow_share = 0.0  # Share scaled down to a slow speed (0: off)
+slow_scale = 0.4  # What a slow command is scaled by
+smallest = 0.0  # Commands smaller than this become stand still (m/s plus rad/s, 0: off)
+# head: changes during training, see [curriculum]. Head pose asked for: neck pitch, head pitch, yaw, roll (rad)
+new_head_every_s = [2.0, 5.0]  # Seconds between new head poses
+body = [[-0.005, 0.005], [-0.005, 0.005], [-0.005, 0.005], [-0.05, 0.05], [-0.05, 0.05], [-0.05, 0.05]]  # Body pose asked for: x, y, z (m), roll, pitch, yaw (rad)
+new_body_every_s = [2.0, 5.0]  # Seconds between new body poses
+no_body_pose_share = 0.0  # Share of body poses that are plain upright
+
+[sensors]
+ang_vel_noise = 0.03  # Gyro noise (rad/s, either way)
+gravity_noise = 0.01  # Noise on the measured down direction
+joint_pos_noise = 0.001  # Joint position noise (rad)
+joint_vel_noise = 0.25  # Joint speed noise (rad/s)
+joint_zero_error = 0.015  # Error in each joint's zero, fixed per robot (rad)
+imu_mount_error_deg = 6.0  # Largest tilt of the IMU on its mount, fixed per robot (degrees)
+imu_delay_every_ticks = 64  # Control ticks between new draws of the IMU's delay
+action_delay = [3, 6]  # Delay before a joint target acts, in physics steps of 5 ms
+
+[randomise]
+foot_friction = [0.7, 1.3]  # Grip of the feet (friction coefficient)
+# trunk_com: changes during training, see [curriculum]. Shift of the trunk's centre of mass (m, either way)
+# head_com: changes during training, see [curriculum]. Shift of the head's centre of mass (m, either way)
+trunk_mass_log = [-0.02564664719377529, 0.024395082084716024]  # Trunk mass and inertia: mass times exp(2 x this)
+servo_friction = [0.9, 1.1]  # Servo friction, times the servo model's
+servo_inertia = [0.9, 1.1]  # Rotor inertia, times the servo model's
+push_every_s = [3.0, 6.0]  # Seconds between pushes
+push_speed = 0.3  # Speed a push adds (m/s, either way, forward and sideways)
+
+[rewards.track_lin]
+weight = 2.0  # Walk at the asked speed
+std = 0.31622776601683794  # Speed error at which this fades (m/s)
+
+[rewards.track_ang]
+weight = 2.0  # Turn at the asked speed
+std = 0.7071067811865476  # Turning error at which this fades (rad/s)
+
+[rewards.slow_track_lin]
+weight = 0.0  # Hold the asked speed on average over a stride (0: off)
+std = 0.1  # Average speed error at which this fades (m/s)
+over_s = 0.4  # Seconds the averages run over, for slow_track_ang too
+
+[rewards.slow_track_ang]
+weight = 0.0  # Hold the asked turn on average over a stride (0: off)
+std = 0.25  # Average turning error at which this fades (rad/s)
+
+[rewards.upright]
+weight = 2.0  # Keep the trunk upright
+std = 0.22360679774997896  # Lean at which this fades (as a share of gravity)
+
+[rewards.pose]
+weight = 1.0  # Stay near the home pose, loosely while walking
+walking_above = 0.01  # Command size that counts as walking (m/s plus rad/s)
+
+[rewards.body_ang_vel]
+weight = -0.05  # Rolling and pitching of the trunk
+
+[rewards.angmom]
+weight = -0.02  # Swinging the whole body
+
+[rewards.dof_pos_limits]
+weight = -1.0  # Joints close to their limits
+
+[rewards.action_rate]
+# weight: changes during training, see [curriculum]. Sudden changes of the joint targets
+
+[rewards.air_time]
+weight = 3.0  # Real steps: each foot in the air for a while
+range_s = [0.125, 0.3]  # Time in the air that counts (s)
+
+[rewards.foot_clearance]
+weight = -2.0  # Moving a foot at the wrong height
+height = 0.02  # Height a swinging foot should reach, for foot_swing too (m)
+active_above = 0.01  # Command size from which the four foot terms count (m/s plus rad/s)
+
+[rewards.foot_swing]
+weight = -0.25  # Steps that peak too high or too low
+
+[rewards.foot_slip]
+weight = -0.1  # Feet sliding on the floor
+
+[rewards.self_collision]
+weight = -1.0  # The robot touching itself
+
+[rewards.head_pose]
+weight = 2.0  # Hold the asked head pose
+std = 0.5  # Head joint error at which this fades (rad)
+
+# Settings that change during training: [from this iteration, value]
+[curriculum]
+"commands.stand_still_share" = [
+  [0, 0.02],
+  [500, 0.05],
+  [750, 0.1],
+  [1000, 0.15],
+  [1500, 0.2],
+  [2000, 0.25],
+]
+"commands.head" = [
+  [0, [[-0.05, 0.05], [-0.05, 0.05], [-0.07, 0.07], [-0.015, 0.015]]],
+  [500, [[-0.17, 0.17], [-0.17, 0.17], [-0.21, 0.21], [-0.047, 0.047]]],
+  [1000, [[-0.39, 0.39], [-0.39, 0.39], [-0.49, 0.49], [-0.11, 0.11]]],
+  [1500, [[-0.72, 0.72], [-0.72, 0.72], [-0.91, 0.91], [-0.2, 0.2]]],
+  [2000, [[-1.1, 1.1], [-1.1, 1.1], [-1.4, 1.4], [-0.31, 0.31]]],
+]
+"randomise.trunk_com" = [
+  [0, 0.003],
+  [500, 0.005],
+  [1000, 0.01],
+  [1500, 0.015],
+]
+"randomise.head_com" = [
+  [0, 0.003],
+  [500, 0.005],
+  [1000, 0.01],
+]
+"rewards.action_rate.weight" = [
+  [0, -0.1],
+  [500, -0.2],
+  [750, -0.4],
+  [1000, -0.6],
+  [1250, -0.8],
+  [1500, -1.0],
+]

@@ -20,7 +20,8 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from armature_gym import ArmatureVecEnv  # noqa: E402
 from rsl_rl.runners import OnPolicyRunner  # noqa: E402
-from train import PARAMS, SCENES, train_cfg  # noqa: E402
+from geas_task import add_task_arg, scene  # noqa: E402
+from train import PARAMS, train_cfg  # noqa: E402
 
 
 def load_npz(path: Path) -> dict:
@@ -47,14 +48,14 @@ def norm_state(w: dict, prefix: str) -> dict:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("npz")
-    ap.add_argument("--task", default="velocity", choices=["velocity", "velocity-real", "standup", "standup-roll", "standup-roll2", "standup-smooth"])
+    add_task_arg(ap, default="velocity")
     ap.add_argument("--motor", default="hd1910", choices=["hd1910", "xl330"])
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
 
     src = Path(a.npz)
     w = load_npz(src)
-    env = ArmatureVecEnv(str(SCENES[a.task]), str(PARAMS[a.motor]), 2, motor=a.motor, task=a.task, num_threads=1, device="cpu")
+    env = ArmatureVecEnv(str(scene(a.task)), str(PARAMS[a.motor]), 2, motor=a.motor, task=a.task, num_threads=1, device="cpu")
     runner = OnPolicyRunner(env, train_cfg(0, 0), log_dir=None, device="cpu")
     actor, critic = runner.alg.actor, runner.alg.critic
 

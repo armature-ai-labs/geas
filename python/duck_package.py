@@ -29,6 +29,8 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from geas_task import add_task_arg, task_info
+
 ROOT = Path(__file__).resolve().parents[1]
 JOINTS = ("left_hip_yaw", "left_hip_roll", "left_hip_pitch", "left_knee", "left_ankle",
           "neck_pitch", "head_pitch", "head_yaw", "head_roll", "right_hip_yaw",
@@ -39,23 +41,9 @@ KP_FW = 5.0  # geas-core BamCfg for the Feetech HD-1910 (STS3215 controller)
 DEG = 3.141592653589793 / 180.0
 
 # Task names follow the replica; robotd picks the slot from the prefix (Mjlab-Velocity- -> walk,
-# Mjlab-StandUp- -> stand). Ranges: "base" is the task config, "final" the last curriculum stage.
-HEAD_BASE = [[-0.05, 0.05], [-0.05, 0.05], [-0.07, 0.07], [-0.015, 0.015]]
-HEAD_FINAL = [[-1.1, 1.1], [-1.1, 1.1], [-1.4, 1.4], [-0.31, 0.31]]
-XY, A0 = [-0.005, 0.005], [-0.05, 0.05]
-TASKS = {
-    "velocity": {"task": "Mjlab-Velocity-Flat-MicroDuck-HD1910", "slot": "walk",
-                 "twist": {"lin_vel_x": [-0.4, 0.4], "lin_vel_y": [-0.3, 0.3], "ang_vel_z": [-1.0, 1.0]},
-                 "body_base": [XY, XY, [-0.005, 0.005], A0, A0, A0],
-                 "body_final": [XY, XY, [-0.005, 0.005], A0, A0, A0]},
-    "standup": {"task": "Mjlab-StandUp-Flat-MicroDuck-HD1910", "slot": "stand",
-                "twist": {"lin_vel_x": [-0.01, 0.01], "lin_vel_y": [-0.01, 0.01], "ang_vel_z": [-0.05, 0.05]},
-                "body_base": [XY, XY, [-0.005, 0.005], A0, A0, A0],
-                "body_final": [XY, XY, [-0.04, 0.03], [-15 * DEG, 15 * DEG], [-15 * DEG, 15 * DEG], A0]},
-}
-TASKS["velocity-real"] = TASKS["velocity"]
-for _variant in ("standup-roll", "standup-roll2", "standup-smooth"):
-    TASKS[_variant] = TASKS["standup"]
+# Mjlab-StandUp- -> stand). Command ranges come from the task: "start" and the last curriculum stage.
+KINDS = {"walk": {"task": "Mjlab-Velocity-Flat-MicroDuck-HD1910", "slot": "walk"},
+         "get-up": {"task": "Mjlab-StandUp-Flat-MicroDuck-HD1910", "slot": "stand"}}
 
 
 def git_commit():
@@ -66,8 +54,10 @@ def git_commit():
         return None
 
 
-def build(onnx: Path, task_key: str, checkpoint: str, name: str):
-    spec = TASKS[task_key]
+def build(onnx: Path, task: str, checkpoint: str, name: str):
+    info = task_info(task)
+    spec, start, end = KINDS[info["kind"]], info["commands_start"], info["commands_end"]
+    twist = {"lin_vel_x": start["forward"], "lin_vel_y": start["sideways"], "ang_vel_z": start["turn"]}
     data = onnx.read_bytes()
     if onnx.with_name(onnx.name + ".data").exists():
         raise SystemExit(f"{onnx} keeps its weights in a side file; re-export with geas export")
@@ -110,21 +100,21 @@ def build(onnx: Path, task_key: str, checkpoint: str, name: str):
             "head_command": obs("mjlab.envs.mdp.observations.generated_commands", command_name="head_pose"),
             "body_command": obs("mjlab.envs.mdp.observations.generated_commands", command_name="body_pose"),
         }},
-        "commands": {"twist": {"ranges": spec["twist"]},
-                     "head_pose": {"ranges": HEAD_BASE},
-                     "body_pose": {"ranges": spec["body_base"]}},
+        "commands": {"twist": {"ranges": twist},
+                     "head_pose": {"ranges": start["head"]},
+                     "body_pose": {"ranges": start["body"]}},
         "deployment_verified": False,
-        "producer": {"name": "geas", "workspace_commit": git_commit(), "geas_task": task_key, "checkpoint": checkpoint},
+        "producer": {"name": "geas", "workspace_commit": git_commit(), "geas_task": info["name"], "checkpoint": checkpoint},
         "note": "Trained in Geas (geas-core Rust env + MLX or rsl_rl PPO). Not yet verified on hardware.",
     }
     manifest = {"name": name, "task": spec["task"], "onnx_sha256": digest, "checkpoint": checkpoint,
                 "source_revision": git_commit(), "deployment_verified": False, "producer": "geas",
                 "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     runtime = {"schema": "microduck-runtime-commands/v1", "model_sha256": digest,
-               "commands": {"head_pose": HEAD_FINAL, "body_pose": spec["body_final"]}}
-    info = {"name": name, "slot": spec["slot"], "producer": "geas"}
+               "commands": {"head_pose": end["head"], "body_pose": end["body"]}}
+    model_info = {"name": name, "slot": spec["slot"], "producer": "geas"}
     return data, {"manifest.json": manifest, "deployment-contract.json": contract,
-                  "deployment-runtime.json": runtime, "model-info.json": info}
+                  "deployment-runtime.json": runtime, "model-info.json": model_info}
 
 
 def studio_checks(digest: str, files: dict):
@@ -161,7 +151,7 @@ def onnx_check(data: bytes):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--onnx", required=True, type=Path)
-    ap.add_argument("--task", required=True, choices=sorted(TASKS))
+    add_task_arg(ap, required=True)
     ap.add_argument("--motor", default="hd1910")
     ap.add_argument("--checkpoint", default="")
     ap.add_argument("--name", default=None)
@@ -169,7 +159,7 @@ def main():
     a = ap.parse_args()
     if a.motor != "hd1910":
         raise SystemExit("the Armature Duck 2.0 runs Feetech HD-1910 servos; this policy was trained for " + a.motor)
-    name = a.name or f"Geas {TASKS[a.task]['slot']} {Path(a.checkpoint).stem}".strip()
+    name = a.name or f"Geas {KINDS[task_info(a.task)['kind']]['slot']} {Path(a.checkpoint).stem}".strip()
     data, files = build(a.onnx, a.task, a.checkpoint, name)
     digest = hashlib.sha256(data).hexdigest()
     studio_checks(digest, files)
@@ -190,7 +180,7 @@ def main():
             for fname in ["policy.onnx", *files]:
                 z.write(d / fname, fname)
     print(json.dumps({"package": str(a.out), "task": files["manifest.json"]["task"],
-                      "slot": TASKS[a.task]["slot"], "onnx_sha256": digest, "name": name}))
+                      "slot": KINDS[task_info(a.task)["kind"]]["slot"], "onnx_sha256": digest, "name": name}))
 
 
 if __name__ == "__main__":
