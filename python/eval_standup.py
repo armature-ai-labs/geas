@@ -25,7 +25,8 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from armature_gym import ArmatureVecEnv  # noqa: E402
 from eval_policy import load_policy  # noqa: E402
-from train import PARAMS, SCENES  # noqa: E402
+from geas_task import scene  # noqa: E402
+from train import PARAMS  # noqa: E402
 
 MODES = {
     "face_down": (1.0, 0.0, 0.0, 0.0),
@@ -56,7 +57,7 @@ def score(zt: np.ndarray) -> dict:
 
 
 def eval_rust(ckpt: str, envs: int, motor: str) -> dict:
-    env = ArmatureVecEnv(str(SCENES["standup"]), str(PARAMS[motor]), envs, motor=motor, task="standup", seed=321)
+    env = ArmatureVecEnv(str(scene("standup")), str(PARAMS[motor]), envs, motor=motor, task="standup", seed=321)
     policy = load_policy(ckpt, env)
     env.freeze_curriculum_at(FINAL_STEP)
     out = {}

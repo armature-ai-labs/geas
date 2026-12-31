@@ -18,6 +18,7 @@ import tomllib
 
 import numpy as np
 
+from geas_task import add_task_arg
 from gpu_replay import ANG, CMD, LIN, NJ, ROOT, Policy, make_env
 
 GRID = {
@@ -92,8 +93,8 @@ def main():
     ap.add_argument("--per", type=int, default=32, help="robots per command")
     ap.add_argument("--ticks", type=int, default=900, help="50 per second; an episode is 1000")
     ap.add_argument("--motor", default="hd1910", choices=["hd1910", "xl330"])
-    ap.add_argument("--task", default="velocity-real", choices=["velocity", "velocity-real"],
-                    help="velocity-real holds targets inside the real limits, like the real duck; velocity does not")
+    add_task_arg(ap, walk_only=True, default="velocity-real",
+                 help="velocity-real holds targets inside the real limits, like the real duck; velocity does not")
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--json")
     a = ap.parse_args()

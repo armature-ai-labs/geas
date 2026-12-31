@@ -15,7 +15,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
 from armature_np import ArmatureNumpyEnv  # noqa: E402
-from mlx_ppo import PPO, PARAMS, SCENES  # noqa: E402
+from geas_task import scene  # noqa: E402
+from mlx_ppo import PPO, PARAMS  # noqa: E402
 
 
 def main():
@@ -24,7 +25,7 @@ def main():
     ap.add_argument("--steps", type=int, default=200)
     ap.add_argument("--physics", default="gpu", choices=["gpu", "cpu"])
     a = ap.parse_args()
-    env = ArmatureNumpyEnv(str(SCENES["velocity"]), str(PARAMS["hd1910"]), a.envs, motor="hd1910", task="velocity", seed=1)
+    env = ArmatureNumpyEnv(str(scene("velocity")), str(PARAMS["hd1910"]), a.envs, motor="hd1910", task="velocity", seed=1)
     if a.physics == "gpu":
         env.enable_gpu()
     ppo = PPO(env.obs_dim, env.critic_dim, env.num_actions)

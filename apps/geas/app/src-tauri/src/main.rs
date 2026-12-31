@@ -333,7 +333,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         arms_scan, arms_list, arm_torque, arm_lower, arm_nudge, arm_measure, arm_calibrate, arm_rename, arm_role, arms_release,
         models::models_overview, models::models_route, models::models_key_set, models::models_key_clear,
         models::models_config_edit, models::models_config_check,
-        geas::workspace_info, geas::set_workspace, geas::overview, geas::run_detail, geas::start_run, geas::stop_run, geas::export_duck, geas::evaluate, geas::log_tail, geas::system_info, geas::cloud_status, geas::cloud_gpus, geas::cloud_login, geas::reveal, geas::serve_models, geas::serve_env, geas::serve_hold, geas::serve_start, geas::serve_status, geas::serve_stop, geas::serve_sim
+        geas::workspace_info, geas::set_workspace, geas::overview, geas::run_detail, geas::task_list, geas::start_run, geas::stop_run, geas::export_duck, geas::evaluate, geas::log_tail, geas::system_info, geas::cloud_status, geas::cloud_gpus, geas::cloud_login, geas::reveal, geas::serve_models, geas::serve_env, geas::serve_hold, geas::serve_start, geas::serve_status, geas::serve_stop, geas::serve_sim
     ]
 }
 #[cfg(not(unix))]

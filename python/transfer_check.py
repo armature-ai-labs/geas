@@ -32,6 +32,7 @@ import time
 import numpy as np
 
 from armature_np import ArmatureNumpyEnv
+from geas_task import add_task_arg
 from gpu_replay import NJ, PARAMS, RB, Policy
 
 LIN, ANG, GRAV, JPOS = slice(0, 3), slice(3, 6), slice(6, 9), slice(9, 9 + NJ)
@@ -85,7 +86,7 @@ def main():
     ap.add_argument("--envs", type=int, default=1024)
     ap.add_argument("--seed", type=int, default=123)
     ap.add_argument("--motor", default="hd1910", choices=["hd1910", "xl330"])
-    ap.add_argument("--task", default="velocity", choices=["velocity", "velocity-real"])
+    add_task_arg(ap, walk_only=True, default="velocity")
     ap.add_argument("--lag", type=int, default=4, help="fixed command delay in substeps (training draws 3..6)")
     ap.add_argument("--nudge", type=float, default=1e-6, help="control: added to every env's first velocity (m/s)")
     ap.add_argument("--ticks", type=int, default=0, help="default: one full episode")

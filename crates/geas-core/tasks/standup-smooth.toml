@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# Aims for 1.5 to 3 s to get up instead of 0.2 to 0.5 s.
+schema = 1
+name = "standup-smooth"
+title = "Get up, smooth"
+about = "Getting up with a joint speed limit, for real gears."
+base = "standup-roll2"
+iterations = 3000
+
+[rewards.com_upward_velocity]
+weight = 0.25  # Moving up
+
+[rewards.gentle_rise]
+weight = 0.02  # Jerky up and down movement (counted as a penalty)
+
+[rewards.joint_speed_limit]
+weight = -0.02  # Leg joints faster than the limit (0: off)
+
+[lying]
+action_rate_scale = 1.0  # What action_rate_l2 is multiplied by while lying

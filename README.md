@@ -58,6 +58,7 @@ scripts/setup.sh                      # robot models (pinned microDuck replica),
 ./target/release/geas validate                                # servo models, tasks, GPU physics checks
 ./target/release/geas train configs/hd1910-walk.toml          # about 90 min on an M2 Max (CPU MuJoCo)
 ./target/release/geas train configs/hd1910-walk-gpu.toml      # about 45 min on Geas GPU physics
+./target/release/geas new slow-walk --from velocity-real      # your own task in projects/slow-walk
 ./target/release/geas runs                                    # progress of recent runs
 ./target/release/geas eval runs/<run>/model_3000.pt --replica # scores + replay.mp4
 ./target/release/geas export runs/<run>/model_3000.pt --duck  # package for the HD-1910 duck
@@ -92,6 +93,7 @@ config, the exact command and the workspace commit to `<run>/geas.toml`.
 | GPU physics: features, switches, settings | [docs/geas-gpu.md](docs/geas-gpu.md) |
 | GPU physics: design and every measurement | [docs/gpu-physics-phase1.md](docs/gpu-physics-phase1.md) |
 | Training on GPU physics, results, training profile | [docs/gpu-training-env.md](docs/gpu-training-env.md) |
+| Task files: teach a robot something new without Rust | [docs/task-files.md](docs/task-files.md) |
 | Cloud training (JarvisLabs) | [docs/cloud-training.md](docs/cloud-training.md) |
 | `geas serve` | [docs/geas-serve.md](docs/geas-serve.md) |
 | MLX learner | [docs/mlx-learner.md](docs/mlx-learner.md) |

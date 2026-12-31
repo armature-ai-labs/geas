@@ -8,6 +8,11 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 ## [Unreleased]
 
 ### Added
+- Task files: what a robot learns is now a TOML file instead of Rust code. `geas new <name> --from <task>` makes
+  a project, `geas tasks` lists, prints (every setting explained) and checks tasks, and `geas train` takes one
+  by name, folder or file. Settings that change during training are in the file too. Every run keeps its whole
+  task. The app's Train screen lists your own tasks. The six built-in tasks give the same results as before, to
+  the bit. See docs/task-files.md.
 - SO-101 arms in the app: found on USB, read 50 times a second, stopped by Stop all, and calibrated by
   moving each joint by hand from end to end. The calibration is kept with the arm on this computer and
   nothing is written to the servos. An arm that is not calibrated does not move; one that is stays inside

@@ -15,18 +15,17 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
 from armature_np import ArmatureNumpyEnv, default_lib_path  # noqa: E402
+from geas_task import scene  # noqa: E402
 
 RB = ROOT / "third_party/microduck-replica/software/training/src/mjlab_microduck/robot"
 PARAMS = {"hd1910": RB / "hd1910/1910_m6.json", "xl330": ROOT / "params/xl330_m6.json"}
-SCENES = {"velocity": RB / "microduck/scene_walk.xml", "velocity-real": RB / "microduck/scene_walk.xml"}
 STANDUP_TASKS = ["standup", "standup-roll", "standup-roll2", "standup-smooth"]
 TERMS = {"velocity": 14, "velocity-real": 16, "standup": 23}
 TICKS = 120
 
 
 def run(task: str, motor: str) -> str:
-    scene = SCENES.get(task, RB / "microduck/scene.xml")
-    env = ArmatureNumpyEnv(str(scene), str(PARAMS[motor]), 64, motor=motor, task=task, num_threads=2, seed=1)
+    env = ArmatureNumpyEnv(str(scene(task)), str(PARAMS[motor]), 64, motor=motor, task=task, num_threads=2, seed=1)
     want = TERMS.get(task, TERMS["standup"])
     assert len(env.term_names) == want, f"{task}: {len(env.term_names)} reward terms, expected {want}"
     env.reset()
@@ -53,7 +52,7 @@ def run(task: str, motor: str) -> str:
 def run_gpu(motor: str) -> str:
     """Walking task with its physics on Geas GPU physics (macOS builds with the gpu feature)."""
     import ctypes
-    env = ArmatureNumpyEnv(str(SCENES["velocity"]), str(PARAMS[motor]), 64, motor=motor, task="velocity", num_threads=2, seed=1)
+    env = ArmatureNumpyEnv(str(scene("velocity")), str(PARAMS[motor]), 64, motor=motor, task="velocity", num_threads=2, seed=1)
     lib = env._lib
     if not hasattr(lib, "ae_enable_gpu"):
         env.close()

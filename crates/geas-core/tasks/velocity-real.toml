@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# With velocity, policies ignore slow commands: asked to turn at 0.25 rad/s they turn at 0.01, and sideways
+# they reach a third of the asked speed (python/command_response.py, 26 Dec 2026).
+schema = 1
+name = "velocity-real"
+title = "Walk inside the real duck's limits"
+about = "Walking with joint targets held inside the real duck's limits, and slow commands that count."
+base = "velocity"
+iterations = 3000
+
+[limits]
+real_duck = true  # Hold joint targets inside the real duck's limits, and count the joint-limit penalty from there
+
+[commands]
+turn_on_spot_share = 0.25  # Share that ask to turn on the spot
+slow_share = 0.3  # Share scaled down to a slow speed (0: off)
+smallest = 0.05  # Commands smaller than this become stand still (m/s plus rad/s, 0: off)
+
+[rewards.slow_track_lin]
+weight = 1.5  # Hold the asked speed on average over a stride (0: off)
+
+[rewards.slow_track_ang]
+weight = 1.5  # Hold the asked turn on average over a stride (0: off)

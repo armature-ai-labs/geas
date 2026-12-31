@@ -6,6 +6,7 @@ use std::ffi::{c_char, CStr};
 use crate::bam::{BamCfg, M6Params};
 use crate::env::BatchEnv;
 use crate::task::{TaskCfg, TaskKind};
+use crate::task_file::TaskFile;
 
 pub struct Handle {
     env: BatchEnv,
@@ -41,7 +42,8 @@ pub extern "C" fn ae_create(
     )
 }
 
-/// Create an env for a task: "velocity", "standup" or "standup-roll". Returns null on error (stderr has why).
+/// Create an env for a task: a built-in name such as "velocity" or "standup", or the path of a task file
+/// (.toml, docs/task-files.md). Returns null on error (stderr has why).
 #[no_mangle]
 pub extern "C" fn ae_create_task(
     model_xml: *const c_char,
@@ -53,9 +55,12 @@ pub extern "C" fn ae_create_task(
     chunks_per_thread: u32,
     seed: u64,
 ) -> *mut Handle {
-    let Some(cfg) = TaskCfg::for_name(&cstr(task)) else {
-        eprintln!("geas_core: unknown task (use velocity, velocity-real, standup or standup-roll)");
-        return std::ptr::null_mut();
+    let cfg = match TaskFile::load(&cstr(task)) {
+        Ok(t) => t.cfg,
+        Err(e) => {
+            eprintln!("geas_core: {e}");
+            return std::ptr::null_mut();
+        }
     };
     create(
         model_xml,
@@ -67,6 +72,24 @@ pub extern "C" fn ae_create_task(
         chunks_per_thread,
         seed,
     )
+}
+
+/// What a task is, as JSON: name, title, kind ("walk" or "get-up"), iterations, last_stage, command
+/// ranges; or {"error": why}. Give the string back with `ae_string_free`.
+#[no_mangle]
+pub extern "C" fn ae_task_info(task: *const c_char) -> *mut c_char {
+    let v = match TaskFile::load(&cstr(task)) {
+        Ok(t) => t.info(),
+        Err(e) => serde_json::json!({ "error": e }),
+    };
+    std::ffi::CString::new(v.to_string()).unwrap_or_default().into_raw()
+}
+
+#[no_mangle]
+pub extern "C" fn ae_string_free(s: *mut c_char) {
+    if !s.is_null() {
+        drop(unsafe { std::ffi::CString::from_raw(s) });
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

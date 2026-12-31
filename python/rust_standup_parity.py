@@ -11,7 +11,8 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from armature_gym import ArmatureVecEnv  # noqa: E402
-from train import PARAMS, SCENES  # noqa: E402
+from geas_task import scene  # noqa: E402
+from train import PARAMS  # noqa: E402
 
 MODES = {"face_down": (1, 0, 0, 0), "face_up": (0, 1, 0, 0), "sitting": (0, 0, 1, 0), "standing": (0, 0, 0, 1)}
 ap = argparse.ArgumentParser()
@@ -23,7 +24,7 @@ ap.add_argument("--threads", type=int, default=0)
 ap.add_argument("--seed", type=int, default=0)
 a = ap.parse_args()
 torch.manual_seed(a.seed)
-env = ArmatureVecEnv(str(SCENES["standup"]), str(PARAMS[a.motor]), a.envs, motor=a.motor, task="standup", num_threads=a.threads, seed=a.seed + 7)
+env = ArmatureVecEnv(str(scene("standup")), str(PARAMS[a.motor]), a.envs, motor=a.motor, task="standup", num_threads=a.threads, seed=a.seed + 7)
 env.freeze_curriculum_at(0)
 if a.mode != "mix":
     env.set_ground_mix(MODES[a.mode])

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ports the microDuck tasks from microduck-replica's mjlab configuration (software/training,
 // Apache-2.0, by the microduck-replica authors). See NOTICE.
-//! Task config for `Mjlab-Velocity-Flat-MicroDuck-HD1910` (fanhao375/microduck-replica @ 034bb0c),
-//! resolved from the replica's actual mjlab config (mjlab 1.3.0) on 13 Dec 2026.
-//! Every number here comes from that dump; see docs/velocity-hd1910-spec.md.
+//! What a task is made of, and the facts about the microDuck that every task shares. The numbers of each
+//! task are in tasks/*.toml, read by `task_file`; see docs/task-files.md.
+
+use crate::task_file::{Curriculum, TaskFile};
 
 /// Joint name -> default (HOME_FRAME) position.
 pub const HOME: &[(&str, f64)] = &[
@@ -69,16 +70,6 @@ pub enum TaskKind {
     Velocity,
     /// `Mjlab-StandUp-Flat-MicroDuck`: get up from face down / face up / sitting, hold a stand.
     StandUp,
-}
-
-impl TaskKind {
-    pub fn by_name(s: &str) -> Option<Self> {
-        match s {
-            "velocity" | "walk" => Some(Self::Velocity),
-            "standup" | "stand-up" | "stand_up" => Some(Self::StandUp),
-            _ => None,
-        }
-    }
 }
 
 /// Stand-up trunk height targets (m), see docs/standup-spec.md.
@@ -159,54 +150,6 @@ pub struct StandUpCfg {
     pub joint_vel_max: f64,
 }
 
-impl Default for StandUpCfg {
-    fn default() -> Self {
-        Self {
-            ground_mix: [0.20, 0.00, 0.40, 0.40],
-            prone_z: (0.05, 0.09),
-            sit_z: (0.05, 0.09),
-            stand_z: (0.11, 0.12),
-            face_up_roll_max: std::f64::consts::FRAC_PI_2,
-            sit_joint_noise_std: 0.12,
-            sit_tilt_max: 10f64.to_radians(),
-            w_pose_legs: 2.0,
-            std_pose_legs: 0.5,
-            w_head_bias: 0.0,
-            head_bias_tau_s: 1.0,
-            w_pose_l1: 1.25,
-            w_height: 1.0,
-            std_height: 0.04,
-            w_height_sharp: 1.0,
-            std_height_sharp: 0.015,
-            w_height_l1: 7.5,
-            w_com_up: 0.75,
-            com_up_max_z: 0.125,
-            w_gentle: 0.005,
-            w_arrival: 0.0,
-            w_upright_lin: 1.5,
-            w_upright_sharp: 1.5,
-            std_upright_sharp: 0.3,
-            w_composite: 3.75,
-            composite_std: (0.04, 0.40, 0.40),
-            w_body_track: 0.0,
-            body_track_z_std: 0.01,
-            body_track_angle_std: 5f64.to_radians(),
-            w_torque_rate: 0.0,
-            gate_z: (0.09, 0.11),
-            gate_tilt_deg: (20.0, 45.0),
-            w_side: 0.0,
-            w_tuck: 0.0,
-            std_tuck: 0.5,
-            lying_cos: (0.3, 0.7),
-            lying_action_rate_scale: 1.0,
-            lying_pose_scale: 1.0,
-            shaping_progress: false,
-            shaping_gamma: 0.99,
-            w_joint_vel: 0.0,
-            joint_vel_max: 5.0,
-        }
-    }
-}
 
 #[derive(Clone, Debug)]
 pub struct TaskCfg {
@@ -289,183 +232,65 @@ pub struct TaskCfg {
     pub std_head_pose: f64,
     pub command_threshold: f64,
     pub fell_over_angle: f64,
+    /// Settings that change during training (`[curriculum]` in the task file).
+    pub curriculum: Option<Curriculum>,
 }
 
+const SU_ZERO: StandUpCfg = StandUpCfg {
+    ground_mix: [0.0; 4], prone_z: (0.0, 0.0), sit_z: (0.0, 0.0), stand_z: (0.0, 0.0), face_up_roll_max:
+    0.0, sit_joint_noise_std: 0.0, sit_tilt_max: 0.0, w_pose_legs: 0.0, std_pose_legs: 0.0, w_head_bias:
+    0.0, head_bias_tau_s: 0.0, w_pose_l1: 0.0, w_height: 0.0, std_height: 0.0, w_height_sharp: 0.0,
+    std_height_sharp: 0.0, w_height_l1: 0.0, w_com_up: 0.0, com_up_max_z: 0.0, w_gentle: 0.0, w_arrival:
+    0.0, w_upright_lin: 0.0, w_upright_sharp: 0.0, std_upright_sharp: 0.0, w_composite: 0.0, composite_std:
+    (0.0, 0.0, 0.0), w_body_track: 0.0, body_track_z_std: 0.0, body_track_angle_std: 0.0, w_torque_rate:
+    0.0, gate_z: (0.0, 0.0), gate_tilt_deg: (0.0, 0.0), w_side: 0.0, w_tuck: 0.0, std_tuck: 0.0, lying_cos:
+    (0.0, 0.0), lying_action_rate_scale: 0.0, lying_pose_scale: 0.0, shaping_progress: false, shaping_gamma:
+    0.0, w_joint_vel: 0.0, joint_vel_max: 0.0,
+};
+const ZERO: TaskCfg = TaskCfg {
+    kind: TaskKind::Velocity, su: SU_ZERO, body_zero_prob: 0.0, timestep: 0.0, decimation: 0, episode_ticks:
+    0, soft_limit_factor: 0.0, real_limits: false, lin_vel_x: (0.0, 0.0), lin_vel_y: (0.0, 0.0), ang_vel_z:
+    (0.0, 0.0), twist_resample_s: (0.0, 0.0), rel_standing: 0.0, rel_turn_in_place: 0.0, rel_forward: 0.0,
+    rel_slow: 0.0, slow_scale: 0.0, min_twist: 0.0, head_ranges: [(0.0, 0.0); 4], head_resample_s: (0.0,
+    0.0), body_ranges: [(0.0, 0.0); 6], body_resample_s: (0.0, 0.0), noise_ang_vel: 0.0, noise_gravity: 0.0,
+    noise_joint_pos: 0.0, noise_joint_vel: 0.0, imu_lag_update_period: 0, imu_misalign_max_deg: 0.0,
+    act_delay_lag: (0, 0), encoder_bias: 0.0, foot_friction: (0.0, 0.0), base_com_startup: [0.0; 3],
+    com_reset: 0.0, head_com_reset: 0.0, mass_inertia_alpha: (0.0, 0.0), friction_scale: (0.0, 0.0),
+    armature_scale: (0.0, 0.0), push_interval_s: (0.0, 0.0), push_vel: 0.0, reset_z: (0.0, 0.0),
+    w_track_lin: 0.0, std_track_lin: 0.0, w_track_ang: 0.0, std_track_ang: 0.0, w_slow_lin: 0.0,
+    std_slow_lin: 0.0, w_slow_ang: 0.0, std_slow_ang: 0.0, slow_track_tau: 0.0, w_upright: 0.0, std_upright:
+    0.0, w_pose: 0.0, walking_threshold: 0.0, w_body_ang_vel: 0.0, w_angmom: 0.0, w_dof_pos_limits: 0.0,
+    w_action_rate: 0.0, w_air_time: 0.0, air_time_range: (0.0, 0.0), w_foot_clearance: 0.0, w_foot_swing:
+    0.0, foot_target_height: 0.0, w_foot_slip: 0.0, w_self_collision: 0.0, w_head_pose: 0.0, std_head_pose:
+    0.0, command_threshold: 0.0, fell_over_angle: 0.0,
+    curriculum: None,
+};
+
 impl Default for TaskCfg {
+    /// Walking, the built-in task `velocity`.
     fn default() -> Self {
-        Self {
-            kind: TaskKind::Velocity,
-            su: StandUpCfg::default(),
-            body_zero_prob: 0.0,
-            timestep: 0.005,
-            decimation: 4,
-            episode_ticks: 1000,
-            soft_limit_factor: 0.9,
-            real_limits: false,
-            lin_vel_x: (-0.4, 0.4),
-            lin_vel_y: (-0.3, 0.3),
-            ang_vel_z: (-1.0, 1.0),
-            twist_resample_s: (3.0, 8.0),
-            rel_standing: 0.02,
-            rel_turn_in_place: 0.15,
-            rel_forward: 0.2,
-            rel_slow: 0.0,
-            slow_scale: 0.4,
-            min_twist: 0.0,
-            head_ranges: [(-0.05, 0.05), (-0.05, 0.05), (-0.07, 0.07), (-0.015, 0.015)],
-            head_resample_s: (2.0, 5.0),
-            body_ranges: [
-                (-0.005, 0.005),
-                (-0.005, 0.005),
-                (-0.005, 0.005),
-                (-0.05, 0.05),
-                (-0.05, 0.05),
-                (-0.05, 0.05),
-            ],
-            body_resample_s: (2.0, 5.0),
-            noise_ang_vel: 0.03,
-            noise_gravity: 0.01,
-            noise_joint_pos: 0.001,
-            noise_joint_vel: 0.25,
-            imu_lag_update_period: 64,
-            imu_misalign_max_deg: 6.0,
-            act_delay_lag: (3, 6),
-            encoder_bias: 0.015,
-            foot_friction: (0.7, 1.3),
-            // The replica config lists a +-2.5/2.5/3 cm "base_com" startup event, but its body list
-            // is empty, so it changes nothing in mjlab (checked 13 Dec 2026). Kept at zero to match.
-            base_com_startup: [0.0, 0.0, 0.0],
-            com_reset: 0.003,
-            head_com_reset: 0.003,
-            mass_inertia_alpha: (-0.02564664719377529, 0.024395082084716024),
-            friction_scale: (0.9, 1.1),
-            armature_scale: (0.9, 1.1),
-            push_interval_s: (3.0, 6.0),
-            push_vel: 0.3,
-            reset_z: (0.12, 0.13),
-            w_track_lin: 2.0,
-            std_track_lin: 0.1f64.sqrt(),
-            w_track_ang: 2.0,
-            std_track_ang: 0.5f64.sqrt(),
-            w_slow_lin: 0.0,
-            std_slow_lin: 0.1,
-            w_slow_ang: 0.0,
-            std_slow_ang: 0.25,
-            slow_track_tau: 0.4,
-            w_upright: 2.0,
-            std_upright: 0.05f64.sqrt(),
-            w_pose: 1.0,
-            walking_threshold: 0.01,
-            w_body_ang_vel: -0.05,
-            w_angmom: -0.02,
-            w_dof_pos_limits: -1.0,
-            w_action_rate: -0.1,
-            w_air_time: 3.0,
-            air_time_range: (0.125, 0.3),
-            w_foot_clearance: -2.0,
-            w_foot_swing: -0.25,
-            foot_target_height: 0.02,
-            w_foot_slip: -0.1,
-            w_self_collision: -1.0,
-            w_head_pose: 2.0,
-            std_head_pose: 0.5,
-            command_threshold: 0.01,
-            fell_over_angle: 1.2217304763960306,
-        }
+        Self::for_kind(TaskKind::Velocity)
     }
 }
 
 impl TaskCfg {
-    /// Task by name: "velocity", "standup" (replica task) or "standup-roll" (stand-up with the
-    /// roll-then-kneel shaping, see docs/standup-spec.md).
+    /// A built-in task by name, such as "velocity" or "standup"; see `task_file` for tasks in files.
     pub fn for_name(name: &str) -> Option<Self> {
-        match name {
-            "standup-roll" | "standup_roll" => Some(Self::standup_roll()),
-            "standup-roll2" | "standup_roll2" => Some(Self::standup_roll2()),
-            "standup-smooth" | "standup_smooth" => Some(Self::standup_smooth()),
-            "velocity-real" | "velocity_real" => Some(Self::velocity_real()),
-            _ => TaskKind::by_name(name).map(Self::for_kind),
-        }
-    }
-
-    /// Walking for the real duck: `velocity` with joint targets held inside the real limits, a second,
-    /// sharper tracking reward, and more practice at slow speeds and turning on the spot. With
-    /// `velocity` the policies ignore slow commands: asked to turn at 0.25 rad/s they turn at 0.01, and
-    /// sideways they reach a third of the asked speed (python/command_response.py, 26 Dec 2026). Same
-    /// observations and curriculum.
-    pub fn velocity_real() -> Self {
-        Self { real_limits: true, w_slow_lin: 1.5, w_slow_ang: 1.5, rel_turn_in_place: 0.25, rel_slow: 0.3, min_twist: 0.05, ..Self::default() }
-    }
-
-    /// Stand-up plus roll-then-kneel shaping. Same observations, resets and curriculum as `standup`.
-    pub fn standup_roll() -> Self {
-        let mut c = Self::standup();
-        c.su.w_side = 1.0;
-        c.su.w_tuck = 2.0;
-        c.su.lying_action_rate_scale = 0.25;
-        c.su.lying_pose_scale = 0.25;
-        c
-    }
-
-    /// v2 of the roll-then-kneel shaping: progress-only (potential-based) side and tuck rewards. v1
-    /// paid every tick spent on a side or tucked, and at iteration 1500 the XL330 learned to roll and
-    /// tuck and then rest there.
-    pub fn standup_roll2() -> Self {
-        let mut c = Self::standup_roll();
-        c.su.shaping_progress = true;
-        c.su.w_side = 2.0;
-        c.su.w_tuck = 2.0;
-        // Plain difference: resting anywhere earns exactly 0 from these terms. With 0.99 the standing
-        // robot (phi = 1) paid a steady ~2.5/s, a needless drag on the state we want.
-        c.su.shaping_gamma = 1.0;
-        c
-    }
-
-    /// v3 for real gears: v2 plus a joint speed limit, no action-rate discount while lying, and a
-    /// weaker push to rise fast. Target get-up time 1.5 to 3 s instead of 0.2 to 0.5 s.
-    pub fn standup_smooth() -> Self {
-        let mut c = Self::standup_roll2();
-        c.su.w_joint_vel = -0.02;
-        c.su.joint_vel_max = 5.0;
-        c.su.lying_action_rate_scale = 1.0;
-        c.su.w_com_up = 0.25;
-        c.su.w_gentle = 0.02;
-        c
+        TaskFile::builtin(name).map(|t| t.cfg)
     }
 
     pub fn for_kind(kind: TaskKind) -> Self {
-        match kind {
-            TaskKind::Velocity => Self::default(),
-            TaskKind::StandUp => Self::standup(),
-        }
+        let name = match kind {
+            TaskKind::Velocity => "velocity",
+            TaskKind::StandUp => "standup",
+        };
+        Self::for_name(name).expect("built-in task")
     }
 
-    /// `Mjlab-StandUp-Flat-MicroDuck`: built on mjlab's base velocity config, see docs/standup-spec.md.
-    pub fn standup() -> Self {
-        Self {
-            kind: TaskKind::StandUp,
-            episode_ticks: 300,
-            lin_vel_x: (-0.01, 0.01),
-            lin_vel_y: (-0.01, 0.01),
-            ang_vel_z: (-0.05, 0.05),
-            twist_resample_s: (6.0, 12.0),
-            rel_standing: 0.0,
-            rel_turn_in_place: 0.0,
-            rel_forward: 0.2,
-            body_zero_prob: 0.3,
-            push_vel: 0.0, // push curriculum starts at 0
-            w_track_lin: 0.0,
-            w_track_ang: 0.0,
-            w_upright: 0.0,
-            w_pose: 0.0,
-            w_air_time: 0.0,
-            w_foot_clearance: 0.0,
-            w_foot_swing: 0.0,
-            w_foot_slip: 0.0,
-            w_head_pose: 0.75,
-            std_head_pose: 0.5,
-            ..Self::default()
-        }
+    /// What a task file does not hold: the control rate, which the real robot shares. Everything else
+    /// is zero until a file sets it.
+    pub(crate) fn empty(kind: TaskKind) -> Self {
+        Self { kind, timestep: 0.005, decimation: 4, ..ZERO }
     }
 
     pub fn critic_dim(&self, nj: usize) -> usize {

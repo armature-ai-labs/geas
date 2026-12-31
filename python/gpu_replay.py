@@ -21,6 +21,7 @@ from pathlib import Path
 import numpy as np
 
 from armature_np import ArmatureNumpyEnv
+from geas_task import add_task_arg
 
 ROOT = Path(__file__).resolve().parents[1]
 RB = ROOT / "third_party/microduck-replica/software/training/src/mjlab_microduck/robot"
@@ -101,7 +102,7 @@ def main():
     ap.add_argument("--envs", type=int, default=1024)
     ap.add_argument("--ticks", type=int, default=3000)
     ap.add_argument("--seed", type=int, default=123)
-    ap.add_argument("--task", default="velocity", choices=["velocity", "velocity-real"])
+    add_task_arg(ap, walk_only=True, default="velocity")
     ap.add_argument("--motor", default="hd1910", choices=["hd1910", "xl330"])
     ap.add_argument("--which", default="both", choices=["both", "cpu", "gpu"])
     ap.add_argument("--body-dr", action="store_true", help="keep body mass / inertia / CoM randomisation on")
