@@ -3,9 +3,10 @@
 // Starts the local service (service/armature_service, bundled as a signed folder build) on a free port with a
 // secret token, shows its page in the main window, opens each microDuck's own Studio in its own window, and
 // stops hardware: one device at a time (each duck's E-STOP in its window), or all of it at once (Esc, the small
-// Stop all control and the menu): the E-STOP in every duck window plus torque off on every arm (through the service).
+// Stop all control and the menu): the E-STOP in every duck window plus a stop for every arm (through the service).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod arms;
 mod models;
 #[cfg(unix)]
 mod geas;
@@ -176,9 +177,11 @@ fn stop_duck(app: AppHandle, id: String) -> Result<serde_json::Value, String> {
 
 #[tauri::command]
 fn stop_all(app: AppHandle, source: Option<String>) -> Result<serde_json::Value, String> {
+    // Arms first, straight from here (the service is told after): each stops, comes down slowly and lets go.
+    let arms = app.state::<arms::Arms>().stop_all();
     let ducks = stop_duck_windows(&app);
     let svc = app.state::<Service>();
-    let body = serde_json::json!({ "source": source.unwrap_or_else(|| "button".into()), "duck": ducks });
+    let body = serde_json::json!({ "source": source.unwrap_or_else(|| "button".into()), "duck": ducks, "arms": arms });
     post_service(svc.port, &svc.token, "/api/estop", &body)
 }
 
@@ -271,11 +274,63 @@ fn stop_service(app: &AppHandle) {
     }
 }
 
+// ---------- SO-101 arms (arms.rs) ----------
+
+/// Look for arms on USB, then list every arm with its joints.
+#[tauri::command(async)]
+fn arms_scan(arms: tauri::State<arms::Arms>) -> serde_json::Value {
+    let found = arms.scan();
+    serde_json::json!({ "found": found, "arms": arms.list(), "latched": arms.latched() })
+}
+#[tauri::command]
+fn arms_list(arms: tauri::State<arms::Arms>) -> serde_json::Value {
+    serde_json::json!({ "arms": arms.list(), "latched": arms.latched() })
+}
+// These wait for the arm, so they run off the main thread: Stop all must never queue behind them.
+#[tauri::command(async)]
+fn arm_torque(arms: tauri::State<arms::Arms>, id: String, on: bool) -> Result<(), String> {
+    arms.torque(&id, on)
+}
+/// Stop one arm: it comes down slowly, then torque goes off. Again while it does: the power is cut.
+#[tauri::command(async)]
+fn arm_lower(arms: tauri::State<arms::Arms>, id: String) -> Result<String, String> {
+    arms.lower(&id)
+}
+/// Move one joint a few degrees and back; answers with what the encoders measured.
+#[tauri::command(async)]
+fn arm_nudge(arms: tauri::State<arms::Arms>, id: String, joint: usize, deg: f64) -> Result<serde_json::Value, String> {
+    arms.nudge(&id, joint, deg)
+}
+/// Swing these joints slowly and fit how each one really moves. About half a minute a joint.
+#[tauri::command(async)]
+fn arm_measure(arms: tauri::State<arms::Arms>, id: String, joints: Vec<usize>) -> Result<serde_json::Value, String> {
+    arms.measure(&id, joints).map(|f| serde_json::json!(f))
+}
+/// Calibration by hand: "start", "finish" or "cancel".
+#[tauri::command(async)]
+fn arm_calibrate(arms: tauri::State<arms::Arms>, id: String, step: String) -> Result<(), String> {
+    arms.calibrate(&id, &step)
+}
+#[tauri::command]
+fn arm_rename(arms: tauri::State<arms::Arms>, id: String, nickname: String) -> Result<(), String> {
+    arms.rename(&id, &nickname)
+}
+#[tauri::command]
+fn arm_role(arms: tauri::State<arms::Arms>, id: String, role: Option<String>) -> Result<(), String> {
+    arms.set_role(&id, role)
+}
+/// Stop all was reset in the app: arms may take torque again, when a button asks.
+#[tauri::command]
+fn arms_release(arms: tauri::State<arms::Arms>) {
+    arms.release()
+}
+
 /// The app's commands. Training, runs and serving (geas.rs) drive the geas CLI, which runs on macOS and Linux.
 #[cfg(unix)]
 fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         stop_all, stop_duck, open_ducks, open_duck, app_info, open_releases,
+        arms_scan, arms_list, arm_torque, arm_lower, arm_nudge, arm_measure, arm_calibrate, arm_rename, arm_role, arms_release,
         models::models_overview, models::models_route, models::models_key_set, models::models_key_clear,
         models::models_config_edit, models::models_config_check,
         geas::workspace_info, geas::set_workspace, geas::overview, geas::run_detail, geas::start_run, geas::stop_run, geas::export_duck, geas::evaluate, geas::log_tail, geas::system_info, geas::cloud_status, geas::cloud_gpus, geas::cloud_login, geas::reveal, geas::serve_models, geas::serve_env, geas::serve_hold, geas::serve_start, geas::serve_status, geas::serve_stop, geas::serve_sim
@@ -285,6 +340,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
 fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         stop_all, stop_duck, open_ducks, open_duck, app_info, open_releases,
+        arms_scan, arms_list, arm_torque, arm_lower, arm_nudge, arm_measure, arm_calibrate, arm_rename, arm_role, arms_release,
         models::models_overview, models::models_route, models::models_key_set, models::models_key_clear,
         models::models_config_edit, models::models_config_check
     ]
@@ -312,6 +368,8 @@ fn main() {
         .setup(|app| {
             #[cfg(unix)]
             geas::allow_runs(app.handle());
+            let data = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("geas"));
+            app.manage(arms::Arms::new(data));
             let stop = MenuItem::with_id(app, "stop-all", "Stop All Hardware", true, Some("CmdOrCtrl+."))?;
             let home = MenuItem::with_id(app, "home", "Home", true, Some("CmdOrCtrl+Shift+H"))?;
             let reload = MenuItem::with_id(app, "reload", "Reload", true, Some("CmdOrCtrl+R"))?;
@@ -373,6 +431,9 @@ fn main() {
         .expect("error while building Geas");
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
+            if let Some(a) = handle.try_state::<arms::Arms>() {
+                a.shutdown(); // every arm comes down, then torque off
+            }
             stop_service(handle);
         }
     });

@@ -42,7 +42,8 @@ Download button. Every change is listed in [CHANGELOG.md](CHANGELOG.md).
 ## Safety
 
 - **Each device has its own stop** on its card and page: the E-STOP for a microDuck (while its Studio is open in
-  the app) and torque off for an arm (it falls under its own weight, the Piper too).
+  the app) and Stop for an arm. A stopped SO-101 comes down slowly, then its torque goes off; a second stop on the
+  way down cuts the power at once, and it drops.
 - **Stop all** stops every connected device at once: Esc (unless a dialog is open), Cmd/Ctrl+. or Armature Studio ›
   Stop All Hardware, and a small "Stop all" in the top bar while two or more devices are connected. It stays on
   until you reset it, and nothing can move while it is on. With nothing connected there is nothing to stop, so it

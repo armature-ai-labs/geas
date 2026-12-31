@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-arms-release"
+description = "Enables the arms_release command without any pre-configured scope."
+commands.allow = ["arms_release"]
+
+[[permission]]
+identifier = "deny-arms-release"
+description = "Denies the arms_release command without any pre-configured scope."
+commands.deny = ["arms_release"]

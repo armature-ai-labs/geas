@@ -199,9 +199,11 @@ def make_app(data_dir, ui_dir, token=None, port=0, lan=False, updates=None, chan
             data = {}
         data = data if isinstance(data, dict) else {}
         extra = []
-        duck = data.get("duck")         # The app shell reports what it did in the duck windows
-        if isinstance(duck, list):
-            for r in duck[:16]:
+        # The app shell reports what it stopped itself: the duck windows and the SO-101 arms.
+        duck = (data.get("duck") if isinstance(data.get("duck"), list) else []) + \
+            (data.get("arms") if isinstance(data.get("arms"), list) else [])
+        if duck:
+            for r in duck[:32]:
                 if isinstance(r, dict):
                     extra.append({"device": str(r.get("id", "duck"))[:40], "name": str(r.get("name", "microDuck"))[:40],
                                   "ok": bool(r.get("ok")), "result": str(r.get("result", ""))[:200]})

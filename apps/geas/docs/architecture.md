@@ -16,7 +16,7 @@
   else's, the user chooses.
 - **Screens:** Preact + htm, no build step, the Armature palette and fonts. Every device gets Get started, Calibrate,
   Control, Debug, Logs. Arm pages are ported from SO101 Studio to Preact.
-- **Stopping:** each device has its own stop on its card and page (duck: E-STOP; arm: torque off, the Piper drops).
+- **Stopping:** each device has its own stop on its card and page (duck: E-STOP; arm: it comes down slowly, then torque off; a second stop cuts the power).
   Stop all (Esc, Cmd/Ctrl+., a quiet top-bar control shown with 2+ devices connected) stops every connected device
   at once and latches until reset. Nothing connected: nothing to stop, nothing latches.
 - **3D, from [lerobot_3d](https://github.com/SergioMOrozco/lerobot_3d)** (MIT): ported to Rust and checked against

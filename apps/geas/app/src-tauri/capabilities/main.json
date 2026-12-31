@@ -45,6 +45,16 @@
     "allow-serve-status",
     "allow-serve-stop",
     "allow-serve-sim",
-    "allow-serve-start"
+    "allow-serve-start",
+    "allow-arms-scan",
+    "allow-arms-list",
+    "allow-arm-lower",
+    "allow-arm-nudge",
+    "allow-arm-measure",
+    "allow-arm-calibrate",
+    "allow-arm-torque",
+    "allow-arm-rename",
+    "allow-arm-role",
+    "allow-arms-release"
   ]
 }
