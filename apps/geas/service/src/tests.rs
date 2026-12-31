@@ -4,6 +4,7 @@
 
 use super::*;
 use std::net::TcpStream;
+use tokio_tungstenite::tungstenite;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 const RELEASES: &str = r####"[
@@ -17,9 +18,9 @@ fn build(version: &str, tag: Option<&str>) -> Build {
     Build { version: version.into(), tag: tag.map(Into::into), ..Build::default() }
 }
 
-struct T {
-    s: Service,
-    dir: PathBuf,
+pub(crate) struct T {
+    pub(crate) s: Service,
+    pub(crate) dir: PathBuf,
 }
 impl Drop for T {
     fn drop(&mut self) {
@@ -27,7 +28,7 @@ impl Drop for T {
     }
 }
 
-fn service(change: impl FnOnce(&mut Options)) -> T {
+pub(crate) fn service(change: impl FnOnce(&mut Options)) -> T {
     static N: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!("geas-service-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let mut o = Options::new(dir.clone(), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui"), build(env!("CARGO_PKG_VERSION"), None));
@@ -39,7 +40,7 @@ fn service(change: impl FnOnce(&mut Options)) -> T {
 }
 
 impl T {
-    fn raw(&self, method: &str, path: &str, body: &str, extra: &str) -> (u16, String) {
+    pub(crate) fn raw(&self, method: &str, path: &str, body: &str, extra: &str) -> (u16, String) {
         let port = self.s.port();
         let host = if extra.contains("Host:") { String::new() } else { format!("Host: 127.0.0.1:{port}\r\n") };
         let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -50,11 +51,11 @@ impl T {
         let (head, body) = t.split_once("\r\n\r\n").unwrap();
         (head.split(' ').nth(1).unwrap().parse().unwrap(), body.to_string())
     }
-    fn call(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
+    pub(crate) fn call(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
         let (code, t) = self.raw(method, path, &if body.is_null() { String::new() } else { body.to_string() }, "");
         (code, serde_json::from_str(&t).unwrap_or(Value::Null))
     }
-    fn get(&self, path: &str) -> Value {
+    pub(crate) fn get(&self, path: &str) -> Value {
         let (code, v) = self.call("GET", path, Value::Null);
         assert_eq!(code, 200, "{path}: {v}");
         v
@@ -205,7 +206,8 @@ fn nothing_connected_does_not_latch() {
 
 #[test]
 fn stopping_works_after_a_panic_and_without_a_log_file() {
-    let t = service(|_| ());
+    // No release to report, so nothing writes to the log while its folder is deleted.
+    let t = service(|o| o.fetch = Arc::new(|| Ok("[]".into())));
     let s = t.s.clone();
     let _ = std::thread::spawn(move || {
         let _a = s.0.estop.lock().unwrap();

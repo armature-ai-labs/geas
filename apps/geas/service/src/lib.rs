@@ -9,6 +9,7 @@
 //!   website open in a browser cannot press buttons here.
 //! - The Host header must name this service, which stops DNS-rebinding tricks.
 
+mod computer;
 mod ducks;
 mod version;
 
@@ -43,7 +44,7 @@ pub type Probe = Arc<dyn Fn(&str, Duration) -> Value + Send + Sync>;
 pub type Fetch = Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
 
 pub struct Options {
-    /// Where the user's files are: ducks.json, settings.json, studio-log.jsonl.
+    /// Where the user's files are: ducks.json, duck-checks/, settings.json, studio-log.jsonl.
     pub data: PathBuf,
     /// The app's screens.
     pub ui: PathBuf,
@@ -53,6 +54,8 @@ pub struct Options {
     /// Let other computers watch (never control).
     pub lan: bool,
     pub build: Build,
+    /// Where a duck's Studio answers.
+    pub duck_port: u16,
     pub probe: Probe,
     pub fetch: Fetch,
 }
@@ -67,6 +70,7 @@ impl Options {
             token: None,
             lan: false,
             build,
+            duck_port: ducks::PORT,
             probe: Arc::new(ducks::probe),
             fetch: Arc::new(move || version::fetch_releases(&v)),
         }
@@ -94,6 +98,7 @@ struct Inner {
     log: Mutex<Log>,
     estop: Mutex<EStop>,
     ducks: Mutex<ducks::Ducks>,
+    checks: computer::Checks,
     check_updates: Mutex<bool>,
     update: Mutex<Option<Value>>,
     checking: tokio::sync::Mutex<()>,
@@ -164,6 +169,7 @@ pub fn start(o: Options) -> Result<Service, String> {
         log: Mutex::default(),
         estop: Mutex::default(),
         ducks: Mutex::new(ducks::Ducks::load(ducks::file(&o.data))),
+        checks: computer::Checks::new(o.data.join("duck-checks"), o.duck_port),
         check_updates: Mutex::new(settings.and_then(|v| v["check_updates"].as_bool()).unwrap_or(true)),
         update: Mutex::default(),
         checking: tokio::sync::Mutex::default(),
@@ -365,6 +371,9 @@ impl Service {
             .route("/api/ducks", post(duck_add))
             .route("/api/ducks/{id}", patch(duck_patch).delete(duck_delete))
             .route("/api/ducks/{id}/status", get(duck_status))
+            .route("/api/ducks/{id}/computer", get(duck_computer))
+            .route("/api/ducks/{id}/computer/check", post(duck_check_start))
+            .route("/api/ducks/{id}/computer/stop", post(duck_check_stop))
             .route("/api/estop", get(estop_get).post(estop_post))
             .route("/api/estop/reset", post(estop_reset))
             .route("/api/logs", get(logs).post(log_post))
@@ -572,6 +581,8 @@ async fn duck_delete(State(s): S, Param(id): Param<String>) -> Response {
         Err(e) => fail(BAD, &e),
         Ok(d) => {
             if let Some(d) = &d {
+                s.0.checks.stop(&id).await;
+                s.0.checks.forget(&id);
                 let name = d["nickname"].as_str().unwrap_or("microDuck");
                 s.log(&format!("Removed {name} ({})", d["host"].as_str().unwrap_or("")), "info", name, "studio");
             }
@@ -585,6 +596,32 @@ async fn duck_status(State(s): S, Param(id): Param<String>) -> Response {
     let Some(d) = lock(&s.0.ducks).get(&id).cloned() else { return no_duck() };
     let found = s.probe(d["host"].as_str().unwrap_or(""), Duration::from_millis(2500)).await;
     ok(json!({ "duck": d, "probe": found }))
+}
+
+/// How well this duck's own computer keeps up: the running check, if any, and the last one.
+async fn duck_computer(State(s): S, Param(id): Param<String>) -> Response {
+    let known = lock(&s.0.ducks).get(&id).is_some();
+    if known { ok(s.0.checks.view(&id)) } else { no_duck() }
+}
+
+async fn duck_check_start(State(s): S, Param(id): Param<String>, body: Bytes) -> Response {
+    let Some(d) = lock(&s.0.ducks).get(&id).cloned() else { return no_duck() };
+    let v = match object(&body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    match computer::start(&s, &d, v.get("minutes").unwrap_or(&json!(10))) {
+        Ok(()) => ok(json!({})),
+        Err(e) => fail(StatusCode::CONFLICT, &e),
+    }
+}
+
+async fn duck_check_stop(State(s): S, Param(id): Param<String>) -> Response {
+    let known = lock(&s.0.ducks).get(&id).is_some();
+    if !known {
+        return no_duck();
+    }
+    reply(StatusCode::OK, &json!({ "ok": s.0.checks.stop(&id).await }))
 }
 
 async fn estop_get(State(s): S) -> Response {

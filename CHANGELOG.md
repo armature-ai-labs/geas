@@ -8,6 +8,9 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 ## [Unreleased]
 
 ### Added
+- A duck's page has a Computer tab: whether the duck's own computer keeps up with its 50 steps a second,
+  its late steps, heat and heat slow-downs, over 1 or 10 minutes. It only reads what the duck's Studio
+  already sends to an open page. See docs/duck-computer.md. Tried with a simulated duck only so far.
 - Task files: what a robot learns is now a TOML file instead of Rust code. `geas new <name> --from <task>` makes
   a project, `geas tasks` lists, prints (every setting explained) and checks tasks, and `geas train` takes one
   by name, folder or file. Settings that change during training are in the file too. Every run keeps its whole
