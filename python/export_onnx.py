@@ -18,17 +18,18 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from armature_gym import ArmatureVecEnv  # noqa: E402
 from rsl_rl.runners import OnPolicyRunner  # noqa: E402
-from train import PARAMS, SCENES, train_cfg  # noqa: E402
+from geas_task import add_task_arg, scene, task_info  # noqa: E402
+from train import PARAMS, train_cfg  # noqa: E402
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--task", required=True, choices=["velocity", "velocity-real", "standup", "standup-roll", "standup-roll2", "standup-smooth"])
+    add_task_arg(ap, required=True)
     ap.add_argument("--motor", required=True, choices=["hd1910", "xl330"])
     ap.add_argument("--checkpoint", required=True)
     ap.add_argument("--onnx-file", required=True, type=Path)
     a = ap.parse_args()
-    env = ArmatureVecEnv(str(SCENES[a.task]), str(PARAMS[a.motor]), 1, motor=a.motor, task=a.task, num_threads=1)
+    env = ArmatureVecEnv(str(scene(a.task)), str(PARAMS[a.motor]), 1, motor=a.motor, task=a.task, num_threads=1)
     runner = OnPolicyRunner(env, train_cfg(0, 10**9), log_dir=None, device="cpu")
     runner.load(a.checkpoint, map_location="cpu")
     a.onnx_file.parent.mkdir(parents=True, exist_ok=True)
@@ -54,7 +55,7 @@ def main():
         torch_out = policy({"actor": torch.from_numpy(x)} if not isinstance(policy, torch.jit.ScriptModule) else torch.from_numpy(x))
         torch_out = torch_out.numpy() if hasattr(torch_out, "numpy") else np.asarray(torch_out)
     err = float(np.abs(onnx_out - torch_out).max())
-    meta = {"task": a.task, "motor": a.motor, "checkpoint": Path(a.checkpoint).name, "obs_dim": env.obs_dim,
+    meta = {"task": task_info(a.task)["name"], "motor": a.motor, "checkpoint": Path(a.checkpoint).name, "obs_dim": env.obs_dim,
             "action_dim": int(onnx_out.shape[1]), "control_hz": 50, "action": "joint position offset from HOME, scale 1",
             "input_name": inp.name, "input_shape": inp.shape, "max_abs_diff_vs_torch": err,
             "obs_normaliser": "inside the ONNX graph (rsl_rl MLPModel.as_onnx)"}

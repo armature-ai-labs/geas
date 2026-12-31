@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   service:
-    name: local service tests and folder build (${{ matrix.os }})
+    name: local service (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -22,29 +22,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     defaults:
       run:
-        working-directory: apps/geas
+        working-directory: apps/geas/service
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v5
-        if: runner.os != 'macOS'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
         with:
-          python-version: "3.12"
-      # On macOS, the same standalone Python the release uses, so CI catches signing-layout problems.
-      - uses: astral-sh/setup-uv@v6
-        if: runner.os == 'macOS'
-      - name: Standalone Python 3.12 (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          uv venv --seed --python 3.12 --python-preference only-managed "$RUNNER_TEMP/py"
-          echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
+          workspaces: apps/geas/service -> target
       - name: Tests
-        working-directory: apps/geas/service
-        run: |
-          python -m pip install --quiet -r requirements.txt
-          python -m unittest discover -s tests -v
-      - name: Folder build and smoke test
-        shell: bash
-        run: bash scripts/build_service.sh
+        run: cargo test --locked
+      - name: Smoke test
+        run: cargo run --locked -- --smoke-test
 
   core:
     name: app core (tests and parity with lerobot_3d)
@@ -88,9 +76,11 @@ jobs:
       - uses: actions/checkout@v5
       - run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libudev-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/geas/app/src-tauri -> target
       - run: cargo check --locked
+      - name: Smoke test (the app holds its service and screens)
+        run: cargo run --locked -- --smoke-test

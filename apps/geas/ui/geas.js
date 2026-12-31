@@ -16,9 +16,13 @@ const dur = (s) => {
   const m = Math.round(s / 60);
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 };
+// Names for runs from before Geas kept the task in the run folder.
 const TASK = { velocity: "Walk", standup: "Get up", "standup-roll": "Roll, then get up", "standup-roll2": "Roll, then kneel", "standup-smooth": "Get up, smooth" };
 const MOTOR = { hd1910: "HD-1910", xl330: "XL330" };
-const runTitle = (r) => `${MOTOR[r.motor] || r.motor || "?"} ${(TASK[r.task] || r.task || "run").toLowerCase()}${r.seed != null ? `, seed ${r.seed}` : ""}`;
+const taskTitle = (r) => r.task_title || TASK[r.task] || r.task || "run";
+const kindOf = (r) => r.task_kind || ((r.task || "").startsWith("standup") ? "get-up" : "walk");
+const lower1 = (s) => s.charAt(0).toLowerCase() + s.slice(1);
+const runTitle = (r) => `${MOTOR[r.motor] || r.motor || "?"} ${lower1(taskTitle(r))}${r.seed != null ? `, seed ${r.seed}` : ""}`;
 const where = (r) => (r.cloud ? `JarvisLabs ${r.cloud.gpu}` : r.physics === "gpu" ? "GPU" : "CPU");
 const learnerOf = (r) => (r.learner || r.learner_toml || (r.cloud ? "torch" : "mlx"));
 const dateOf = (r) => {
@@ -106,7 +110,7 @@ let runFilter = "all";
 async function viewRuns() {
   navOn("runs");
   const o = await call("overview");
-  const keep = (r) => runFilter === "all" || (runFilter === "walk" ? r.task === "velocity" : runFilter === "getup" ? (r.task || "").startsWith("standup") : r.physics === runFilter);
+  const keep = (r) => runFilter === "all" || (runFilter === "walk" ? kindOf(r) === "walk" : runFilter === "getup" ? kindOf(r) === "get-up" : r.physics === runFilter);
   const runs = o.runs.filter(keep);
   const f = (k, l) => `<button class="btn${runFilter === k ? " primary" : ""}" data-f="${k}" aria-pressed="${runFilter === k}">${l}</button>`;
   const rows = runs.map((r) => {
@@ -161,7 +165,7 @@ async function viewRun(name, keepScroll) {
     <div class="head"><div>
       <div class="kicker">Run · ${esc(dateOf(r))} · ${esc(r.status)}</div>
       <h1>${esc(runTitle(r))}</h1>
-      <div class="chips"><span class="chip">${esc(TASK[r.task] || r.task)} task</span><span class="chip">microDuck ${esc(MOTOR[r.motor] || r.motor)}</span>
+      <div class="chips"><span class="chip">${esc(taskTitle(r))}</span><span class="chip">microDuck ${esc(MOTOR[r.motor] || r.motor)}</span>
         <span class="chip">${esc(learnerOf(r).toUpperCase())} learner</span><span class="chip${r.physics === "gpu" ? " gpu" : ""}">${r.physics === "gpu" ? "Geas GPU physics" : "MuJoCo C physics"}</span>
         ${r.cloud ? `<span class="chip">JarvisLabs ${esc(r.cloud.gpu)}${r.cloud.spot ? " spot" : ""} · ${esc(r.cloud.state)}${r.cloud.instances && r.cloud.instances.length > 1 ? ` · ${r.cloud.instances.length} instances` : ""}${r.cloud.est_cost != null ? ` · about ${r.cloud.currency === "INR" ? "Rs " + n0(r.cloud.est_cost) : n2(r.cloud.est_cost) + " " + esc(r.cloud.currency)}` : ""}</span>` : ""}
         <span class="chip">${n0(r.envs)} robots</span></div></div>
@@ -273,12 +277,7 @@ const ROBOTS = [
   ["hd1910", "Armature Duck 2.0", "microDuck, Feetech HD-1910 servos", "14 joints · servo model 1910_m6"],
   ["xl330", "microDuck XL330", "microDuck, Dynamixel XL330 servos", "14 joints · servo model xl330_m6"],
 ];
-const SKILLS = [
-  ["velocity", "Follow speed and turn commands, head and body poses", 3000],
-  ["standup", "Rise from face down, face up or sitting", 15000],
-  ["standup-smooth", "Get up with joint-speed limits for real servos", 3000],
-  ["standup-roll2", "Roll onto the belly, kneel, then stand", 6000],
-];
+let tasks = [], tasksWhy = "";
 let pastRuns = [];
 function perIter() {
   // Seconds per iteration: the newest finished run with the same physics and task, scaled by robots.
@@ -289,6 +288,8 @@ function perIter() {
 async function viewNew() {
   navOn("new");
   try { pastRuns = (await call("overview")).runs; } catch (e) { pastRuns = []; }
+  try { tasks = await call("task_list"); tasksWhy = ""; } catch (e) { tasks = []; tasksWhy = String(e); }
+  const own = tasks.filter((t) => !t.builtin);
   if (form.where === "cloud") await loadCloud(false);
   const cloud = form.where === "cloud";
   const offer = cloud && cloudGpus ? cloudGpus.find((o) => o.gpu === form.gpu) : null;
@@ -302,7 +303,11 @@ async function viewNew() {
           ${ROBOTS.map(([k, t, s, m]) => card(form.motor === k, `data-motor="${k}"`, `<b>${t}</b><span class="sub">${s}</span><span class="meta">${m}</span>`)).join("")}
         </div></section>
         <section><h2 class="soft" style="font-weight:400">2 · Skill</h2><div style="display:flex;flex-direction:column;gap:8px">
-          ${SKILLS.map(([k, d, it]) => card(form.task === k, `data-task="${k}" data-iters="${it}"`, `<b>${TASK[k]}</b><span class="meta">${d} · ${n0(it)} iterations suggested</span>`)).join("")}
+          ${tasksWhy ? `<div class="empty">${esc(tasksWhy)}</div>` : ""}
+          ${own.concat(tasks.filter((t) => t.builtin)).map((t) => t.error
+            ? `<div class="panel" style="padding:12px"><b>This task file cannot be used</b><pre class="code" style="white-space:pre-wrap;word-break:break-word">${esc(t.error)}</pre></div>`
+            : card(form.task === t.name, `data-task="${esc(t.name)}" data-iters="${t.iterations}"`, `<b>${esc(t.title)}</b>${t.builtin ? "" : `<span class="sub">Your task · projects/${esc(t.name)}</span>`}<span class="meta">${esc(t.about)} · ${n0(t.iterations)} iterations suggested</span>${(t.warnings || []).map((w) => `<span class="meta" style="color:var(--warn)">${esc(w)}</span>`).join("")}`)).join("")}
+          <div class="small muted">Make your own in Terminal: <code>geas new my-walk --from velocity-real</code>, change projects/my-walk/task.toml, and it shows up here.</div>
         </div></section>
         <section style="display:flex;flex-direction:column;gap:12px"><h2 class="soft" style="font-weight:400;margin:0">3 · Where to train</h2>
           <div class="seg" role="radiogroup" aria-label="Where to train">
@@ -330,7 +335,7 @@ async function viewNew() {
           <div class="tile"><div class="k">Estimated time</div><div class="v">~${offer ? dur(offer.minutes * 60) : dur(est.s * form.iters)}</div></div>
           ${offer ? `<div class="tile"><div class="k">Estimated cost${form.spot ? " (spot)" : ""}</div><div class="v">~${rs(offer.currency, form.spot ? offer.spot_cost : offer.cost)}</div></div><div class="tile"><div class="k">At most (4 h)</div><div class="v">${rs(offer.currency, (form.spot ? offer.spot_price_per_hour : offer.price_per_hour) * 4)}</div></div>` : ""}</div>
         <div class="small muted">Estimate from ${esc(est.from)}.</div>`}
-        <pre class="code">geas train --task ${form.task} --motor ${form.motor} \\
+        <pre class="code">geas train --task ${esc(form.task)} --motor ${form.motor} \\
   ${cloud ? `--cloud jarvislabs --gpu ${esc(form.gpu)}${form.spot ? " --spot" : ""}` : `--physics ${form.physics} --learner mlx`} \\
   --envs ${form.envs} --iters ${form.iters} --seed ${form.seed}</pre>
         <div class="small muted">The run folder keeps geas.toml, so it repeats from the command line.</div>

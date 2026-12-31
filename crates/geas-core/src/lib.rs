@@ -8,3 +8,4 @@ pub mod policy;
 #[cfg(all(feature = "gpu", target_os = "macos"))]
 pub mod servo_gpu;
 pub mod task;
+pub mod task_file;

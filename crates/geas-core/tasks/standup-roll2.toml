@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# standup-roll pays for every tick on a side or tucked, and at iteration 1500 the XL330 learned to roll and
+# tuck and then rest there. progress_discount 1 makes resting worth exactly nothing; with 0.99, standing
+# paid a steady 2.5 per second.
+schema = 1
+name = "standup-roll2"
+title = "Roll, then kneel"
+about = "Getting up for weak servos, paid for progress only, so the robot does not rest halfway."
+base = "standup-roll"
+iterations = 6000
+
+[rewards.roll_to_side]
+weight = 2.0  # While lying: roll off the back (0: off)
+
+[lying]
+progress_only = true  # roll_to_side and tuck_to_kneel pay for progress, not for staying there
+progress_discount = 1.0  # Discount of that progress (1: resting earns exactly nothing)

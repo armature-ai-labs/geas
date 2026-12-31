@@ -23,12 +23,10 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from armature_gym import ROOT, ArmatureVecEnv  # noqa: E402
+from geas_task import add_task_arg, scene, task_info  # noqa: E402
 
 RB = ROOT / "third_party/microduck-replica/software/training/src/mjlab_microduck/robot"
 PARAMS = {"hd1910": RB / "hd1910/1910_m6.json", "xl330": ROOT / "params/xl330_m6.json"}
-# Walking uses the replica's walk model; stand-up needs the all-collisions model (scene.xml).
-SCENES = {"velocity": RB / "microduck/scene_walk.xml", "velocity-real": RB / "microduck/scene_walk.xml", "standup": RB / "microduck/scene.xml",
-          "standup-roll": RB / "microduck/scene.xml", "standup-roll2": RB / "microduck/scene.xml", "standup-smooth": RB / "microduck/scene.xml"}
 
 
 def train_cfg(seed: int, save_interval: int, learning_rate: float = 1.0e-3) -> dict:
@@ -75,7 +73,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--envs", type=int, default=4096)
     ap.add_argument("--motor", default="hd1910", choices=["hd1910", "xl330"])
-    ap.add_argument("--task", default="velocity", choices=["velocity", "velocity-real", "standup", "standup-roll", "standup-roll2", "standup-smooth"])
+    add_task_arg(ap, default="velocity")
     ap.add_argument("--iters", type=int, default=1000)
     ap.add_argument("--device", default="mps" if torch.backends.mps.is_available() else "cpu")
     ap.add_argument("--threads", type=int, default=0, help="env threads, 0 = all cores")
@@ -86,9 +84,9 @@ def main():
     ap.add_argument("--resume", default=None, help="checkpoint .pt to continue from")
     a = ap.parse_args()
 
-    log_dir = a.log_dir or str(ROOT / "runs" / f"{datetime.now():%Y-%m-%d_%H-%M-%S}_{a.task}_{a.motor}_{a.device}_{a.envs}")
+    log_dir = a.log_dir or str(ROOT / "runs" / f"{datetime.now():%Y-%m-%d_%H-%M-%S}_{task_info(a.task)['name']}_{a.motor}_{a.device}_{a.envs}")
     os.makedirs(log_dir, exist_ok=True)
-    env = LoggingEnv(str(SCENES[a.task]), str(PARAMS[a.motor]), a.envs, motor=a.motor, task=a.task,
+    env = LoggingEnv(str(scene(a.task)), str(PARAMS[a.motor]), a.envs, motor=a.motor, task=a.task,
                      num_threads=a.threads, device=a.device, seed=a.seed)
     cfg = train_cfg(a.seed, a.save_interval, a.lr)
     with open(os.path.join(log_dir, "train_cfg.json"), "w") as f:
@@ -98,7 +96,7 @@ def main():
     print(f"Logging experiment in directory: {os.path.abspath(log_dir)}", flush=True)
     if a.resume:
         runner.load(a.resume)
-    print(f"[armature] task={a.task} motor={a.motor} envs={a.envs} device={a.device} obs={env.obs_dim} critic={env.critic_dim} log_dir={log_dir}", flush=True)
+    print(f"[armature] task={task_info(a.task)['name']} motor={a.motor} envs={a.envs} device={a.device} obs={env.obs_dim} critic={env.critic_dim} log_dir={log_dir}", flush=True)
     t0 = time.time()
     runner.learn(num_learning_iterations=a.iters, init_at_random_ep_len=True)
     runner.save(os.path.join(log_dir, f"model_{runner.current_learning_iteration}.pt"))

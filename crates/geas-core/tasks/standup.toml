@@ -1,0 +1,235 @@
+# SPDX-License-Identifier: Apache-2.0
+# The numbers are Mjlab-StandUp-Flat-MicroDuck's, from fanhao375/microduck-replica at 034bb0c (Apache-2.0),
+# read from its resolved mjlab 1.3.0 config on 13 Dec 2026. See docs/standup-spec.md.
+schema = 1
+name = "standup"
+title = "Get up"
+about = "Rise from face down, face up or sitting, then stand."
+kind = "get-up"
+iterations = 15000
+
+[episode]
+length_s = 6.0  # Seconds before a robot starts over
+
+[limits]
+real_duck = false  # Hold joint targets inside the real duck's limits, and count the joint-limit penalty from there
+soft_fraction = 0.9  # Share of each joint's range that is free of the joint-limit penalty
+
+[start]
+# mix: changes during training, see [curriculum]. How often a robot starts face down, face up, sitting, standing (relative weights)
+lying_height = [0.05, 0.09]  # Trunk height when lying (m)
+sitting_height = [0.05, 0.09]  # Trunk height when sitting (m)
+standing_height = [0.11, 0.12]  # Trunk height when standing (m)
+face_up_roll_max = 1.5707963267948966  # Largest roll to either side when face up (rad)
+sitting_joint_noise = 0.12  # Random change to every joint when sitting (rad, standard deviation)
+sitting_tilt_max = 0.17453292519943295  # Largest lean when sitting or standing (rad)
+
+[commands]
+forward = [-0.01, 0.01]  # Forward speed asked for (m/s)
+sideways = [-0.01, 0.01]  # Sideways speed asked for, left is positive (m/s)
+turn = [-0.05, 0.05]  # Turning speed asked for, left is positive (rad/s)
+new_speed_every_s = [6.0, 12.0]  # Seconds between new speed commands
+stand_still_share = 0.0  # Share of speed commands that ask to stand still
+turn_on_spot_share = 0.0  # Share that ask to turn on the spot
+straight_share = 0.2  # Share that ask to walk straight forward
+slow_share = 0.0  # Share scaled down to a slow speed (0: off)
+slow_scale = 0.4  # What a slow command is scaled by
+smallest = 0.0  # Commands smaller than this become stand still (m/s plus rad/s, 0: off)
+# head: changes during training, see [curriculum]. Head pose asked for: neck pitch, head pitch, yaw, roll (rad)
+new_head_every_s = [2.0, 5.0]  # Seconds between new head poses
+# body: changes during training, see [curriculum]. Body pose asked for: x, y, z (m), roll, pitch, yaw (rad)
+new_body_every_s = [2.0, 5.0]  # Seconds between new body poses
+no_body_pose_share = 0.3  # Share of body poses that are plain upright
+
+[sensors]
+ang_vel_noise = 0.03  # Gyro noise (rad/s, either way)
+gravity_noise = 0.01  # Noise on the measured down direction
+joint_pos_noise = 0.001  # Joint position noise (rad)
+joint_vel_noise = 0.25  # Joint speed noise (rad/s)
+joint_zero_error = 0.015  # Error in each joint's zero, fixed per robot (rad)
+imu_mount_error_deg = 6.0  # Largest tilt of the IMU on its mount, fixed per robot (degrees)
+imu_delay_every_ticks = 64  # Control ticks between new draws of the IMU's delay
+action_delay = [3, 6]  # Delay before a joint target acts, in physics steps of 5 ms
+
+[randomise]
+foot_friction = [0.7, 1.3]  # Grip of the feet (friction coefficient)
+# trunk_com: changes during training, see [curriculum]. Shift of the trunk's centre of mass (m, either way)
+# head_com: changes during training, see [curriculum]. Shift of the head's centre of mass (m, either way)
+trunk_mass_log = [-0.02564664719377529, 0.024395082084716024]  # Trunk mass and inertia: mass times exp(2 x this)
+servo_friction = [0.9, 1.1]  # Servo friction, times the servo model's
+servo_inertia = [0.9, 1.1]  # Rotor inertia, times the servo model's
+push_every_s = [3.0, 6.0]  # Seconds between pushes
+# push_speed: changes during training, see [curriculum]. Speed a push adds (m/s, either way, forward and sideways)
+
+[rewards.body_ang_vel]
+weight = -0.05  # Rolling and pitching of the trunk
+
+[rewards.dof_pos_limits]
+weight = -1.0  # Joints close to their limits
+
+[rewards.pose_stand_legs]
+weight = 2.0  # Legs in the standing pose
+std = 0.5  # Joint error at which this fades (rad)
+
+[rewards.head_pose_tracking]
+weight = 0.75  # Hold the asked head pose
+std = 0.5  # Head joint error at which this fades (rad)
+
+[rewards.head_pose_bias]
+# weight: changes during training, see [curriculum]. Lasting head pose error, once upright (counted as a penalty)
+over_s = 1.0  # Seconds the error is averaged over
+
+[rewards.pose_stand_l1]
+weight = 1.25  # Distance of the legs from the standing pose (counted as a penalty)
+
+[rewards.height_stand]
+weight = 1.0  # Trunk at standing height
+std = 0.04  # Height error at which this fades (m)
+
+[rewards.height_stand_sharp]
+# weight: changes during training, see [curriculum]. Trunk exactly at standing height
+std = 0.015  # Height error at which this fades (m)
+
+[rewards.height_stand_l1]
+weight = 7.5  # Distance from standing height (counted as a penalty)
+
+[rewards.com_upward_velocity]
+weight = 0.75  # Moving up
+below = 0.125  # Only below this trunk height (m)
+
+[rewards.gentle_rise]
+weight = 0.005  # Jerky up and down movement (counted as a penalty)
+
+[rewards.arrival_damping]
+# weight: changes during training, see [curriculum]. Wobbling once upright
+
+[rewards.upright_linear]
+weight = 1.5  # Trunk upright, from any lean
+
+[rewards.upright_sharp]
+# weight: changes during training, see [curriculum]. Trunk exactly upright, once risen
+std = 0.3  # Lean at which this fades (rad)
+
+[rewards.standing_composite]
+# weight: changes during training, see [curriculum]. Height, lean and legs all right at once
+std = [0.04, 0.4, 0.4]  # Errors at which this fades: height (m), lean (rad), legs (rad)
+
+[rewards.body_pose_tracking]
+# weight: changes during training, see [curriculum]. Hold the asked body height, roll and pitch
+height_std = 0.01  # Height error at which this fades (m)
+angle_std = 0.08726646259971647  # Roll or pitch error at which this fades (rad)
+
+[rewards.action_rate_l2]
+# weight: changes during training, see [curriculum]. Sudden changes of the joint targets
+
+[rewards.joint_torque_rate_l2]
+# weight: changes during training, see [curriculum]. Sudden changes of the joint torques
+
+[rewards.angular_momentum]
+weight = -0.02  # Swinging the whole body
+
+[rewards.self_collisions]
+weight = -1.0  # The robot touching itself
+
+[rewards.roll_to_side]
+weight = 0.0  # While lying: roll off the back (0: off)
+
+[rewards.tuck_to_kneel]
+weight = 0.0  # While lying: fold the legs under the body (0: off)
+std = 0.5  # Joint error at which this fades (rad)
+
+[rewards.joint_speed_limit]
+weight = 0.0  # Leg joints faster than the limit (0: off)
+above = 5.0  # The speed limit (rad/s)
+
+[upright_gate]
+height = [0.09, 0.11]  # Trunk heights between which 'once upright' fades in (m)
+tilt_deg = [20.0, 45.0]  # Leans between which it fades out (degrees)
+
+[lying]
+cos_tilt = [0.3, 0.7]  # 'Lying' is full below the first cosine of the lean and gone above the second
+action_rate_scale = 1.0  # What action_rate_l2 is multiplied by while lying
+pose_scale = 1.0  # What the two leg pose terms are multiplied by while lying
+progress_only = false  # roll_to_side and tuck_to_kneel pay for progress, not for staying there
+progress_discount = 0.99  # Discount of that progress (1: resting earns exactly nothing)
+
+# Settings that change during training: [from this iteration, value]
+[curriculum]
+"start.mix" = [
+  [0, [0.2, 0.0, 0.4, 0.4]],
+  [600, [0.35, 0.1, 0.3, 0.25]],
+  [1500, [0.3, 0.25, 0.25, 0.2]],
+  [2500, [0.3, 0.35, 0.2, 0.15]],
+]
+"commands.head" = [
+  [0, [[-0.05, 0.05], [-0.05, 0.05], [-0.07, 0.07], [-0.015, 0.015]]],
+  [500, [[-0.17, 0.17], [-0.17, 0.17], [-0.21, 0.21], [-0.047, 0.047]]],
+  [1000, [[-0.39, 0.39], [-0.39, 0.39], [-0.49, 0.49], [-0.11, 0.11]]],
+  [1500, [[-0.72, 0.72], [-0.72, 0.72], [-0.91, 0.91], [-0.2, 0.2]]],
+  [2000, [[-1.1, 1.1], [-1.1, 1.1], [-1.4, 1.4], [-0.31, 0.31]]],
+]
+"commands.body" = [
+  [0, [[-0.005, 0.005], [-0.005, 0.005], [-0.005, 0.005], [-0.05, 0.05], [-0.05, 0.05], [-0.05, 0.05]]],
+  [2500, [[-0.005, 0.005], [-0.005, 0.005], [-0.01, 0.005], [-0.13962634015954636, 0.13962634015954636], [-0.13962634015954636, 0.13962634015954636], [-0.05, 0.05]]],
+  [3000, [[-0.005, 0.005], [-0.005, 0.005], [-0.018, 0.008], [-0.20943951023931956, 0.20943951023931956], [-0.20943951023931956, 0.20943951023931956], [-0.05, 0.05]]],
+  [4000, [[-0.005, 0.005], [-0.005, 0.005], [-0.04, 0.03], [-0.2617993877991494, 0.2617993877991494], [-0.2617993877991494, 0.2617993877991494], [-0.05, 0.05]]],
+]
+"randomise.trunk_com" = [
+  [0, 0.003],
+  [500, 0.005],
+  [1000, 0.01],
+  [1500, 0.015],
+]
+"randomise.head_com" = [
+  [0, 0.003],
+  [500, 0.005],
+  [1000, 0.01],
+]
+"randomise.push_speed" = [
+  [0, 0.0],
+  [500, 0.08],
+  [1000, 0.3],
+]
+"rewards.head_pose_bias.weight" = [
+  [0, 0.0],
+  [3000, 0.5],
+  [4000, 1.5],
+]
+"rewards.height_stand_sharp.weight" = [
+  [0, 1.0],
+  [3000, 0.5],
+  [4000, 0.2],
+]
+"rewards.arrival_damping.weight" = [
+  [0, 0.0],
+  [3000, -0.025],
+  [4000, -0.05],
+]
+"rewards.upright_sharp.weight" = [
+  [0, 1.5],
+  [3000, 1.0],
+  [4000, 0.5],
+]
+"rewards.standing_composite.weight" = [
+  [0, 3.75],
+  [3000, 2.5],
+  [4000, 1.5],
+]
+"rewards.body_pose_tracking.weight" = [
+  [0, 0.0],
+  [2500, 1.5],
+  [3000, 3.0],
+  [4000, 4.0],
+]
+"rewards.action_rate_l2.weight" = [
+  [0, -0.1],
+  [500, -0.2],
+  [750, -0.4],
+  [1000, -0.6],
+  [1250, -0.8],
+  [1500, -1.0],
+]
+"rewards.joint_torque_rate_l2.weight" = [
+  [0, 0.0],
+  [3000, -0.001],
+]

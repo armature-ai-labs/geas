@@ -37,11 +37,10 @@ from mlx.utils import tree_flatten, tree_map, tree_unflatten
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from armature_np import ROOT, ArmatureNumpyEnv  # noqa: E402
+from geas_task import add_task_arg, scene, task_info  # noqa: E402
 
 RB = ROOT / "third_party/microduck-replica/software/training/src/mjlab_microduck/robot"
 PARAMS = {"hd1910": RB / "hd1910/1910_m6.json", "xl330": ROOT / "params/xl330_m6.json"}
-SCENES = {"velocity": RB / "microduck/scene_walk.xml", "velocity-real": RB / "microduck/scene_walk.xml", "standup": RB / "microduck/scene.xml",
-          "standup-roll": RB / "microduck/scene.xml", "standup-roll2": RB / "microduck/scene.xml", "standup-smooth": RB / "microduck/scene.xml"}
 
 HIDDEN = (512, 256, 128)
 
@@ -377,7 +376,7 @@ class _Both(nn.Module):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--task", default="velocity", choices=["velocity", "velocity-real", "standup", "standup-roll", "standup-roll2", "standup-smooth"])
+    add_task_arg(ap, default="velocity")
     ap.add_argument("--motor", default="hd1910", choices=["hd1910", "xl330"])
     ap.add_argument("--envs", type=int, default=4096)
     ap.add_argument("--iters", type=int, default=1000)
@@ -409,9 +408,9 @@ def main():
     lead = DIST.rank == 0
     mx.random.seed(a.seed)  # same seed on every Mac: identical initial weights
     np.random.seed(a.seed + 1000 * DIST.rank)
-    log_dir = Path(a.log_dir or ROOT / "runs" / f"{datetime.now():%Y-%m-%d_%H-%M-%S}_mlx_{a.task}_{a.motor}_{a.envs}")
+    log_dir = Path(a.log_dir or ROOT / "runs" / f"{datetime.now():%Y-%m-%d_%H-%M-%S}_mlx_{task_info(a.task)['name']}_{a.motor}_{a.envs}")
     log_dir.mkdir(parents=True, exist_ok=True)
-    env = ArmatureNumpyEnv(str(SCENES[a.task]), str(PARAMS[a.motor]), a.envs, motor=a.motor, task=a.task,
+    env = ArmatureNumpyEnv(str(scene(a.task)), str(PARAMS[a.motor]), a.envs, motor=a.motor, task=a.task,
                            num_threads=a.threads, seed=a.seed + 1000 * DIST.rank)  # different robots per Mac
     if a.physics == "gpu":
         env.enable_gpu()
@@ -455,7 +454,7 @@ def main():
             {"args": vars(a), "learner": "mlx", "mlx": mx.__version__, "ranks": DIST.size,
              "sync": a.sync if DIST.on else None, "device": str(mx.default_device()), "obs_dim": env.obs_dim,
              "critic_dim": env.critic_dim, "minibatches": minibatches, "curriculum_ticks_per_iteration": curriculum_tick(1)}, indent=1))
-    print(f"[armature-mlx] task={a.task} motor={a.motor} envs={a.envs} device={mx.default_device()} "
+    print(f"[armature-mlx] task={task_info(a.task)['name']} motor={a.motor} envs={a.envs} device={mx.default_device()} "
           f"obs={env.obs_dim} critic={env.critic_dim}"
           + (f" rank {DIST.rank}/{DIST.size} sync={a.sync} (robots in total {a.envs * DIST.size})" if DIST.on else ""),
           flush=True)

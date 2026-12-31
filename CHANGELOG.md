@@ -11,6 +11,20 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 - A duck's page has a Computer tab: whether the duck's own computer keeps up with its 50 steps a second,
   its late steps, heat and heat slow-downs, over 1 or 10 minutes. It only reads what the duck's Studio
   already sends to an open page. See docs/duck-computer.md. Tried with a simulated duck only so far.
+- Task files: what a robot learns is now a TOML file instead of Rust code. `geas new <name> --from <task>` makes
+  a project, `geas tasks` lists, prints (every setting explained) and checks tasks, and `geas train` takes one
+  by name, folder or file. Settings that change during training are in the file too. Every run keeps its whole
+  task. The app's Train screen lists your own tasks. The six built-in tasks give the same results as before, to
+  the bit. See docs/task-files.md.
+- SO-101 arms in the app: found on USB, read 50 times a second, stopped by Stop all, and calibrated by
+  moving each joint by hand from end to end. The calibration is kept with the arm on this computer and
+  nothing is written to the servos. An arm that is not calibrated does not move; one that is stays inside
+  its measured range and its profile's speed, and stops where it is when a joint is blocked. A
+  stopped arm comes down slowly under its own weight before torque goes off, instead of dropping; a
+  second stop cuts the power at once. See docs/so101-arm.md. Tried on simulated arms only so far.
+- Measure an SO-101: each joint swings slowly, and Geas fits how its servo sticks, lags and sags and says
+  how much closer to the real joint that is than a perfect servo. `geas_robot::servo` has the fit and a
+  simulated joint that uses it.
 - Task `velocity-real` (configs/hd1910-walk-real.toml): walking with joint targets held inside the real
   duck's limits and a reward that makes slow commands count. Trained on from the 16,384-robot policy it
   reaches 96% of the asked forward speed (was 65%), 81% turning on the spot (63%) and 63% sideways
@@ -39,6 +53,9 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   `CLA` check passing, with no bypass. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Changed
+- The app's local service is now Rust and part of the app itself, instead of a second program in Python. Same
+  screens, same saved devices, settings and log. It ends with the app, also when the app is forced to close (the
+  Python one kept running). The Models page and Stop all no longer go over HTTP inside the app.
 - The simulated duck in `geas mcp` holds its joint targets inside the same limits as the real one.
 - CPU and GPU replays with the same seed are now pairable: a fixed command delay no longer draws
   from the env's random stream (`ae_set_fixed_act_delay`, `ae_reseed`). Training, which uses a

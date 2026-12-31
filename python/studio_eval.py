@@ -28,14 +28,15 @@ import torch  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from armature_gym import ArmatureVecEnv  # noqa: E402
 from eval_policy import load_policy  # noqa: E402
-from train import PARAMS, SCENES  # noqa: E402
+from geas_task import add_task_arg, is_walk, scene, task_info  # noqa: E402
+from train import PARAMS  # noqa: E402
 
 FPS = 50
 POSES = {"face_down": (1, 0, 0, 0), "face_up": (0, 1, 0, 0), "sitting": (0, 0, 1, 0), "standing": (0, 0, 0, 1)}
 
 
 def metrics(task, motor, ckpt, envs, replica):
-    if task.startswith("standup"):
+    if not is_walk(task):
         import eval_standup as ev
 
         out = {"rust_env": ev.eval_rust(ckpt, envs, motor)}
@@ -64,10 +65,10 @@ def replay(task, motor, ckpt, path, width, height, seconds):
     import imageio.v2 as imageio
     import mujoco
 
-    scene = str(SCENES[task])
-    env = ArmatureVecEnv(scene, str(PARAMS[motor]), 1, motor=motor, task=task, num_threads=1, seed=7)
+    xml = str(scene(task))
+    env = ArmatureVecEnv(xml, str(PARAMS[motor]), 1, motor=motor, task=task, num_threads=1, seed=7)
     policy = load_policy(ckpt, env)
-    m = mujoco.MjModel.from_xml_path(scene)
+    m = mujoco.MjModel.from_xml_path(xml)
     m.vis.global_.offwidth = max(m.vis.global_.offwidth, width)
     m.vis.global_.offheight = max(m.vis.global_.offheight, height)
     d = mujoco.MjData(m)
@@ -88,8 +89,8 @@ def replay(task, motor, ckpt, path, width, height, seconds):
         frames += 1
 
     with torch.inference_mode():
-        if task.startswith("standup"):
-            env.freeze_curriculum_at(4000 * 24 + 1)
+        if not is_walk(task):
+            env.freeze_curriculum_at(10**12)
             for mix in POSES.values():
                 env.set_ground_mix(mix)
                 obs, _ = env.reset()
@@ -110,7 +111,7 @@ def replay(task, motor, ckpt, path, width, height, seconds):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--task", required=True, choices=["velocity", "velocity-real", "standup", "standup-roll", "standup-roll2", "standup-smooth"])
+    add_task_arg(ap, required=True)
     ap.add_argument("--motor", required=True, choices=["hd1910", "xl330"])
     ap.add_argument("--checkpoint", required=True)
     ap.add_argument("--output-dir", required=True, type=Path)
@@ -126,7 +127,7 @@ def main():
     print(json.dumps({"metrics_s": round(time.time() - t, 1)}), flush=True)
     t = time.time()
     frames = replay(a.task, a.motor, a.checkpoint, str(a.output_dir / "replay.mp4"), a.width, a.height, a.seconds)
-    summary.update(task=a.task, motor=a.motor, checkpoint=Path(a.checkpoint).name, demo=False,
+    summary.update(task=task_info(a.task)["name"], motor=a.motor, checkpoint=Path(a.checkpoint).name, demo=False,
                    replay={"file": "replay.mp4", "frames": frames, "fps": FPS, "render_s": round(time.time() - t, 1),
                            "sim": "armature-sim Rust env, rendered with MuJoCo"})
     (a.output_dir / "evaluation.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")

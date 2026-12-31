@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+schema = 1
+name = "standup-roll"
+title = "Roll, then get up"
+about = "Getting up for weak servos: rewards for rolling off the back and folding the legs."
+base = "standup"
+iterations = 6000
+
+[rewards.roll_to_side]
+weight = 1.0  # While lying: roll off the back (0: off)
+
+[rewards.tuck_to_kneel]
+weight = 2.0  # While lying: fold the legs under the body (0: off)
+
+[lying]
+action_rate_scale = 0.25  # What action_rate_l2 is multiplied by while lying
+pose_scale = 0.25  # What the two leg pose terms are multiplied by while lying

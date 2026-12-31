@@ -7,8 +7,8 @@
 - **Rust for everything real-time:** cameras, the 3D pipeline, arm drivers (Feetech, Piper CAN), the teleop loop
   and stopping live in the Rust core (`core/`, `armature-core`). Python stays only as optional helpers, started when
   their feature is used: SAM2 masking, writing LeRobot datasets in LeRobot's exact format, ROS 2 for the YAM. The
-  local service is Python today (device list, nicknames, stop latch, log, update check) and moves to Rust with the
-  same HTTP API, so the screens don't change.
+  local service (device list, nicknames, stop latch, log, update check) is Rust too since 31 Dec 2026 and runs
+  inside the app, so it ends when the app does, also when the app is forced to close.
 - **microDuck:** its Studio keeps running on the duck and keeps working in a browser. The app opens it in its own
   window; while it is open, the app can press its E-STOP.
 - **Arms:** several at once, also of the same type, one worker per device. Every arm gets a nickname, tied to its USB
@@ -16,7 +16,7 @@
   else's, the user chooses.
 - **Screens:** Preact + htm, no build step, the Armature palette and fonts. Every device gets Get started, Calibrate,
   Control, Debug, Logs. Arm pages are ported from SO101 Studio to Preact.
-- **Stopping:** each device has its own stop on its card and page (duck: E-STOP; arm: torque off, the Piper drops).
+- **Stopping:** each device has its own stop on its card and page (duck: E-STOP; arm: it comes down slowly, then torque off; a second stop cuts the power).
   Stop all (Esc, Cmd/Ctrl+., a quiet top-bar control shown with 2+ devices connected) stops every connected device
   at once and latches until reset. Nothing connected: nothing to stop, nothing latches.
 - **3D, from [lerobot_3d](https://github.com/SergioMOrozco/lerobot_3d)** (MIT): ported to Rust and checked against
@@ -57,7 +57,7 @@
   3. Recording LeRobot datasets with depth, camera poses and per-link clouds, and trimming.
   4. YAM teleop: keyboard and drag-handle control with IK and the safety limits.
 - **App**
-  - The local service in Rust; chat in the app; the duck's pages inside the main window; a debug bundle.
+  - Chat in the app; the duck's pages inside the main window; a debug bundle.
   - Models: connect to a remote Commutator; route the chat and the arm policies through it once it calls models.
   - Optional sign-in.
 

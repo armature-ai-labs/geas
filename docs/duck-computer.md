@@ -44,4 +44,6 @@ These limits are our own starting points. No duck in the field has been used to 
 - Memory use, for the same reason.
 - Anything on a duck whose Studio has a password: Geas does not sign in to ducks.
 
+Stopping a check early keeps what it read. Quitting Geas during one does not.
+
 The last result for each duck is kept on this computer, in the app's data folder under `duck-checks/`.

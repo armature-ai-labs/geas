@@ -42,7 +42,8 @@ Download button. Every change is listed in [CHANGELOG.md](CHANGELOG.md).
 ## Safety
 
 - **Each device has its own stop** on its card and page: the E-STOP for a microDuck (while its Studio is open in
-  the app) and torque off for an arm (it falls under its own weight, the Piper too).
+  the app) and Stop for an arm. A stopped SO-101 comes down slowly, then its torque goes off; a second stop on the
+  way down cuts the power at once, and it drops.
 - **Stop all** stops every connected device at once: Esc (unless a dialog is open), Cmd/Ctrl+. or Armature Studio ›
   Stop All Hardware, and a small "Stop all" in the top bar while two or more devices are connected. It stays on
   until you reset it, and nothing can move while it is on. With nothing connected there is nothing to stop, so it
@@ -59,7 +60,7 @@ Armature Studio (Tauri app)
 │                                                            ├── models: Commutator's router (library)
 │                                                            └── 3D: depth fusion, robot kinematics (from lerobot_3d)
 ├── main window ── http://127.0.0.1:<port>/ ── local service: device list, nicknames, stop-all latch, one log,
-│                                              update check (Python today, moving to Rust)
+│                                              update check (inside the app)
 └── one window per microDuck ── http://<duck>:8000/   (the duck's own Studio: setup, IMU, gamepad, chat)
 ```
 
@@ -68,7 +69,8 @@ Armature Studio (Tauri app)
 - `core/`: the Rust core (`armature-core`, [its README](core/README.md)): model routing with Commutator, and the
   3D pipeline and robot kinematics ported from [lerobot_3d](https://github.com/SergioMOrozco/lerobot_3d), checked
   against lerobot_3d's own results. Real-time work (cameras, arm drivers, teleop) goes here.
-- `service/`: the local service (`python -m armature_service`), bundled as a signed folder build.
+- `service/`: the local service (Rust, `geas-service`), a library that runs inside the app: the device list, the
+  stop-all latch, one log, the update check, and who may send commands.
 - `ui/`: the app's screens (Preact + htm, no build step), served by the local service.
 - The microDuck's Studio lives in [Armature-Duck-2.0](https://github.com/armature-ai-labs/Armature-Duck-2.0)
   (`software/studio`) and runs on the duck. It works in a browser too.
@@ -77,17 +79,16 @@ Armature Studio (Tauri app)
 
 ```bash
 # The service and the screens, in your browser (no Models page there: it needs the desktop app):
-cd service && pip install -r requirements.txt && python -m armature_service --port 8770 --open
+cd service && cargo run -- --port 8770
 
-# The desktop app (starts the service from source):
+# The desktop app:
 cd app && npm ci --include=dev && npx tauri dev
 
 # Tests
-cd service && python -m unittest discover -s tests     # local service
+cd service && cargo test                               # local service
 cd core && cargo test --release                         # Rust core, with parity against lerobot_3d
 cd app/src-tauri && cargo test                          # desktop shell
 python3 scripts/version.py                              # the version agrees in every file
-bash scripts/build_service.sh                           # folder build + smoke test
 
 # Try model routing from the command line
 cd core && cargo run --example route -- "pick up the red cup" so101
@@ -95,15 +96,10 @@ cd core && cargo run --example route -- "pick up the red cup" so101
 
 If `npm ci` installs nothing, your shell has `NODE_ENV=production`; `--include=dev` gets the Tauri CLI anyway.
 
-On macOS, build the service with a standalone Python, not a framework one (python.org, Homebrew, setup-python):
-the app bundle copies the service without its symlinks, and Apple rejects the copied framework files.
-`uv venv --seed --python 3.12 --python-preference only-managed .venv && source .venv/bin/activate` does it;
-`build_service.sh` stops with an error if the folder has symlinks.
-
 ## Releasing
 
 Versions are semantic, `MAJOR.MINOR.PATCH`: a plain version (`0.3.0`) is published as a normal release and becomes
-the latest; one with a suffix (`0.3.0-beta.1`) as a pre-release. The version lives in seven files, which
+the latest; one with a suffix (`0.3.0-beta.1`) as a pre-release. The version lives in several files, which
 `scripts/version.py` keeps in step (CI fails if they differ):
 
 1. While working, add each change under **Unreleased** in `CHANGELOG.md` (Added, Changed, Fixed).
