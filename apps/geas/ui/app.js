@@ -1,5 +1,5 @@
 // Geas: one app to set up, teach, run and connect robots (built from Armature Studio). Preact + htm, no build step.
-// The page is served by the local service (service/armature_service) on 127.0.0.1. In the desktop app the
+// The page is served by the local service (service/, in Rust) on 127.0.0.1. In the desktop app the
 // Tauri shell adds window.__TAURI__: duck pages open in their own window, and each open duck can be stopped from here.
 import { html, render, useState, useEffect, useRef, useCallback } from './vendor/preact-htm.module.js';
 import { isGeasRoute, geasRoute, geasLeave } from './geas.js';

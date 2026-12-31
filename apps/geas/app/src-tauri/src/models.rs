@@ -7,7 +7,7 @@ use armature_core::models::{self, Models};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
-use crate::{service_request, Service};
+use crate::Local;
 
 const KEYCHAIN_SERVICE: &str = "org.armaturelab.studio.models";
 
@@ -33,16 +33,13 @@ fn keyed(m: &Models) -> Vec<String> {
 
 /// Whether Studio's stop is on (the service's latch). Unknown counts as stopped: never route to a model blind.
 fn stopped(app: &AppHandle) -> bool {
-    let svc = app.state::<Service>();
-    service_request(svc.port, &svc.token, "GET", "/api/estop", None)
-        .map(|st| st.get("latched").and_then(Value::as_bool).unwrap_or(true))
-        .unwrap_or(true)
+    app.state::<Local>().0.as_ref().map_or(true, |s| s.estop()["latched"] != false)
 }
 
 fn log(app: &AppHandle, message: &str, level: &str) {
-    let svc = app.state::<Service>();
-    let body = json!({ "message": message, "level": level, "device": "models", "source": "commutator" });
-    let _ = service_request(svc.port, &svc.token, "POST", "/api/logs", Some(&body));
+    if let Ok(s) = &app.state::<Local>().0 {
+        s.log(message, level, "models", "commutator");
+    }
 }
 
 #[tauri::command]

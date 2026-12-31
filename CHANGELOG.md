@@ -50,6 +50,9 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   `CLA` check passing, with no bypass. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Changed
+- The app's local service is now Rust and part of the app itself, instead of a second program in Python. Same
+  screens, same saved devices, settings and log. It ends with the app, also when the app is forced to close (the
+  Python one kept running). The Models page and Stop all no longer go over HTTP inside the app.
 - The simulated duck in `geas mcp` holds its joint targets inside the same limits as the real one.
 - CPU and GPU replays with the same seed are now pairable: a fixed command delay no longer draws
   from the env's random stream (`ae_set_fixed_act_delay`, `ae_reseed`). Training, which uses a

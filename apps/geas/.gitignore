@@ -1,8 +1,6 @@
 __pycache__/
 *.pyc
-service/dist/
-service/build/
-service/armature_service/_build.py
+service/target/
 app/node_modules/
 app/src-tauri/target/
 core/target/

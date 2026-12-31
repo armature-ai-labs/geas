@@ -1,7 +1,7 @@
 // Geas desktop app (built from Armature Studio's shell, moved into the Geas repo on 20 Dec 2026).
 //
-// Starts the local service (service/armature_service, bundled as a signed folder build) on a free port with a
-// secret token, shows its page in the main window, opens each microDuck's own Studio in its own window, and
+// Runs the local service (service/, a Rust library) inside itself, on a free port with a secret token, shows its
+// page in the main window, opens each microDuck's own Studio in its own window, and
 // stops hardware: one device at a time (each duck's E-STOP in its window), or all of it at once (Esc, the small
 // Stop all control and the menu): the E-STOP in every duck window plus a stop for every arm (through the service).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -11,14 +11,9 @@ mod models;
 #[cfg(unix)]
 mod geas;
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
 
+use geas_service::valid_host;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::window::Color;
@@ -28,11 +23,8 @@ const DUCK_PORT: u16 = 8000;
 /// Painted before the page draws, so a window is never a blank grey rectangle (brand ink #111110).
 const BACKGROUND: Color = Color(17, 17, 16, 255);
 
-pub(crate) struct Service {
-    child: Mutex<Option<Child>>,
-    pub(crate) port: u16,
-    pub(crate) token: String,
-}
+/// The local service, or why it did not start.
+pub(crate) struct Local(pub(crate) Result<geas_service::Service, String>);
 
 fn random_token() -> String {
     let mut b = [0u8; 24];
@@ -40,64 +32,29 @@ fn random_token() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).unwrap_or(8770)
-}
-
-fn valid_host(host: &str) -> bool {
-    !host.is_empty()
-        && host.len() <= 253
-        && !host.starts_with(['-', '.'])
-        && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
-}
-
-/// The bundled service (resources/armature-service/armature-service), or Python on the source tree in development.
-fn service_command(app: &AppHandle, port: u16, token: &str) -> Result<Command, String> {
-    let res = app.path().resource_dir().map_err(|e| e.to_string())?;
-    let exe = res.join("armature-service").join(if cfg!(windows) { "armature-service.exe" } else { "armature-service" });
-    let ui = res.join("ui");
-    let mut cmd = if exe.is_file() {
-        let mut c = Command::new(exe);
-        c.arg("--ui").arg(ui);
-        c
-    } else {
-        let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("service");
-        let py = if cfg!(windows) { "python" } else { "python3" };
-        let mut c = Command::new(py);
-        c.current_dir(src).args(["-m", "armature_service"]);
-        c
-    };
-    cmd.args(["--port", &port.to_string()]);
-    cmd.env("ARMATURE_STUDIO_TOKEN", token); // In the environment, not the arguments, so other processes can't read it from ps
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+fn build() -> geas_service::Build {
+    let set = |v: Option<&str>| v.filter(|v| !v.is_empty()).map(String::from);
+    geas_service::Build {
+        version: env!("CARGO_PKG_VERSION").into(),
+        commit: set(option_env!("ARMATURE_COMMIT")),
+        built: set(option_env!("ARMATURE_BUILT")),
+        tag: set(option_env!("ARMATURE_RELEASE_TAG")),
     }
-    Ok(cmd)
 }
 
-/// POST a JSON body to the local service with the app's token. Plain HTTP/1.0 over loopback, no extra crates.
-/// One HTTP/1.0 request to the local service, with the app's token. GET when there is no body.
-pub(crate) fn service_request(port: u16, token: &str, method: &str, path: &str, body: Option<&serde_json::Value>) -> Result<serde_json::Value, String> {
-    let mut s = TcpStream::connect_timeout(&format!("127.0.0.1:{port}").parse().unwrap(), Duration::from_secs(2))
-        .map_err(|e| e.to_string())?;
-    s.set_read_timeout(Some(Duration::from_secs(6))).ok();
-    let data = body.map(|b| b.to_string()).unwrap_or_default();
-    let req = format!(
-        "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nX-Armature-Token: {token}\r\nContent-Length: {}\r\n\r\n{data}",
-        data.len()
-    );
-    s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
-    let mut buf = String::new();
-    s.take(1 << 20).read_to_string(&mut buf).map_err(|e| e.to_string())?;
-    let json = buf.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
-    serde_json::from_str(json).map_err(|e| format!("bad reply from the service: {e}"))
+/// The app's screens: bundled beside the app, or the source tree in development.
+fn ui_dir(resources: Option<&Path>) -> PathBuf {
+    resources
+        .map(|r| r.join("ui"))
+        .filter(|u| u.join("index.html").is_file())
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui"))
 }
 
-fn post_service(port: u16, token: &str, path: &str, body: &serde_json::Value) -> Result<serde_json::Value, String> {
-    service_request(port, token, "POST", path, Some(body))
+fn start_service(app: &AppHandle) -> Result<geas_service::Service, String> {
+    let ui = ui_dir(app.path().resource_dir().ok().as_deref());
+    let mut o = geas_service::Options::new(geas_service::default_data_dir(), ui, build());
+    o.token = Some(random_token());
+    geas_service::start(o)
 }
 
 /// The duck's own E-STOP: its top-bar button, found by its stable data-armature-id.
@@ -175,14 +132,23 @@ fn stop_duck(app: AppHandle, id: String) -> Result<serde_json::Value, String> {
     Ok(press_estop(&label, &win))
 }
 
+/// Keep the latch and what each device answered. The hardware was told before this; without a service only the
+/// record is missing.
+fn record_stop(local: &Local, source: &str, devices: &[serde_json::Value]) -> serde_json::Value {
+    match &local.0 {
+        Ok(s) => s.stop_all(source, devices),
+        Err(_) => serde_json::json!({ "latched": !devices.is_empty(), "results": devices }),
+    }
+}
+
 #[tauri::command]
 fn stop_all(app: AppHandle, source: Option<String>) -> Result<serde_json::Value, String> {
     // Arms first, straight from here (the service is told after): each stops, comes down slowly and lets go.
     let arms = app.state::<arms::Arms>().stop_all();
     let ducks = stop_duck_windows(&app);
-    let svc = app.state::<Service>();
-    let body = serde_json::json!({ "source": source.unwrap_or_else(|| "button".into()), "duck": ducks, "arms": arms });
-    post_service(svc.port, &svc.token, "/api/estop", &body)
+    let source = source.unwrap_or_else(|| "button".into());
+    let devices: Vec<serde_json::Value> = ducks.into_iter().chain(arms).collect();
+    Ok(record_stop(&app.state::<Local>(), &source, &devices))
 }
 
 #[tauri::command]
@@ -215,63 +181,6 @@ fn open_duck(app: AppHandle, id: String, host: String, name: Option<String>) -> 
         .build()
         .map_err(|e| e.to_string())?;
     Ok(())
-}
-
-fn start_service(app: &AppHandle) -> Result<(), String> {
-    let svc = app.state::<Service>();
-    let mut child = service_command(app, svc.port, &svc.token)?.spawn().map_err(|e| format!("could not start: {e}"))?;
-    let out = child.stdout.take().ok_or("no service output")?;
-    let err = child.stderr.take();
-    *svc.child.lock().unwrap() = Some(child);
-    let (tx, rx) = mpsc::channel::<String>();
-    std::thread::spawn(move || {
-        for line in BufReader::new(out).lines().map_while(Result::ok) {
-            if line.starts_with("ARMATURE_STUDIO_READY ") {
-                let _ = tx.send(line["ARMATURE_STUDIO_READY ".len()..].trim().to_string());
-            }
-        }
-    });
-    let errlog = std::sync::Arc::new(Mutex::new(String::new()));
-    if let Some(err) = err {
-        let errlog = errlog.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(err).lines().map_while(Result::ok) {
-                let mut s = errlog.lock().unwrap();
-                if s.len() < 8000 {
-                    s.push_str(&line);
-                    s.push('\n');
-                }
-            }
-        });
-    }
-    let handle = app.clone();
-    std::thread::spawn(move || {
-        let win = handle.get_webview_window("main");
-        match rx.recv_timeout(Duration::from_secs(30)) {
-            Ok(url) => {
-                if let (Some(win), Ok(u)) = (win, url.parse::<tauri::Url>()) {
-                    let _ = win.navigate(u);
-                }
-            }
-            Err(_) => {
-                let msg = errlog.lock().unwrap().clone();
-                if let Some(win) = win {
-                    let text = serde_json::to_string(&format!("The service did not start within 30 s.\n{msg}")).unwrap();
-                    let _ = win.eval(&format!("window.bootError && window.bootError({text})"));
-                }
-            }
-        }
-    });
-    Ok(())
-}
-
-fn stop_service(app: &AppHandle) {
-    if let Some(svc) = app.try_state::<Service>() {
-        if let Some(mut child) = svc.child.lock().unwrap().take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
 }
 
 // ---------- SO-101 arms (arms.rs) ----------
@@ -347,6 +256,19 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
 }
 
 fn main() {
+    // For the release checks: does this very app hold everything it needs? Opens no window.
+    if std::env::args().nth(1).as_deref() == Some("--smoke-test") {
+        let exe = std::env::current_exe().ok();
+        let bundled = exe.as_deref().and_then(Path::parent).map(|d| if cfg!(target_os = "macos") { d.join("../Resources") } else { d.to_path_buf() });
+        let ui = std::env::args().nth(2).map_or_else(|| ui_dir(bundled.as_deref()), PathBuf::from);
+        match geas_service::smoke_test(ui, build()) {
+            Ok(m) => return println!("{m}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+    }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -355,10 +277,9 @@ fn main() {
                 let _ = win.set_focus();
             }
         }))
-        .manage(Service { child: Mutex::new(None), port: free_port(), token: random_token() })
         .invoke_handler(handlers())
         .on_window_event(|win, event| {
-            // Closing the main window quits Studio: duck windows close and the service stops.
+            // Closing the main window quits Geas: duck windows close, and the service goes with the app.
             if let tauri::WindowEvent::CloseRequested { .. } = event {
                 if win.label() == "main" {
                     win.app_handle().exit(0);
@@ -370,6 +291,7 @@ fn main() {
             geas::allow_runs(app.handle());
             let data = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("geas"));
             app.manage(arms::Arms::new(data));
+            let service = start_service(app.handle());
             let stop = MenuItem::with_id(app, "stop-all", "Stop All Hardware", true, Some("CmdOrCtrl+."))?;
             let home = MenuItem::with_id(app, "home", "Home", true, Some("CmdOrCtrl+Shift+H"))?;
             let reload = MenuItem::with_id(app, "reload", "Reload", true, Some("CmdOrCtrl+R"))?;
@@ -409,7 +331,16 @@ fn main() {
                 }
                 _ => {}
             });
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            let page = match &service {
+                Ok(s) => WebviewUrl::External(s.url().parse()?),
+                Err(_) => WebviewUrl::App("index.html".into()),
+            };
+            let mut init = String::from("window.__ARMATURE_DESKTOP__ = true;");
+            if let Err(e) = &service {
+                init += &format!("window.__BOOT_ERROR__ = {};", serde_json::json!(e));
+            }
+            app.manage(Local(service));
+            WebviewWindowBuilder::new(app, "main", page)
                 .title("Geas")
                 .inner_size(1440.0, 920.0)
                 .min_inner_size(960.0, 640.0)
@@ -417,14 +348,8 @@ fn main() {
                 // Without this, macOS may not draw the page while the window is behind others or the app was
                 // opened without coming to the front, and the window stays an empty grey rectangle.
                 .background_throttling(BackgroundThrottlingPolicy::Disabled)
-                .initialization_script("window.__ARMATURE_DESKTOP__ = true;")
+                .initialization_script(init)
                 .build()?;
-            if let Err(e) = start_service(app.handle()) {
-                if let Some(win) = app.get_webview_window("main") {
-                    let text = serde_json::to_string(&e).unwrap();
-                    let _ = win.eval(&format!("window.bootError && window.bootError({text})"));
-                }
-            }
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -434,13 +359,30 @@ fn main() {
             if let Some(a) = handle.try_state::<arms::Arms>() {
                 a.shutdown(); // every arm comes down, then torque off
             }
-            stop_service(handle);
         }
     });
 }
 
 #[cfg(test)]
 mod tests {
+    /// As stop_all does it: what the arms and the duck windows answered goes to the service, or stands on its own.
+    #[test]
+    fn a_stop_is_recorded_with_and_without_the_service() {
+        let data = std::env::temp_dir().join(format!("geas-app-stop-{}", std::process::id()));
+        let mut o = geas_service::Options::new(data.clone(), super::ui_dir(None), super::build());
+        o.fetch = std::sync::Arc::new(|| Ok("[]".into()));
+        let local = super::Local(geas_service::start(o));
+        let arm = [serde_json::json!({ "id": "sim-1", "name": "Amber", "ok": true, "result": "coming down slowly" })];
+        assert_eq!(super::record_stop(&local, "Esc", &[])["latched"], false);
+        let st = super::record_stop(&local, "Esc", &arm);
+        assert_eq!((&st["latched"], &st["results"][0]["name"]), (&true.into(), &"Amber".into()));
+        assert_eq!(local.0.as_ref().unwrap().estop()["latched"], true);
+        let none = super::Local(Err("port in use".into()));
+        assert_eq!(super::record_stop(&none, "Esc", &arm)["latched"], true);
+        assert_eq!(super::record_stop(&none, "Esc", &[])["latched"], false);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
     #[test]
     fn release_tags() {
         for ok in ["v0.2.0", "v1.10.3", "v0.3.0-beta.1", "v2.0.0-rc.2"] {
