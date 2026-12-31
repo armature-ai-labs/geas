@@ -29,7 +29,7 @@ env:
   GEAS_GGML_NATIVE: "0"
   REPLICA_REPO: fanhao375/microduck-replica
   REPLICA_SHA: 034bb0c9a12cd82867e8a00a6d3684e001b37814
-  # Stamped into the app's service (Settings > About): a release build, not a development one.
+  # Stamped into the app (Settings > About): a release build, not a development one.
   ARMATURE_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
 
 jobs:
@@ -171,14 +171,6 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      # A standalone Python (python-build-standalone), not a framework build: PyInstaller collects a framework
-      # Python with symlinks, Tauri copies resources without links, and Apple then rejects the copied framework
-      # binaries ("The signature of the binary is invalid").
-      - uses: astral-sh/setup-uv@v6
-      - name: Standalone Python 3.12
-        run: |
-          uv venv --seed --python 3.12 --python-preference only-managed "$RUNNER_TEMP/py"
-          echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
@@ -217,8 +209,6 @@ jobs:
           { echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY"; echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
             echo "APPLE_API_KEY=$APPLE_API_KEY_ID"; echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
             echo "APPLE_API_KEY_PATH=$p8"; } >> "$GITHUB_ENV"
-      - name: Build and sign the app's local service (folder build)
-        run: bash scripts/build_service.sh
       - name: Build, sign and notarise Geas.app, build the .dmg
         working-directory: apps/geas/app
         run: |
@@ -238,7 +228,7 @@ jobs:
             echo "::error::notarisation of the .dmg was not Accepted"; exit 1
           fi
           xcrun stapler staple "$dmg"
-      - name: Verify (Gatekeeper must see a notarised Developer ID app, and the bundled service must run)
+      - name: Verify (Gatekeeper must see a notarised Developer ID app, and the app must hold its service and screens)
         run: |
           b="app/src-tauri/target/aarch64-apple-darwin/release/bundle"
           app="$b/macos/Geas.app"; dmg=$(ls "$b"/dmg/*.dmg)
@@ -252,7 +242,7 @@ jobs:
           grep -q "source=Notarized Developer ID" <<<"$a" || { echo "::error::Gatekeeper does not accept the app"; exit 1; }
           d=$(spctl -a -vv -t open --context context:primary-signature "$dmg" 2>&1); echo "$d"
           grep -q "source=Notarized Developer ID" <<<"$d" || { echo "::error::Gatekeeper does not accept the .dmg"; exit 1; }
-          "$app/Contents/Resources/armature-service/armature-service" --smoke-test --ui "$app/Contents/Resources/ui"
+          "$app"/Contents/MacOS/* --smoke-test
       - name: Package
         run: |
           v="${{ needs.meta.outputs.version }}"
@@ -289,9 +279,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libudev-dev
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -299,8 +286,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/geas/app/src-tauri -> target
-      - name: Build the app's local service (folder build)
-        run: bash scripts/build_service.sh
       - name: Build the app
         working-directory: apps/geas/app
         run: |

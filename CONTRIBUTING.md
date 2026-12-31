@@ -30,7 +30,7 @@ Run the checks for the part you changed:
 
 ```bash
 cargo test --release --workspace --locked            # engine, from the repo root
-(cd apps/geas/service && python3 -m unittest discover -s tests)   # app service
+(cd apps/geas/service && cargo test --locked)                      # app service
 (cd apps/geas/core && cargo test --locked --release)              # app core
 (cd commutator && cargo test --workspace)                         # Commutator
 ```

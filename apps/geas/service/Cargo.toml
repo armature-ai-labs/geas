@@ -1,0 +1,22 @@
+[package]
+name = "geas-service"
+version = "0.2.0"
+description = "The Geas app's local service: devices, stop latch, log, updates, and who may send commands"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+# Its own Cargo workspace, like the app that contains it.
+[workspace]
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+getrandom = "0.2"
+serde_json = "1"
+tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time", "macros"] }
+tower-http = { version = "0.6", default-features = false, features = ["fs"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+tungstenite = "0.28"

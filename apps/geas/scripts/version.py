@@ -64,7 +64,9 @@ FILES = {
     "app/package.json": _json(ROOT / "app/package.json", "version"),
     "app/package-lock.json": _json(ROOT / "app/package-lock.json", "version"),
     "app/package-lock.json (root package)": _json(ROOT / "app/package-lock.json", "packages", "", "version"),
-    "service/armature_service/__init__.py": _regex(ROOT / "service/armature_service/__init__.py", r'^(VERSION = ")([^"]+)(")'),
+    "service/Cargo.toml": _regex(ROOT / "service/Cargo.toml", r'(\[package\][^\[]*?\nversion = ")([^"]+)(")'),
+    "service/Cargo.lock": _regex(ROOT / "service/Cargo.lock", r'(name = "geas-service"\nversion = ")([^"]+)(")'),
+    "app/src-tauri/Cargo.lock (service)": _regex(ROOT / "app/src-tauri/Cargo.lock", r'(name = "geas-service"\nversion = ")([^"]+)(")'),
 }
 
 
