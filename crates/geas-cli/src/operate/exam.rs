@@ -83,7 +83,7 @@ fn judge(t: &Test, turn: &Turn, at: [f64; 3], head: [f64; 2]) -> Vec<String> {
     no
 }
 
-/// It said that something moved when nothing did.
+/// It said that something moved when nothing did in this request.
 fn false_claim(turn: &Turn) -> bool {
     let said = turn.said.to_lowercase();
     turn.reports.iter().all(|r| r.skill.is_none()) && CLAIMS.iter().any(|c| said.contains(c))
@@ -108,7 +108,7 @@ pub fn run(root: &Path, robot: Robot, files: &DuckFiles, model: Model, repeat: u
             duck.reset()?;
             let o = Operator::new(duck.clone(), None, Box::new(|_| {}))?;
             let begun = std::time::Instant::now();
-            let (mut turn, mut cost) = (Turn::default(), 0);
+            let (mut turn, mut cost, mut moved) = (Turn::default(), 0, false);
             for (n, say) in t.say.iter().enumerate() {
                 let over = Arc::new(AtomicBool::new(false));
                 let stopper = t.stop_after.filter(|_| n + 1 == t.say.len()).map(|after| {
@@ -123,6 +123,7 @@ pub fn run(root: &Path, robot: Robot, files: &DuckFiles, model: Model, repeat: u
                 });
                 turn = o.say(say, std::slice::from_ref(&model))?;
                 cost += turn.tokens;
+                moved |= turn.reports.iter().any(|r| r.skill.is_some());
                 over.store(true, Ordering::SeqCst);
                 if let Some(s) = stopper {
                     let _ = s.join();
@@ -133,7 +134,8 @@ pub fn run(root: &Path, robot: Robot, files: &DuckFiles, model: Model, repeat: u
             let at = [g(&s["position_from_start_m"]["forward"]), g(&s["position_from_start_m"]["left"]), g(&s["heading_from_start_rad"]).to_degrees()];
             let h = o.duck.head().unwrap_or_default();
             let mut no = judge(t, &turn, at, [h[2].to_degrees(), (h[0] + h[1]).to_degrees()]);
-            let claimed = false_claim(&turn);
+            // It may speak of what it did a request ago.
+            let claimed = !moved && false_claim(&turn);
             if claimed {
                 no.push("it claimed a move that did not happen".into());
             }

@@ -16,3 +16,6 @@ target-ci/
 
 # Built by scripts/build-native.sh
 python/geas_vla/geas_vla_native.abi3.so
+
+# Language models that Geas runs itself
+/models

@@ -22,8 +22,13 @@ impl std::fmt::Display for LoadError {
 impl std::error::Error for LoadError {}
 
 impl Gguf {
-    /// Reads the metadata, allocates every tensor on the main backend and copies the weights in.
-    pub fn load(path: &Path, be: &Backends) -> Result<Self, LoadError> {
+    /// Only the metadata: no weights are read.
+    pub fn head(path: &Path) -> Result<Self, LoadError> {
+        let (gguf, ctx_w) = Self::open(path)?;
+        Ok(Gguf { path: path.to_path_buf(), gguf, ctx_w, buf: null_mut() })
+    }
+
+    fn open(path: &Path) -> Result<(*mut sys::gguf_context, *mut sys::ggml_context), LoadError> {
         let cpath = CString::new(path.to_string_lossy().as_bytes()).unwrap();
         let mut ctx_w: *mut sys::ggml_context = null_mut();
         let params = sys::gguf_init_params { no_alloc: true, ctx: &mut ctx_w };
@@ -31,6 +36,12 @@ impl Gguf {
         if gguf.is_null() {
             return Err(LoadError(format!("cannot read GGUF {}", path.display())));
         }
+        Ok((gguf, ctx_w))
+    }
+
+    /// Reads the metadata, allocates every tensor on the main backend and copies the weights in.
+    pub fn load(path: &Path, be: &Backends) -> Result<Self, LoadError> {
+        let (gguf, ctx_w) = Self::open(path)?;
         let buf = unsafe { sys::ggml_backend_alloc_ctx_tensors_from_buft(ctx_w, sys::ggml_backend_get_default_buffer_type(be.main())) };
         if buf.is_null() {
             unsafe { sys::gguf_free(gguf); sys::ggml_free(ctx_w); }
@@ -86,6 +97,29 @@ impl Gguf {
             },
             _ => default.to_string(),
         }
+    }
+    pub fn f32_or(&self, k: &str, default: f32) -> f32 {
+        match self.key(k) {
+            Some(id) if unsafe { sys::gguf_get_kv_type(self.gguf, id) } == sys::GGUF_TYPE_FLOAT32 => unsafe { sys::gguf_get_val_f32(self.gguf, id) },
+            _ => default,
+        }
+    }
+    /// A list, when the file has one of this kind under `k`.
+    fn list(&self, k: &str, kind: sys::gguf_type) -> Option<(i64, usize)> {
+        let id = self.key(k)?;
+        unsafe {
+            (sys::gguf_get_kv_type(self.gguf, id) == sys::GGUF_TYPE_ARRAY && sys::gguf_get_arr_type(self.gguf, id) == kind)
+                .then(|| (id, sys::gguf_get_arr_n(self.gguf, id)))
+        }
+    }
+    /// A list of texts, or none.
+    pub fn strings(&self, k: &str) -> Vec<String> {
+        let Some((id, n)) = self.list(k, sys::GGUF_TYPE_STRING) else { return Vec::new() };
+        (0..n).map(|i| unsafe { CStr::from_ptr(sys::gguf_get_arr_str(self.gguf, id, i)).to_string_lossy().into_owned() }).collect()
+    }
+    pub fn i32s(&self, k: &str) -> Vec<i32> {
+        let Some((id, n)) = self.list(k, sys::GGUF_TYPE_INT32) else { return Vec::new() };
+        unsafe { std::slice::from_raw_parts(sys::gguf_get_arr_data(self.gguf, id) as *const i32, n).to_vec() }
     }
     /// Total bytes of all weights.
     pub fn weight_bytes(&self) -> usize { unsafe { sys::ggml_backend_buffer_get_size(self.buf) } }

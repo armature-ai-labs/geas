@@ -8,6 +8,7 @@
 mod exam;
 pub mod llm;
 mod memory;
+pub mod own;
 mod skills;
 
 use std::io::{BufRead, Write};
@@ -36,6 +37,8 @@ const MOST_STEPS: usize = 12;
 const TALK: usize = 10;
 /// The log of every conversation with this duck, and what is remembered about it.
 const FOLDER: &str = "runs/operate/microduck-simulated";
+/// Language models that Geas runs itself, in the workspace.
+const MODELS: &str = "models";
 
 type Out = Box<dyn Fn(Value) + Send + Sync>;
 
@@ -60,6 +63,27 @@ pub struct Turn {
     /// Why no model answered.
     pub error: Option<String>,
     pub tokens: u64,
+}
+
+/// The language to answer in, by the letters the person used. Small models otherwise stay in the language they began in.
+fn language(text: &str) -> &'static str {
+    const LETTERS: [(char, char, &str); 9] = [
+        ('\u{900}', '\u{97f}', "Hindi, or Marathi if the words above are"),
+        ('\u{980}', '\u{9ff}', "Bengali"),
+        ('\u{a00}', '\u{a7f}', "Punjabi"),
+        ('\u{a80}', '\u{aff}', "Gujarati"),
+        ('\u{b00}', '\u{b7f}', "Odia"),
+        ('\u{b80}', '\u{bff}', "Tamil"),
+        ('\u{c00}', '\u{c7f}', "Telugu"),
+        ('\u{c80}', '\u{cff}', "Kannada"),
+        ('\u{d00}', '\u{d7f}', "Malayalam"),
+    ];
+    let own = text.chars().find_map(|c| LETTERS.iter().find(|l| (l.0..=l.1).contains(&c)));
+    match own {
+        Some(l) => l.2,
+        None if text.is_ascii() => "English, or the language of the words above if they are in another",
+        None => "the language of the words above",
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -210,7 +234,7 @@ impl Operator {
 
     fn work(&self, text: &str, models: &[Model], cancel: &AtomicBool, turn: &mut Turn) {
         let tools = skills::tools();
-        self.add(Msg::Person(format!("{text}\n\n[Where the duck is now: {}]", skills::place(&self.duck))));
+        self.add(Msg::Person(format!("{text}\n\n[Answer in {}. Where the duck is now: {}]", language(text), skills::place(&self.duck))));
         let mut use_model = 0;
         for _ in 0..MOST_STEPS {
             let system = format!("{PROMPT}{}", lock(&self.memory).prompt());
@@ -367,14 +391,24 @@ fn look_value(l: &Look) -> Value {
 }
 
 /// Requests and events as lines of JSON.
-struct Session(Arc<Operator>);
+struct Session {
+    o: Arc<Operator>,
+    /// Where the workspace keeps language models.
+    models: PathBuf,
+}
 
 impl Session {
     /// One request. Returns an error to show, if it could not be done.
     fn receive(&self, m: &Value) -> Result<(), String> {
-        let o = &self.0;
+        let o = &self.o;
         let text = || m["text"].as_str().unwrap_or("").to_string();
-        let model = |v: &Value| Model::new(v["provider"].as_str().unwrap_or(""), v["model"].as_str().unwrap_or(""), v["url"].as_str().unwrap_or(""), v["key"].as_str().unwrap_or(""));
+        let model = |v: &Value| {
+            let s = |k: &str| v[k].as_str().unwrap_or("");
+            if s("provider") == "local" && s("url") == own::HERE {
+                return own::file(&self.models, s("model")).map(|f| Model::own(&f));
+            }
+            Model::new(s("provider"), s("model"), s("url"), s("key"))
+        };
         match m["do"].as_str().unwrap_or("") {
             "say" => {
                 // A stop must work even when the rest of the message is wrong.
@@ -415,15 +449,17 @@ impl Session {
                 Ok(())
             }
             "find_local" => {
-                let o = o.clone();
+                let (o, folder) = (o.clone(), self.models.clone());
                 thread::spawn(move || {
-                    let found: Vec<Value> = llm::LOCAL
+                    let ours = own::files(&folder);
+                    let ours = (!ours.is_empty()).then(|| json!({ "name": "Geas", "url": own::HERE, "models": ours }));
+                    let others = llm::LOCAL
                         .iter()
                         .filter_map(|(name, url)| {
                             let names = llm::models(&Model::new("local", "", url, "").ok()?, &AtomicBool::new(false)).ok()?;
                             Some(json!({ "name": name, "url": url, "models": names }))
-                        })
-                        .collect();
+                        });
+                    let found: Vec<Value> = ours.into_iter().chain(others).collect();
                     (o.out)(json!({ "ev": "local", "servers": found }));
                 });
                 Ok(())
@@ -465,7 +501,7 @@ pub fn serve(root: &Path, robot: Robot, files: &DuckFiles) -> Result<(), String>
             thread::sleep(Duration::from_millis(40));
         }
     });
-    let s = Session(o.clone());
+    let s = Session { o: o.clone(), models: root.join(MODELS) };
     for line in std::io::stdin().lock().lines().map_while(Result::ok).filter(|l| !l.trim().is_empty()) {
         let r = serde_json::from_str::<Value>(&line).map_err(|e| format!("not JSON: {e}")).and_then(|m| s.receive(&m));
         if let Err(e) = r {

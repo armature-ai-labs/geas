@@ -7,6 +7,8 @@ import { duckView } from './duckview.js';
 const tauri = window.__TAURI__;
 const call = (cmd, args) => tauri.core.invoke(cmd, args || {});
 const TRY = ['Walk half a metre forward', 'Turn around', 'Look left, then nod', 'Come back to where you started'];
+// The address of Geas's own engine.
+const OURS = 'geas';
 const OTHER = 'other';
 
 // Choices for next time. Never a key.
@@ -73,6 +75,7 @@ function Picker({ providers, choice, setChoice, names, local, ask, onKey, chosen
   const problem = names[choice.provider]?.error;
   const pick = (id) => setChoice({ ...choice, provider: id, model: choice.last?.[id] || '' });
   const model = (v) => setChoice({ ...choice, model: v, last: { ...choice.last, [choice.provider]: v } });
+  const server = (url) => setChoice({ ...choice, url: url === OTHER ? 'http://' : url, model: local.find((s) => s.url === url)?.models[0] || '' });
   const save = async (e) => {
     e.preventDefault(); setErr(null);
     try { await call('models_key_set', { provider: p.id, key }); setKey(''); onKey(p.id); } catch (x) { setErr(String(x)); }
@@ -83,14 +86,17 @@ function Picker({ providers, choice, setChoice, names, local, ask, onKey, chosen
       <select id="op-where" value=${choice.provider} onChange=${(e) => pick(e.target.value)}><option value="local">On this computer</option>
         ${providers.map((x) => html`<option value=${x.id}>${x.label}</option>`)}</select></div>
       ${choice.provider === 'local' && (local.length || choice.url) ? html`<div class="field small-field"><label for="op-server">Server</label>
-        <select id="op-server" value=${local.some((s) => s.url === choice.url) ? choice.url : OTHER} onChange=${(e) => setChoice({ ...choice, url: e.target.value === OTHER ? 'http://' : e.target.value })}>
+        <select id="op-server" value=${local.some((s) => s.url === choice.url) ? choice.url : OTHER} onChange=${(e) => server(e.target.value)}>
           ${local.map((s) => html`<option value=${s.url}>${s.name}</option>`)}<option value=${OTHER}>Another address</option></select></div>` : null}
       ${p && !p.has_key ? null : html`<div class="field"><label for="op-model">Model</label>
+        ${choice.provider === 'local' && choice.url === OURS && list.length ? html`<select id="op-model" value=${choice.model} onChange=${(e) => model(e.target.value)}>
+          ${list.includes(choice.model) ? null : html`<option value=${choice.model}>${choice.model ? `${choice.model} (not there any more)` : 'Choose'}</option>`}
+          ${list.map((m) => html`<option value=${m}>${m.split('/').pop().replace(/\.gguf$/, '')}</option>`)}</select>` : html`
         <input id="op-model" type="text" list="op-models" value=${choice.model} placeholder=${list.length ? 'Choose or type' : 'Model name'} spellcheck="false" onInput=${(e) => model(e.target.value)} />
-        <datalist id="op-models">${list.map((m) => html`<option value=${m} />`)}</datalist></div>`}</div>
+        <datalist id="op-models">${list.map((m) => html`<option value=${m} />`)}</datalist>`}</div>`}</div>
     ${choice.provider === 'local' && !local.some((s) => s.url === choice.url) && (local.length || choice.url) ? html`<div class="field"><label for="op-url">Address (OpenAI format)</label>
       <input id="op-url" type="text" value=${choice.url} placeholder="http://192.168.1.20:8000/v1" spellcheck="false" onInput=${(e) => setChoice({ ...choice, url: e.target.value })} /></div>` : null}
-    ${choice.provider === 'local' && !local.length ? html`<p class="muted small" style="margin:0">No local model found. Install Ollama (ollama.com) or LM Studio, get a model that can use tools, start it, then look again.</p>
+    ${choice.provider === 'local' && !local.length ? html`<p class="muted small" style="margin:0">No model found on this computer. Put a Qwen3.5 model file (.gguf) in the workspace's models folder and Geas runs it itself, or start Ollama or LM Studio with a model that can use tools. Then look again.</p>
       <div class="row"><button type="button" class="btn" onClick=${() => ask()}>Look again</button>
         ${choice.url ? null : html`<button type="button" class="btn" onClick=${() => setChoice({ ...choice, url: 'http://' })}>Enter an address</button>`}</div>` : null}
     ${p && !p.has_key ? html`<form class="row" onSubmit=${save}><div class="field"><label for="op-key">${p.label} API key</label>
@@ -99,7 +105,7 @@ function Picker({ providers, choice, setChoice, names, local, ask, onKey, chosen
     ${err || problem ? html`<div class="msg bad" role="status">${err || problem}</div>` : null}
     ${p && spare.length ? html`<label class="check"><input type="checkbox" checked=${!!choice.spare} onChange=${(e) => setChoice({ ...choice, spare: e.target.checked ? spare[0] : null })} />
       <span>If it can't be reached, go on with ${choice.spare && spare.length > 1 ? html`<select value=${choice.spare.name} onChange=${(e) => setChoice({ ...choice, spare: spare.find((s) => s.name === e.target.value) })}>${spare.map((s) => html`<option>${s.name}</option>`)}</select>` : spare[0].name} on this computer</span></label>` : null}
-    <p class="muted small" style="margin:0">${p ? `What you type, where the duck is and its notes go to ${p.label}.` : chosen && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/.test(choice.url) ? 'What you type, where the duck is and its notes go to that address.' : 'Nothing you type leaves this computer.'}</p></section>`;
+    <p class="muted small" style="margin:0">${p ? `What you type, where the duck is and its notes go to ${p.label}.` : chosen && choice.url !== OURS && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/.test(choice.url) ? 'What you type, where the duck is and its notes go to that address.' : 'Nothing you type leaves this computer.'}</p></section>`;
 }
 
 function Memory({ memory, send }) {
@@ -233,7 +239,7 @@ export function Operate() {
             : html`<button type="button" class="btn" disabled=${!busy} onClick=${() => send({ do: 'halt' })}>Stop, stay standing</button>
               <button type="button" class="btn estop" onClick=${() => send({ do: 'emergency_stop' })}><i></i>Emergency stop<small class="mono">Esc</small></button>`}</div>
           <div class="field"><label for="op-policy">Walks with</label><select id="op-policy" value=${choice.policy || ''} disabled=${!!busy} onChange=${(e) => change(e.target.value)}>
-            <option value="">The newest walking policy${!choice.policy && run ? ` (${run})` : ''}</option>
+            <option value="">The newest one packed for a duck${!choice.policy && run ? ` (${run})` : ''}</option>
             ${walks.map((r) => html`<option value=${`${r.path}/model_${r.checkpoints[r.checkpoints.length - 1]}.npz`}>${r.name}</option>`)}</select></div>
         </section>
         <${Picker} providers=${providers} choice=${choice} setChoice=${setChoice} names=${names} local=${local} chosen=${chosen} ask=${() => send({ do: 'find_local' })}

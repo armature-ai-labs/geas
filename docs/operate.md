@@ -3,25 +3,31 @@
 Type "walk half a metre forward, then look left" and watch what happens. A language model decides what to do, one
 skill at a time. Geas does it in the simulator, measures it, and tells both of you what really happened.
 
-**Nothing here moves a real robot.** Status: new, and so far run with a scripted model only.
+**Nothing here moves a real robot.** Status: new. Tried with one language model so far, Qwen3.5 9B on a Mac; the
+results are [below](#results).
 
 ## Use it
 
 You need a workspace with a walking policy (`geas doctor` says what is missing) and a language model:
 
-- **On your own computer:** install [Ollama](https://ollama.com) or LM Studio, get a model that can use tools and start
-  it. Geas finds both by themselves. Any other server that speaks OpenAI's chat format works by its address.
+- **On your own computer, run by Geas itself:** put a Qwen3.5 model file into the workspace's `models/` folder. We test
+  with [Qwen3.5-9B-Q4_K_M.gguf](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF) (5.7 GB). Nothing else to install: Geas
+  finds the file, loads it when you first ask something and ends it when it ends itself.
+- **On your own computer, with another program:** Ollama or LM Studio with a model that can use tools. Geas finds both by
+  themselves. Any other server that speaks OpenAI's chat format works by its address.
 - **In the cloud:** Anthropic, OpenAI, Google or OpenRouter, with your own API key. The app keeps it in the system
   keychain.
 
 In the app, open **Operate**. In a terminal:
 
 ```bash
+geas operate --model Qwen3.5-9B-Q4_K_M.gguf                       # a file in models/, run by Geas
 geas operate --model qwen3.5:9b                                   # Ollama on this computer
 GEAS_MODEL_KEY=... geas operate --provider openai --model <name>  # in the cloud
 ```
 
-`--policy` picks the walking policy; without it the newest one under `runs/` walks.
+`--policy` picks the walking policy; without it the newest one that was
+packed for a duck (`geas export --duck`) walks, or, if there is none, the newest under `runs/`.
 
 ## What it can do
 
@@ -70,7 +76,7 @@ one nothing leaves your computer.
 ## Test a model
 
 ```bash
-geas operate --test --repeat 5 --model qwen3.5:9b
+geas operate --test --repeat 5 --model Qwen3.5-9B-Q4_K_M.gguf
 ```
 
 20 requests, from "walk forward half a metre" to "pick up the red ball", "stop" halfway, and one in Hindi. Each is judged
@@ -79,3 +85,45 @@ it did not. The pass rate comes with the range it probably lies in, because 20 r
 `runs/operate/tests/`. The requests are in `crates/geas-cli/src/operate/tests.toml`, the prompt in `prompt.md` next to it.
 
 Run it after you change the prompt, a skill, the model or the walking policy.
+
+## Results
+
+1 January 2027, MacBook with an M2 Max, Qwen3.5 9B (Q4_K_M, no thinking), walking policy `velocity-real` at 2500
+iterations, 20 requests, 5 times each:
+
+| Engine | Passed | Seconds a request |
+|---|---|---|
+| llama.cpp b13880, as it comes | 96 of 100 | 4.4 |
+| `geas-llm`, same prompt | 99 of 100 | 4.4 |
+| `geas-llm`, final prompt (answers in the person's language) | 95 of 100 | 4.6 |
+
+- The five misses in the last row are one right answer, given five times: asked what it sees, the duck said it has no
+  eyes and is "inside the computer". The test did not know those words; it does now. The one miss in the second row was the
+  test's mistake too. Three of llama.cpp's four were real: a 5 cm step where
+  20 was asked, a stop halfway, and a head that did not move.
+- `geas-llm` always takes the likeliest word and llama.cpp by default does not, so its five tries are nearly the same try,
+  and 100 is less evidence than it looks.
+- **Same answers:** 215 recorded requests, both engines set to the likeliest word and given the same text: 210 answers
+  the same to the letter, every skill call the same. Where they part, two words were about equally likely.
+- **Speed:** reading 342 words (tokens) a second against llama.cpp's 365, writing 25.7 against 24.8.
+- **Against the original** in PyTorch, on Qwen3.5 0.8B: the same first choice in 9 of 9 places, 1,424 texts cut into the
+  same tokens, 5 conversations laid out the same.
+- It uses 6.6 GB of memory and about 6 seconds more for the first request, when the model is loaded.
+- Hindi, Kannada and Hindi in English letters work for simple requests. The Hindi is understandable, not always natural.
+
+## The engine
+
+`geas-llm` (in `crates/geas-llm`) runs the model. It is ours, in Rust, on ggml, which Geas already builds for pi0.5; it
+needs nothing else. It is small because it does one job: one conversation with one robot.
+
+- **Qwen3.5 only**, as a GGUF file, text only. Other models still work through Ollama, LM Studio or the cloud.
+- **A program of its own.** If it fails, the duck's control loop and its stop go on. Geas starts it again when asked.
+- **Only for this computer.** It listens on 127.0.0.1 and refuses requests from web pages.
+- **Skill calls always have the right form.** While the model writes a call, every word that would make it invalid is
+  ruled out: a skill that does not exist, a setting that is missing, a word where a number belongs. The limits of
+  a skill are not its business: the skill checks those and says so.
+- **It reads only what is new.** The instructions and the earlier conversation stay in memory between answers.
+- **It always takes the likeliest word**, so the same request in the same place gets the same answer.
+
+Any program on this computer can use it: `geas-llm MODEL.gguf --port 8124 --stay` speaks OpenAI's chat format, without
+streaming. `crates/geas-llm/check_llm.py` compares it with the original model in PyTorch.

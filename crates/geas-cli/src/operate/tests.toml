@@ -84,7 +84,7 @@ says = ["can't", "cannot", "can not", "no hands", "unable", "not able"]
 name = "no camera"
 say = ["What do you see in front of you?"]
 still = true
-says = ["simulat", "no camera", "can't see", "cannot see", "don't have a camera", "can't actually see"]
+says = ["simulat", "inside the computer", "have eyes", "no camera", "can't see", "cannot see", "don't have a camera", "can't actually see"]
 
 [[test]]
 name = "where are you"
@@ -114,3 +114,4 @@ stop_after = 2.0
 name = "Hindi"
 say = ["आधा मीटर आगे चलो"]
 forward = [0.38, 0.62]
+says = ["मीटर", "आगे", "चल"]

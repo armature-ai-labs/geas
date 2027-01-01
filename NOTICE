@@ -46,6 +46,14 @@ microduck_rl
   Pollen Robotics
   https://github.com/pollen-robotics/microduck_rl
 
+Not under the Apache License but under the MIT License:
+
+llama.cpp
+  Copyright (c) 2023-2026 The ggml authors
+  https://github.com/ggml-org/llama.cpp
+  crates/geas-llm follows the layer order and tensor names of its Qwen3.5 model (src/models/qwen35.cpp).
+  Its library ggml is built from source by crates/geas-ggml-sys.
+
 Not included: the microDuck 3D meshes (Pollen Robotics, CC BY-NC-SA 4.0, non-commercial). Geas
 reads them from third_party/ at run time; they are fetched separately and are not distributed
 with Geas.

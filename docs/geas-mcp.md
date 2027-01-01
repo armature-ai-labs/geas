@@ -32,7 +32,7 @@ policy, 0.3 m/s for 5 seconds moved it 1.27 m instead of 1.5 m, and turning at 0
 turned it 44 degrees instead of 92. The agent is told what really happened after each move.
 
 The duck needs a workspace set up with `scripts/setup.sh` and a trained walking policy. It takes the
-newest walking checkpoint under `runs/`, or the one you give with `--policy`. Without them the arm
+newest walking checkpoint that was packed for a duck (without any, the newest under `runs/`), or the one you give with `--policy`. Without them the arm
 still works, and `list_robots` says why the duck does not.
 
 Your own robots from the workspace's `robots/` folder ([robot-profiles.md](robot-profiles.md)) appear
