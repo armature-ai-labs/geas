@@ -47,6 +47,7 @@ its input closes.
 {"do":"recall","vector":[0.1,0.8],"near":[0.2,0.1,0],"within":0.3,"map":"table","limit":3}
 {"do":"recall","words":"red block","since":1798761600}
 {"do":"picture","id":1798805757742194,"to":"then.jpg"}
+{"do":"note","id":1798805757742194,"note":{"things":["a red block"]}}
 {"do":"forget","ids":[1798805757742194]}
 {"do":"stats"}
 ```
@@ -56,6 +57,7 @@ its input closes.
 | `add` | Stores a moment. Everything is optional; no `time` means now. A picture can also come as base64, in `picture` |
 | `recall` | The closest first, by `vector`, by `words` or both; the newest first without either. `near` with `within` (metres), `map`, `since`, `until`, `kind` and `limit` narrow it down |
 | `picture` | The picture of a moment, to a file, or as base64 without `to` |
+| `note` | Keeps something about a moment that was found out later, such as what is in its picture (`id`, and any JSON as `note`), in place of the note before. It comes back with the moment, and is forgotten with it |
 | `forget` | `ids`, `before` (a time), or `"everything":true` |
 | `tidy` | Empties the journal into a file. Do this before you copy the folder |
 | `stats` | How much there is, and what could not be read |

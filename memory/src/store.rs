@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The memory itself: the journal, the groups, and what is known of every moment, ready to search.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, TryLockError};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -59,6 +60,9 @@ pub struct Hit {
     pub score: f32,
     #[serde(flatten)]
     pub moment: Moment,
+    /// What was noted about it later.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -86,6 +90,8 @@ pub struct Memory {
     known: Vec<Moment>,
     vectors: Vec<f32>,
     damaged: Vec<String>,
+    /// What was noted about a moment after it was stored, by its number. In `notes.jsonl`, one on a line; a later line counts.
+    notes: BTreeMap<u64, serde_json::Value>,
     last: u64,
     /// Held as long as the memory is open: one program at a time.
     _lock: File,
@@ -211,13 +217,100 @@ impl Memory {
         }
         rows.extend(fresh.iter().map(|w| Whole { picture: None, ..w.clone() }));
         rows.sort_by_key(|w| w.moment.id);
-        let mut m =
-            Memory { top, about, files, journal, fresh, groups, known: Vec::with_capacity(rows.len()), vectors: Vec::new(), damaged, last: rows.last().map_or(0, |w| w.moment.id), _lock: lock };
+        let mut m = Memory {
+            top,
+            about,
+            files,
+            journal,
+            fresh,
+            groups,
+            known: Vec::with_capacity(rows.len()),
+            vectors: Vec::new(),
+            damaged,
+            notes: BTreeMap::new(),
+            last: rows.last().map_or(0, |w| w.moment.id),
+            _lock: lock,
+        };
         m.vectors.reserve(rows.len() * m.about.vector_size.unwrap_or(0));
         for w in rows {
             m.learn(w.moment, w.vector.as_deref());
         }
+        m.open_notes()?;
         Ok(m)
+    }
+
+    fn open_notes(&mut self) -> Result<()> {
+        let at = self.top.join("notes.jsonl");
+        if !at.exists() {
+            return Ok(());
+        }
+        let all = fs::read(&at).during("could not read the notes")?;
+        let mut whole = all.is_empty() || all.ends_with(b"\n");
+        for l in all.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+            match serde_json::from_slice(l) {
+                Ok((id, n)) => {
+                    self.notes.insert(id, n);
+                }
+                // The line it was writing when it stopped.
+                Err(_) => whole = false,
+            }
+        }
+        // A note without its moment is only kept while a damaged file may still have that moment.
+        let n = self.notes.len();
+        if self.damaged.is_empty() {
+            self.notes.retain(|id, _| self.known.binary_search_by_key(id, |m| m.id).is_ok());
+        }
+        if !whole || self.notes.len() < n {
+            self.put_notes()
+        } else {
+            Ok(())
+        }
+    }
+    fn put_notes(&self) -> Result<()> {
+        let mut b = Vec::new();
+        for n in &self.notes {
+            serde_json::to_writer(&mut b, &n).during("could not write the notes")?;
+            b.push(b'\n');
+        }
+        put(&self.top.join("notes.jsonl"), &b)
+    }
+    fn drop_notes(&mut self, gone: impl Fn(u64) -> bool) -> Result<()> {
+        let n = self.notes.len();
+        self.notes.retain(|id, _| !gone(*id));
+        if self.notes.len() < n {
+            self.put_notes()
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Notes something about a stored moment, such as what is in its picture, in place of what was noted before. It
+    /// comes back with the moment in `recall`, and is forgotten with it.
+    pub fn note(&mut self, id: u64, note: serde_json::Value) -> Result<()> {
+        if self.known.binary_search_by_key(&id, |m| m.id).is_err() {
+            return err("there is no such moment");
+        }
+        let mut b = serde_json::to_vec(&(id, &note)).during("could not write the note")?;
+        if b.len() > LARGEST_TEXT {
+            return err("the note is too long: 64 KB at most");
+        }
+        b.push(b'\n');
+        // At the end, so that a note costs the same however many there are. In one write; what is cut off is dropped when it opens.
+        let what = "could not write the note";
+        let at = self.top.join("notes.jsonl");
+        let new = !at.exists();
+        let mut f = File::options().create(true).append(true).open(at).during(what)?;
+        let end = f.metadata().during(what)?.len();
+        if let Err(e) = f.write_all(&b).and_then(|_| f.sync_data()) {
+            // Not half a line, which would spoil the next one.
+            let _ = f.set_len(end);
+            return Err(e).during(what);
+        }
+        if new {
+            settle(&self.top)?;
+        }
+        self.notes.insert(id, note);
+        Ok(())
     }
 
     fn learn(&mut self, m: Moment, v: Option<&[f32]>) {
@@ -369,7 +462,7 @@ impl Memory {
             }
         });
         hits.truncate(look.limit.unwrap_or(5));
-        Ok(hits.into_iter().map(|(score, i)| Hit { score, moment: self.known[i].clone() }).collect())
+        Ok(hits.into_iter().map(|(score, i)| Hit { score, note: self.notes.get(&self.known[i].id).cloned(), moment: self.known[i].clone() }).collect())
     }
 
     /// The picture of a moment, as it was stored. `None` if it has none.
@@ -398,6 +491,7 @@ impl Memory {
     /// are in none of the memory's files. Copies made by others, such as a backup, are out of reach.
     pub fn forget(&mut self, ids: &[u64]) -> Result<usize> {
         let gone: HashSet<u64> = ids.iter().copied().collect();
+        self.drop_notes(|id| gone.contains(&id))?;
         let before = self.known.len();
         let model = self.about.vector_model.clone().unwrap_or_default();
         // First the groups. If one fails, what was already forgotten stays forgotten.
@@ -469,6 +563,7 @@ impl Memory {
     /// Forgets everything, damaged files too.
     pub fn forget_everything(&mut self) -> Result<usize> {
         let n = self.known.len();
+        self.drop_notes(|_| true)?;
         self.journal.rewrite(&[])?;
         self.fresh.clear();
         let all = self.top.join("moments");

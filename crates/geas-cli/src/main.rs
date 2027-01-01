@@ -15,6 +15,7 @@ use geas_core::task_file::TaskFile;
 use serde::{Deserialize, Serialize};
 
 mod cloud;
+mod map;
 mod mcp;
 mod operate;
 mod recall;

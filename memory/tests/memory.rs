@@ -187,6 +187,35 @@ fn forgotten_is_gone_from_the_files() {
 }
 
 #[test]
+fn notes_come_back_and_are_forgotten_with_their_moment() {
+    both("notes", |d, k| {
+        let note = |i: usize| serde_json::json!({ "things": [format!("NOTED-{i:05}")] });
+        let of = |m: &Memory, id: u64| m.recall(&Look { limit: Some(1000), ..Look::default() }).unwrap().into_iter().find(|h| h.moment.id == id).unwrap().note;
+        let mut m = Memory::open(d, k).unwrap();
+        let ids: Vec<u64> = (0..70).map(|i| add(&mut m, i)).collect();
+        for i in [1, 2, 69] {
+            m.note(ids[i], note(i)).unwrap();
+        }
+        m.note(ids[2], note(22)).unwrap();
+        assert!(m.note(7, note(7)).is_err() && m.note(ids[3], "x".repeat(70_000).into()).is_err());
+        assert_eq!((of(&m, ids[2]), of(&m, ids[3])), (Some(note(22)), None));
+        drop(m);
+        // It stopped in the middle of a note.
+        let at = d.join("notes.jsonl");
+        fs::write(&at, [fs::read(&at).unwrap(), format!("[{},{{\"thi", ids[5]).into_bytes()].concat()).unwrap();
+        let mut m = Memory::open(d, k).unwrap();
+        m.note(ids[6], note(6)).unwrap();
+        m.forget(&[ids[1], ids[69]]).unwrap();
+        drop(m);
+        assert_eq!((holding(d, "NOTED-00001"), holding(d, "NOTED-00069"), holding(d, "NOTED-00006")), (0, 0, 1));
+        let mut m = Memory::open(d, k).unwrap();
+        assert_eq!((of(&m, ids[2]), of(&m, ids[6]), of(&m, ids[5])), (Some(note(22)), Some(note(6)), None));
+        m.forget_everything().unwrap();
+        assert_eq!(holding(d, "NOTED"), 0);
+    });
+}
+
+#[test]
 fn a_new_day_is_a_new_group_and_old_days_go() {
     both("days", |d, k| {
         let mut m = Memory::open(d, k).unwrap();

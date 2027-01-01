@@ -21,6 +21,21 @@ number has to come out the same in two pictures, because the models guess: of on
 
 `--first` and `--last` then go on to the pictures around it, until the thing is out of view.
 
+## The map
+
+A search finds one picture at a time. To say how many sofas there are in a building, or where one stands, Geas needs to know
+which things are the same. `geas memory map` prepares that:
+
+1. From each place and direction it takes one picture, the sharpest, and the language model lists the things in it, each with
+   a box around it. This is kept with the moment, and forgotten with it.
+2. Where a thing stands is then worked out without a model. The camera's place and lens turn a box into a direction, and the
+   directions from several pictures cross where the thing is. Things of one kind that fit one place are one thing.
+
+The list (`geas memory things`) is a hint, not an answer: it has mistakes in it, most of all from dark pictures. For a
+question, each thing on it is looked at before it counts.
+
+It needs to know where the camera was, and it needs the 9B: the 0.8B cannot do this.
+
 ## Setting it up
 
 Until this is in a release, build both programs from the source:
@@ -46,16 +61,23 @@ geas memory import my-recording --in my-memory
 geas memory recall "a teddy bear" --in my-memory
 geas memory recall "a red toolbox" --in my-memory --last
 geas memory ask "What colour was the sofa?" --in my-memory
+geas memory map --in my-memory
+geas memory ask "How many robots did you see?" --in my-memory
 ```
 
 ```
 I saw a teddy bear on 1 Jan 2027, 20:51:40, 204 s into the recording. I was at -1.9, 7.2 m on the map "bigoffice". (moment 1798816..., 93% sure, 1 picture opened)
 I don't remember seeing an elephant. I opened the 6 likeliest of 411 moments.
 The sofa is brown. I saw the sofa on 1 Jan 2027, 21:38:10, 76 s into the recording. ...
+I know of 4, in 4 places: 2.8, 7.8 m; -2.8, 8.9 m; -4.0, 3.0 m; -3.1, 4.1 m.
 ```
 
 A recording is a folder with `index.json`, a list of `{"t": seconds, "picture": "file.jpg", "x": metres, "y": metres}`. `x`
-and `y` may be missing. `--json` gives answers for programs; without words it reads one thing to look for, or one question, from each line.
+and `y` may be missing. For the map, each entry also needs `"camera": {"at": [x, y, z], "turn": [x, y, z, w]}`: where the
+camera was, in metres with z up, and how it was turned, as a quaternion from the camera (x right, y down, z ahead) to the
+room. And beside it a file `camera.json` with the lens: `{"f": [x, y], "c": [x, y], "size": [1280, 720], "k": [...]}`, in
+pixels; `k` are the four numbers of OpenCV's fisheye model, for a wide lens only.
+ `--json` gives answers for programs; without words it reads one thing to look for, or one question, from each line.
 To look into a memory, take something out or forget it, use the `geas-memory` program ([memory/README.md](../memory/README.md)).
 
 ## How good it is
@@ -88,12 +110,34 @@ Whole questions, as they were written (`geas memory ask`), on the three recordin
 
 Use the 9B for whole questions. The small model often misunderstands what is asked.
 
+With the map (9B, 2 January 2027; the three walks are 1, 5 and 9 minutes long):
+
+| | Without the map | With the map |
+|---|---|---|
+| "How many … did you see?", 13 things, counted by eye: right | 7 | **10** |
+| The same 15 questions: right | 11 | 9 |
+| 20 things that are in it: right / 10 that are not: says it saw them | 16 / 1 | 17 / 1 |
+| How far a thing is from where the map has it, if seen more than once | | 0.6, 0.7 and 0.9 m in the middle case |
+| To read a walk once | | 8 seconds a view: 6, 20 and 45 minutes |
+
+Without the map it says "1 robot" for all three walks; there are 4 in the first, and the map has those 4. What is wrong with
+the map: 11 sofas for about 6 or 7, 4 fridges for 2 or 3, and 2 robots for 3 to 5 in the dark walk.
+
+Of the two questions lost, one is not lost: it saw a guitar 20 seconds before the time in the answers, and it is there in the
+picture. The other is a row of seven lids, counted as 8 in two pictures: two that agree can both be wrong.
+
+The distances were measured with the robot's laser scans, which the map does not use. They grow with the walk, because the
+robot itself gets lost: after six minutes this one believed that two sofas stood 2.5 m from where it had left them. The map
+allows for half a metre a minute. A robot that corrects its own place will do better.
+
 So with the 9B, "I saw" could be trusted in this test, and "I may have seen" is for a person to check: `--json` names the
 moment, and `geas-memory` gives its picture. A search alone, without looking, says that it saw all 10 of the things that
 were never there.
 
 These are small tests and not blind: the builder wrote the first 30 questions, and had read the 15 (by OpenAI's Codex; the
-9 are among them) and changed what the models are told after seeing their first answers to them. Where "may" begins (90% sure) was chosen before this run, but after seeing how sure
+9 are among them) and changed what the models are told after seeing their first answers to them. The things to count were chosen and counted by the builder, from
+small pictures, before the map's answers were seen (for the first walk, after), and two faults were mended after the first
+run (8 of 13). Where "may" begins (90% sure) was chosen before this run, but after seeing how sure
 it had been of two wrong answers. A hidden set waits for the final test.
 
 Bringing in a picture takes 0.04 s. A memory made before sharpness was measured works, but has to be made again to use it.
@@ -104,7 +148,9 @@ looks), at the same speed.
 
 ## Good to know
 
-- The place is where the **robot** was, not where the thing was.
+- "I was at" is where the **robot** was. "It was at about" is where the thing was, and only comes from the map.
+- A count is of what the robot saw and the map tells apart. Things in long rows, such as bottles on a shelf, it gets wrong.
+- `geas memory map` can be stopped; it goes on where it was.
 - "I don't remember seeing" is not "it was not there". It opens 6 pictures (`--looks`), not all of them.
 - Ask about one thing at a time. Questions in other languages can work (Hindi was tried once); the answers are in English.
 - Ask for the colour of a thing that was not there, and if it believes it may have seen one, it names a colour too. It then
