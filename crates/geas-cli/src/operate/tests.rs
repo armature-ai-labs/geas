@@ -65,6 +65,12 @@ fn events(rx: &Receiver<Value>, kind: &str) -> Vec<Value> {
 }
 
 #[test]
+fn the_answer_is_asked_for_in_the_language_of_the_person() {
+    assert!(language("आधा मीटर आगे चलो").starts_with("Hindi") && language("please ಎಡಕ್ಕೆ ತಿರುಗು") == "Kannada");
+    assert!(language("walk back").starts_with("English") && language("Où es-tu ?") == "the language of the words above");
+}
+
+#[test]
 fn stop_words() {
     for yes in ["stop", "STOP!", "Stop it now", "please stop", "ruko", "रुको!", "ನಿಲ್ಲು"] {
         assert!(is_stop(yes), "{yes}");
@@ -155,7 +161,7 @@ fn a_note_is_kept_only_after_a_yes_and_forgetting_leaves_nothing() {
     let note = |t: &str| does(&[("remember", json!({ "note": t }))]);
     let (m, asked) = script(vec![note("Asha likes nods"), says("Shall I keep that?"), note("Ravi is tall"), says("?"), says("Hi Asha.")]);
     let (o, rx) = operator(duck, Some(dir.clone()));
-    let s = Session(o.clone());
+    let s = Session { o: o.clone(), models: PathBuf::from("no-models") };
     o.say("I'm Asha, remember I like nods", std::slice::from_ref(&m)).unwrap();
     let id = events(&rx, "offer")[0]["id"].clone();
     assert!(!dir.join("notes.json").exists());

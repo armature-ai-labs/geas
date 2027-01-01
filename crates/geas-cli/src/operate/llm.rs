@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Asking a language model what to do next: on this computer (Ollama, LM Studio or any server that speaks
-//! OpenAI's chat format) or in the cloud. Two formats: OpenAI's and Anthropic's.
+//! Asking a language model what to do next: on this computer (Geas's own engine, Ollama, LM Studio or any server
+//! that speaks OpenAI's chat format) or in the cloud. Two formats: OpenAI's and Anthropic's.
 //!
 //! A conversation is kept in our own form, so the next step can go to a different model than the last.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::Duration;
 
 use serde_json::{json, Value};
+
+use super::own;
 
 /// A cloud service Geas knows. A key goes only to the address listed here.
 pub struct Provider {
@@ -35,6 +38,8 @@ pub struct Model {
     pub name: String,
     url: String,
     key: String,
+    /// A model file that Geas runs itself; then there is no address yet.
+    file: Option<PathBuf>,
 }
 
 impl Model {
@@ -49,7 +54,21 @@ impl Model {
         } else {
             PROVIDERS.iter().find(|p| p.id == provider).ok_or_else(|| format!("unknown provider \"{provider}\""))?.url
         };
-        Ok(Self { provider: provider.into(), name: name.into(), url: url.into(), key: key.trim().into() })
+        Ok(Self { provider: provider.into(), name: name.into(), url: url.into(), key: key.trim().into(), file: None })
+    }
+
+    /// A model file on this computer, run by Geas's own engine.
+    pub fn own(file: &Path) -> Self {
+        let name = file.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        Self { provider: "local".into(), name, url: String::new(), key: String::new(), file: Some(file.into()) }
+    }
+
+    /// With its address: starts the engine if it is ours and not running yet.
+    fn ready(&self, cancel: &AtomicBool) -> Result<Self, Fail> {
+        Ok(match &self.file {
+            Some(f) => Self { url: own::url(f, cancel)?, ..self.clone() },
+            None => self.clone(),
+        })
     }
 
     pub fn local(&self) -> bool {
@@ -65,6 +84,7 @@ impl Model {
         let host = self.url.split("://").nth(1).unwrap_or("").split(['/', ':']).next().unwrap_or("");
         let place = match host {
             _ if !self.local() => self.provider.as_str(),
+            _ if self.file.is_some() => "on this computer",
             "127.0.0.1" | "localhost" | "[" => "on this computer",
             other => other,
         };
@@ -115,6 +135,7 @@ pub struct Tool {
 
 /// Ask `m` for the next message.
 pub fn ask(m: &Model, system: &str, tools: &[Tool], msgs: &[Msg], cancel: &AtomicBool) -> Result<Reply, Fail> {
+    let m = &m.ready(cancel)?;
     let (path, body) = if m.provider == "anthropic" {
         ("messages", anthropic_body(m, system, tools, msgs))
     } else {
@@ -361,6 +382,13 @@ mod tests {
         let m = Model::new("openai", "x", "http://elsewhere.example/v1", "secret").unwrap();
         assert_eq!(m.url, "https://api.openai.com/v1");
         assert!(Model::new("nobody", "x", "", "").is_err() && Model::new("local", "x", "file:///etc", "").is_err());
+    }
+
+    #[test]
+    fn a_model_of_our_own_has_no_address_and_a_page_cannot_give_it_one() {
+        let m = Model::own(Path::new("/m/Qwen3.5-9B.gguf"));
+        assert_eq!((m.title().as_str(), m.local()), ("Qwen3.5-9B, on this computer", true));
+        assert!(Model::new("local", "x", own::HERE, "").is_err());
     }
 
     #[test]

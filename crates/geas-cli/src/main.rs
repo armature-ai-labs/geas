@@ -78,7 +78,7 @@ enum Cmd {
     /// Let an AI agent operate simulated robots: a Model Context Protocol server on stdin and stdout.
     /// For Claude Code: claude mcp add geas -- geas mcp
     Mcp {
-        /// Walking checkpoint for the simulated microDuck (default: the newest one under runs/)
+        /// Walking checkpoint for the simulated microDuck (default: the newest packed for a duck)
         #[arg(long)]
         policy: Option<PathBuf>,
         /// Its servo model, hd1910 or xl330 (default: from the run's geas.toml)
@@ -86,9 +86,10 @@ enum Cmd {
         motor: Option<String>,
     },
     /// Talk to a simulated microDuck: a language model picks skills, Geas runs and measures them.
-    /// A model on this computer (Ollama, LM Studio) or, with the key in GEAS_MODEL_KEY, one in the cloud
+    /// A model file (Qwen3.5, .gguf) that Geas runs itself, one from Ollama or LM Studio, or, with the key in
+    /// GEAS_MODEL_KEY, one in the cloud
     Operate {
-        /// Walking checkpoint (default: the newest one under runs/)
+        /// Walking checkpoint (default: the newest packed for a duck)
         #[arg(long)]
         policy: Option<PathBuf>,
         /// Its servo model, hd1910 or xl330 (default: from the run's geas.toml)
@@ -97,7 +98,7 @@ enum Cmd {
         /// local, anthropic, openai, google or openrouter
         #[arg(long, default_value = "local")]
         provider: String,
-        /// The model's name, as its service spells it
+        /// The model's name, as its service spells it, or a .gguf file
         #[arg(long, default_value = "")]
         model: String,
         /// Where a local model's server is
@@ -399,7 +400,12 @@ fn main() -> ExitCode {
             if model.is_empty() {
                 bail!("say which model with --model, for example: geas operate --model qwen3.5:9b");
             }
-            let m = operate::llm::Model::new(&provider, &model, &url, &std::env::var("GEAS_MODEL_KEY").unwrap_or_default()).map_err(|e| anyhow::anyhow!(e))?;
+            let m = if provider == "local" && model.ends_with(".gguf") {
+                let f = [PathBuf::from(&model), root.join("models").join(&model)].into_iter().find(|f| f.is_file());
+                operate::llm::Model::own(&f.ok_or_else(|| anyhow::anyhow!("{model} not found"))?.canonicalize()?)
+            } else {
+                operate::llm::Model::new(&provider, &model, &url, &std::env::var("GEAS_MODEL_KEY").unwrap_or_default()).map_err(|e| anyhow::anyhow!(e))?
+            };
             if test {
                 operate::test(&root, robot, &files, m, repeat.max(1)).map_err(|e| anyhow::anyhow!(e))
             } else {
@@ -937,7 +943,7 @@ fn transfer(root: &Path, args: Vec<String>) -> Result<u8> {
     run(&mut cmd)
 }
 
-/// The model, servo and walking policy for the simulated duck. `policy`: none takes the newest under runs/.
+/// The model, servo and walking policy for the simulated duck. `policy`: none takes the newest packed for a duck.
 fn duck_files(root: &Path, policy: Option<PathBuf>, motor: Option<String>) -> Result<mcp::DuckFiles, String> {
     let policy = match policy {
         Some(p) => p,

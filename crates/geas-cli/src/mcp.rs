@@ -342,22 +342,28 @@ fn tools() -> Value {
     ])
 }
 
-/// The newest walking checkpoint under `runs/`.
+/// The walking checkpoint to use when nobody names one: the newest that someone packed for a duck
+/// (`geas export --duck`), because that one was chosen; without any, the newest under `runs/`.
 pub fn newest_walk(root: &Path, task_motor: impl Fn(&Path) -> Option<(String, String)>) -> Option<PathBuf> {
-    let mut best: Option<(std::time::SystemTime, u32, PathBuf)> = None;
+    let mut best: Option<((bool, std::time::SystemTime, u32), PathBuf)> = None;
     for f in std::fs::read_dir(root.join("runs")).ok()?.flatten().filter_map(|d| std::fs::read_dir(d.path()).ok()).flatten().flatten() {
         let path = f.path();
         let Some(n) = path.file_name().and_then(|n| n.to_str()?.strip_prefix("model_")?.strip_suffix(".npz")?.parse::<u32>().ok()) else { continue };
         // Early checkpoints cannot walk yet.
         let Ok(time) = f.metadata().and_then(|m| m.modified()) else { continue };
-        if n < 1000 || best.as_ref().is_some_and(|b| (b.0, b.1) >= (time, n)) {
+        let packed = std::fs::read_dir(path.parent().unwrap()).into_iter().flatten().flatten().any(|f| {
+            let f = f.file_name().to_string_lossy().to_string();
+            f.starts_with(&format!("model_{n}-")) && f.ends_with("-duck.zip")
+        });
+        let key = (packed, time, n);
+        if n < 1000 || best.as_ref().is_some_and(|b| b.0 >= key) {
             continue;
         }
         if task_motor(&path).is_some_and(|(task, _)| crate::tasks::is_walk(&task)) {
-            best = Some((time, n, path));
+            best = Some((key, path));
         }
     }
-    best.map(|b| b.2)
+    best.map(|b| b.1)
 }
 
 #[cfg(test)]
@@ -379,6 +385,23 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_walk_packed_for_a_duck_comes_before_a_newer_one() {
+        let d = std::env::temp_dir().join(format!("geas-walk-{}", std::process::id()));
+        let walk = |_: &Path| Some(("velocity".to_string(), "hd1910".to_string()));
+        for (n, f) in ["a/model_2500.npz", "a/model_500.npz", "b/model_2000.npz"].iter().enumerate() {
+            let f = d.join("runs").join(f);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            let f = std::fs::File::create(f).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1000 * (n as u64 + 1))).unwrap();
+        }
+        let pick = || newest_walk(&d, walk).unwrap().strip_prefix(d.join("runs")).unwrap().to_string_lossy().replace('\\', "/");
+        assert_eq!(pick(), "b/model_2000.npz");
+        std::fs::write(d.join("runs/a/model_2500-velocity-duck.zip"), "").unwrap();
+        assert_eq!(pick(), "a/model_2500.npz");
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     fn server() -> (Arc<Server>, Receiver<Value>) {

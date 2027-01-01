@@ -13,8 +13,13 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   (Anthropic, OpenAI, Google, OpenRouter) picks from seven skills; Geas runs each one, measures what really
   happened and shows it. "Stop" needs no model, an emergency stop holds until a person clears it, and a note is
   kept only after a yes. If a cloud model cannot be reached, a local one can take over. `geas operate --test` gives
-  a model 20 requests and judges where the duck ends up. Not yet tried with a real language model, only with a
-  scripted one. Simulated duck only. See docs/operate.md.
+  a model 20 requests and judges where the duck ends up. Simulated duck only. See docs/operate.md.
+- Geas's own language-model engine, `geas-llm`: put a Qwen3.5 model file (.gguf) in the workspace's `models/` folder and
+  Operate runs it, with no Ollama or other program. In Rust on ggml. It gives the same predictions as the original model
+  in PyTorch, keeps every skill call in a valid form, and reads only what is new in a conversation. Qwen3.5 text models
+  only. Results and limits: docs/operate.md.
+- Operate answers in the language of the person: Geas names it to the model by the letters used (Hindi, Kannada, Tamil,
+  Telugu and others). Small models otherwise answer in English, or stay in the language they began in.
 - Walking from a straight-legged stand: task `velocity-straight`, and the setting `start.straight_legs` for your
   own tasks. Every joint stands at zero, as in try-microduck's ZeroPose policies, because a real duck's neck sags
   in the bent-knee pose. The duck package, `geas mcp` and the checks take the pose from the policy's task. The
@@ -67,6 +72,8 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   `CLA` check passing, with no bypass. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Changed
+- Without `--policy`, `geas operate` and `geas mcp` take the newest walking policy that was packed for a duck, and only
+  without any the newest run. Before, a later experiment could take the place of the policy you chose.
 - The app's local service is now Rust and part of the app itself, instead of a second program in Python. Same
   screens, same saved devices, settings and log. It ends with the app, also when the app is forced to close (the
   Python one kept running). The Models page and Stop all no longer go over HTTP inside the app.

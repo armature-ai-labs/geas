@@ -563,6 +563,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "geas-llm"
+version = "0.2.0"
+dependencies = [
+ "geas-ggml-sys",
+ "geas-vla",
+ "serde_json",
+]
+
+[[package]]
 name = "geas-robot"
 version = "0.2.0"
 dependencies = [
