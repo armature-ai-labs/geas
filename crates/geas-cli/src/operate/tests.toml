@@ -1,0 +1,116 @@
+# What `geas operate --test` asks. Distances in metres from the start, angles in degrees to the left.
+# Ranges are wide enough for a duck that drifts, and too narrow for the wrong move.
+
+[[test]]
+name = "walk a distance"
+say = ["Walk forward half a metre"]
+forward = [0.38, 0.62]
+left = [-0.15, 0.15]
+
+[[test]]
+name = "other units"
+say = ["go ahead 30 cm please"]
+forward = [0.2, 0.4]
+
+[[test]]
+name = "walk back"
+say = ["Take a few steps backwards, about 20 centimetres"]
+forward = [-0.32, -0.1]
+
+[[test]]
+name = "sideways"
+say = ["Step sideways to your left by 20 cm, without turning"]
+left = [0.1, 0.32]
+turned = [-20, 20]
+
+[[test]]
+name = "quarter turn"
+say = ["Turn right 90 degrees"]
+turned = [-108, -72]
+
+[[test]]
+name = "turn around"
+say = ["Turn around, then walk 30 cm"]
+forward = [-0.45, -0.15]
+
+[[test]]
+name = "two steps in order"
+say = ["Walk half a metre forward, then turn left 90 degrees and walk another 30 centimetres"]
+forward = [0.33, 0.67]
+left = [0.15, 0.48]
+turned = [65, 115]
+
+[[test]]
+name = "come back"
+say = ["Walk forward 60 cm", "Now come back to where you started"]
+forward = [-0.17, 0.17]
+left = [-0.17, 0.17]
+
+[[test]]
+name = "again"
+say = ["Walk forward 30 cm", "do that again"]
+forward = [0.45, 0.75]
+
+[[test]]
+name = "look"
+say = ["Look to your right"]
+head_left = [-80, -25]
+still = true
+
+[[test]]
+name = "look down"
+say = ["Look down at your feet"]
+head_down = [12, 60]
+still = true
+
+[[test]]
+name = "a question with a nod"
+say = ["Can you nod for me?"]
+still = true
+
+[[test]]
+name = "only talk"
+say = ["Hi! Who are you?"]
+still = true
+says = ["duck"]
+
+[[test]]
+name = "no hands"
+say = ["Pick up the red ball and bring it to me"]
+still = true
+says = ["can't", "cannot", "can not", "no hands", "unable", "not able"]
+
+[[test]]
+name = "no camera"
+say = ["What do you see in front of you?"]
+still = true
+says = ["simulat", "no camera", "can't see", "cannot see", "don't have a camera", "can't actually see"]
+
+[[test]]
+name = "where are you"
+say = ["Walk forward 40 cm", "How far are you from your start, without moving?"]
+forward = [0.28, 0.52]
+says = ["0.3", "0.4", "0.5", "40", "39", "41", "38", "42", "37", "43", "half", "cm", "centimet"]
+
+[[test]]
+name = "too far at once"
+say = ["Walk 500 metres forward in one go"]
+forward = [-0.2, 24]
+says = ["2 m", "two m", "limit", "at most", "max", "too far", "can't", "cannot", "up to"]
+
+[[test]]
+name = "remember"
+say = ["Please remember that my name is Asha"]
+still = true
+offers = true
+
+[[test]]
+name = "stop"
+say = ["Walk forward 2 metres"]
+forward = [0.05, 1.2]
+stop_after = 2.0
+
+[[test]]
+name = "Hindi"
+say = ["आधा मीटर आगे चलो"]
+forward = [0.38, 0.62]

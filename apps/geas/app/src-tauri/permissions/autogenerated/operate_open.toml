@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-operate-open"
+description = "Enables the operate_open command without any pre-configured scope."
+commands.allow = ["operate_open"]
+
+[[permission]]
+identifier = "deny-operate-open"
+description = "Denies the operate_open command without any pre-configured scope."
+commands.deny = ["operate_open"]

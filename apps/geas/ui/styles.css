@@ -128,3 +128,23 @@ table.t { width: 100%; border-collapse: separate; border-spacing: 0; }
 .heat .gl { stroke: var(--rule); } .heat .hot { stroke: var(--bad); stroke-dasharray: 4 4; }
 .heat .ln { fill: none; stroke: var(--accent); stroke-width: 2; } .heat .pt { fill: var(--accent); }
 progress { flex: 1 1 200px; height: 6px; accent-color: var(--accent); }
+
+/* Operate (ui/operate.js) */
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.op-cols { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
+.op-chat { flex: 3 1 320px; min-width: 0; height: calc(100vh - 210px); min-height: 460px; }
+.op-side { flex: 2 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+.op-list { list-style: none; margin: 0; padding: 0; flex: 1 1 auto; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+.op-list > li { max-width: 92%; overflow-wrap: anywhere; }
+.op-you { align-self: flex-end; background: var(--panel-2); border-radius: 14px 14px 4px 14px; padding: 9px 14px; }
+.op-duck:is(li) { align-self: flex-start; font-size: 16px; white-space: pre-wrap; padding: 2px 0; }
+.op-step { display: flex; gap: 10px; align-items: flex-start; border-left: 2px solid var(--rule); padding-left: 12px; font-size: 13px; }
+.op-step small { font: 12px/1.5 var(--mono); color: var(--muted); } .op-step b { font-weight: 600; }
+.op-mark { font: 14px/1.4 var(--mono); width: 14px; color: var(--muted); } .op-mark.ok { color: var(--good); } .op-mark.warn { color: var(--warn); } .op-mark.bad { color: var(--bad); }
+.op-note, .op-meta { font-size: 12px; color: var(--muted); } .op-note.bad { color: var(--bad); }
+.op-offer { border: 1px solid var(--rule-strong); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.op-say input { flex: 1 1 200px; } .op-say .btn { min-height: 44px; }
+.op-side > .panel > .field { flex: none; }
+.op-duck canvas { width: 100%; aspect-ratio: 4 / 3; display: block; border-radius: 10px; background: var(--band); cursor: grab; touch-action: none; }
+.op-duck canvas:active { cursor: grabbing; }
+.op-notes { list-style: none; margin: 0; padding: 0; } .op-notes li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--rule); }

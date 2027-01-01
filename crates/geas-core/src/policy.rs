@@ -51,8 +51,7 @@ impl Policy {
     }
 
     /// Answers `out` whatever it is given, for tests.
-    #[cfg(test)]
-    pub(crate) fn constant(inputs: usize, out: Vec<f32>) -> Self {
+    pub fn constant(inputs: usize, out: Vec<f32>) -> Self {
         let l = Layer { w: vec![0.0; inputs * out.len()], b: out, cols: inputs };
         Self { mean: vec![0.0; inputs], std: vec![1.0; inputs], layers: vec![l] }
     }

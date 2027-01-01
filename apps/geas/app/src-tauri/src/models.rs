@@ -19,8 +19,13 @@ fn entry(provider: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new(KEYCHAIN_SERVICE, provider).map_err(|e| format!("Keychain: {e}"))
 }
 
+/// The key itself, for the program that calls the model. Never for the page.
+pub(crate) fn key(provider: &str) -> Option<String> {
+    entry(provider).ok()?.get_password().ok().filter(|k| !k.is_empty())
+}
+
 fn has_key(provider: &str) -> bool {
-    entry(provider).and_then(|e| e.get_password().map_err(|e| e.to_string())).is_ok_and(|k| !k.is_empty())
+    key(provider).is_some()
 }
 
 fn current() -> Models {

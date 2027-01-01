@@ -566,6 +566,51 @@ impl BatchEnv {
         }
     }
 
+    /// What the robot looks like: its visual meshes, thinned out for drawing, and where each sits on its body.
+    pub fn look(&self) -> Look {
+        unsafe {
+            let m = &*self.base.0;
+            let n = m.ngeom as usize;
+            let (kind, group, data) = (sl(m.geom_type, n), sl(m.geom_group, n), sl(m.geom_dataid, n));
+            let (body, mat, rgba) = (sl(m.geom_bodyid, n), sl(m.geom_matid, n), sl(m.geom_rgba, 4 * n));
+            let (pos, quat) = (sl(m.geom_pos, 3 * n), sl(m.geom_quat, 4 * n));
+            let mat_rgba = sl(m.mat_rgba, 4 * m.nmat as usize);
+            let mut look = Look::default();
+            let mut known = std::collections::BTreeMap::new();
+            for g in (0..n).filter(|&g| kind[g] == mjtGeom::mjGEOM_MESH as i32 && group[g] == 2 && data[g] >= 0) {
+                let mesh = *known.entry(data[g]).or_insert_with(|| {
+                    let id = data[g] as usize;
+                    let at = |p: *mut i32| *p.add(id) as usize;
+                    let v = sl(m.mesh_vert.add(3 * at(m.mesh_vertadr)), 3 * at(m.mesh_vertnum));
+                    let f = sl(m.mesh_face.add(3 * at(m.mesh_faceadr)), 3 * at(m.mesh_facenum));
+                    look.meshes.push(thin(v, f, 0.0015));
+                    look.meshes.len() - 1
+                });
+                let c = if mat[g] >= 0 { &mat_rgba[4 * mat[g] as usize..][..3] } else { &rgba[4 * g..][..3] };
+                look.pieces.push(Piece {
+                    mesh,
+                    body: body[g] as usize,
+                    pos: std::array::from_fn(|i| pos[3 * g + i]),
+                    quat: std::array::from_fn(|i| quat[4 * g + i]),
+                    rgb: std::array::from_fn(|i| c[i]),
+                });
+            }
+            look
+        }
+    }
+
+    /// Position and orientation (x, y, z, then quaternion w, x, y, z) of every body of robot 0, for drawing.
+    pub fn body_poses(&self, out: &mut Vec<f64>) {
+        out.clear();
+        let d = self.chunks[0].datas[self.chunks[0].envs[0].data_idx].0;
+        unsafe {
+            for b in 0..(*self.base.0).nbody as usize {
+                out.extend_from_slice(sl((*d).xpos.add(3 * b), 3));
+                out.extend_from_slice(sl((*d).xquat.add(4 * b), 4));
+            }
+        }
+    }
+
     pub fn nq(&self) -> usize {
         unsafe { (*self.base.0).nq as usize }
     }
@@ -573,6 +618,58 @@ impl BatchEnv {
     pub fn base_model_ptr(&self) -> *const mjModel {
         self.base.0
     }
+}
+
+/// Meshes and where they sit, from [`BatchEnv::look`].
+#[derive(Clone, Debug, Default)]
+pub struct Look {
+    pub meshes: Vec<Mesh>,
+    pub pieces: Vec<Piece>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mesh {
+    /// x, y, z of every corner (m).
+    pub corners: Vec<f32>,
+    /// Three corners per triangle.
+    pub triangles: Vec<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Piece {
+    pub mesh: usize,
+    pub body: usize,
+    /// On its body.
+    pub pos: [f64; 3],
+    pub quat: [f64; 4],
+    pub rgb: [f32; 3],
+}
+
+/// Join all corners that share a `cell`-sized cube, and drop the triangles that vanish.
+fn thin(v: &[f32], f: &[i32], cell: f32) -> Mesh {
+    let mut cells = std::collections::HashMap::new();
+    let (mut sums, mut of) = (Vec::<[f32; 4]>::new(), Vec::with_capacity(v.len() / 3));
+    for p in v.chunks_exact(3) {
+        let key: [i32; 3] = std::array::from_fn(|i| (p[i] / cell).floor() as i32);
+        let n = *cells.entry(key).or_insert_with(|| {
+            sums.push([0.0; 4]);
+            sums.len() - 1
+        });
+        (0..3).for_each(|i| sums[n][i] += p[i]);
+        sums[n][3] += 1.0;
+        of.push(n as u32);
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut triangles = Vec::new();
+    for t in f.chunks_exact(3) {
+        let t: [u32; 3] = std::array::from_fn(|i| of[t[i] as usize]);
+        let mut key = t;
+        key.sort_unstable();
+        if key[0] != key[1] && key[1] != key[2] && seen.insert(key) {
+            triangles.extend(t);
+        }
+    }
+    Mesh { corners: sums.iter().flat_map(|s| [s[0] / s[3], s[1] / s[3], s[2] / s[3]]).collect(), triangles }
 }
 
 // ───────────────────────────── model preparation ─────────────────────────────

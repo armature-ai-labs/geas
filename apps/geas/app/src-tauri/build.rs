@@ -21,6 +21,7 @@ fn main() {
                 "stop_all", "stop_duck", "arms_scan", "arms_list", "arm_torque", "arm_lower", "arm_nudge", "arm_measure", "arm_calibrate", "arm_rename", "arm_role", "arms_release", "open_ducks", "open_duck", "app_info", "open_releases",
                 "models_overview", "models_route", "models_key_set", "models_key_clear", "models_config_edit", "models_config_check",
                 "workspace_info", "set_workspace", "overview", "run_detail", "task_list", "start_run", "stop_run", "export_duck", "evaluate", "log_tail", "system_info", "cloud_status", "cloud_gpus", "cloud_login", "reveal", "serve_models", "serve_env", "serve_hold", "serve_status", "serve_stop", "serve_sim", "serve_start",
+                "operate_open", "operate_send",
             ])),
     )
     .expect("failed to run tauri-build");
