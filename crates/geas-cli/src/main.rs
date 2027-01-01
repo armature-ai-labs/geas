@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 mod cloud;
 mod mcp;
+mod operate;
 mod robots;
 mod sim;
 mod tasks;
@@ -83,6 +84,34 @@ enum Cmd {
         /// Its servo model, hd1910 or xl330 (default: from the run's geas.toml)
         #[arg(long)]
         motor: Option<String>,
+    },
+    /// Talk to a simulated microDuck: a language model picks skills, Geas runs and measures them.
+    /// A model on this computer (Ollama, LM Studio) or, with the key in GEAS_MODEL_KEY, one in the cloud
+    Operate {
+        /// Walking checkpoint (default: the newest one under runs/)
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        /// Its servo model, hd1910 or xl330 (default: from the run's geas.toml)
+        #[arg(long)]
+        motor: Option<String>,
+        /// local, anthropic, openai, google or openrouter
+        #[arg(long, default_value = "local")]
+        provider: String,
+        /// The model's name, as its service spells it
+        #[arg(long, default_value = "")]
+        model: String,
+        /// Where a local model's server is
+        #[arg(long, default_value = operate::llm::LOCAL[0].1)]
+        url: String,
+        /// Give the model the 20 test requests and judge where the duck ends up
+        #[arg(long)]
+        test: bool,
+        /// How often to ask each test request
+        #[arg(long, default_value_t = 1)]
+        repeat: usize,
+        /// Requests and events as JSON lines, for the app
+        #[arg(long, hide = true)]
+        json: bool,
     },
     /// List training runs with their progress
     Runs {
@@ -359,6 +388,33 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Cmd::Operate { policy, motor, provider, model, url, test, repeat, json } = cli.cmd {
+        let done = find_root(cli.root).and_then(|root| {
+            let (robots, _) = geas_robot::all(Some(&root.join("robots")));
+            let robot = robots.into_iter().find(|r| r.id == "microduck").ok_or_else(|| anyhow::anyhow!("no microduck robot profile"))?;
+            let files = duck_files(&root, policy, motor).map_err(|e| anyhow::anyhow!(e))?;
+            if json {
+                return operate::serve(&root, robot, &files).map(|_| true).map_err(|e| anyhow::anyhow!(e));
+            }
+            if model.is_empty() {
+                bail!("say which model with --model, for example: geas operate --model qwen3.5:9b");
+            }
+            let m = operate::llm::Model::new(&provider, &model, &url, &std::env::var("GEAS_MODEL_KEY").unwrap_or_default()).map_err(|e| anyhow::anyhow!(e))?;
+            if test {
+                operate::test(&root, robot, &files, m, repeat.max(1)).map_err(|e| anyhow::anyhow!(e))
+            } else {
+                operate::chat(&root, robot, &files, vec![m]).map(|_| true).map_err(|e| anyhow::anyhow!(e))
+            }
+        });
+        return match done {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::from(1),
+            Err(e) => {
+                eprintln!("geas: {e:#}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let result = find_root(cli.root.clone()).and_then(|root| match cli.cmd {
         Cmd::Train(a) => train(&root, a),
         Cmd::Eval(a) => eval(&root, a),
@@ -368,7 +424,7 @@ fn main() -> ExitCode {
         Cmd::Runs { limit } => runs(&root, limit),
         Cmd::Doctor => doctor(&root),
         Cmd::New { name, from } => tasks::new(&root, &name, &from),
-        Cmd::Init { .. } | Cmd::Robots { .. } | Cmd::Tasks { .. } | Cmd::Mcp { .. } => unreachable!(),
+        Cmd::Init { .. } | Cmd::Robots { .. } | Cmd::Tasks { .. } | Cmd::Mcp { .. } | Cmd::Operate { .. } => unreachable!(),
         Cmd::Serve { args } => serve(&root, args),
         Cmd::Cloud { cmd } => match cmd {
             CloudCmd::Login { token_stdin: true } => cloud::login_stdin(),
@@ -881,6 +937,27 @@ fn transfer(root: &Path, args: Vec<String>) -> Result<u8> {
     run(&mut cmd)
 }
 
+/// The model, servo and walking policy for the simulated duck. `policy`: none takes the newest under runs/.
+fn duck_files(root: &Path, policy: Option<PathBuf>, motor: Option<String>) -> Result<mcp::DuckFiles, String> {
+    let policy = match policy {
+        Some(p) => p,
+        None => mcp::newest_walk(root, |p| task_motor(p, None, motor.clone()).ok())
+            .ok_or("no walking checkpoint under runs/: train one (geas train configs/hd1910-walk-gpu.toml) or give --policy")?,
+    };
+    let (task, servo) = task_motor(&policy, None, motor.clone()).map_err(|e| format!("{e:#}"))?;
+    let task = TaskFile::load(&task)?;
+    if task.cfg.kind != geas_core::task::TaskKind::Velocity {
+        return Err(format!("{} is a {} policy, not a walking one", policy.display(), task.name));
+    }
+    let robot_dir = root.join(ROBOTS);
+    if !robot_dir.is_dir() {
+        return Err("the robot model is not here: run scripts/setup.sh".into());
+    }
+    let params = if servo == "xl330" { root.join("params/xl330_m6.json") } else { robot_dir.join("hd1910/1910_m6.json") };
+    eprintln!("geas: simulated microDuck walks with {} ({servo})", policy.display());
+    Ok(mcp::DuckFiles { robot_dir, params, servo, straight_legs: task.cfg.straight_legs, policy })
+}
+
 /// `geas mcp`. Works without a workspace, with the simulated arm only: the duck needs the robot model
 /// and a trained policy.
 fn mcp_server(root: Option<PathBuf>, policy: Option<PathBuf>, motor: Option<String>) -> Result<()> {
@@ -891,25 +968,7 @@ fn mcp_server(root: Option<PathBuf>, policy: Option<PathBuf>, motor: Option<Stri
     for (folder, why) in broken {
         eprintln!("geas: skipped {folder}: {why}");
     }
-    let duck = root.ok_or_else(|| "it needs a Geas workspace (run geas init)".to_string()).and_then(|root| {
-        let policy = match policy {
-            Some(p) => p,
-            None => mcp::newest_walk(&root, |p| task_motor(p, None, motor.clone()).ok())
-                .ok_or("no walking checkpoint under runs/: train one (geas train configs/hd1910-walk-gpu.toml) or give --policy")?,
-        };
-        let (task, servo) = task_motor(&policy, None, motor.clone()).map_err(|e| format!("{e:#}"))?;
-        let task = TaskFile::load(&task)?;
-        if task.cfg.kind != geas_core::task::TaskKind::Velocity {
-            return Err(format!("{} is a {} policy, not a walking one", policy.display(), task.name));
-        }
-        let robot_dir = root.join(ROBOTS);
-        if !robot_dir.is_dir() {
-            return Err("the robot model is not here: run scripts/setup.sh".into());
-        }
-        let params = if servo == "xl330" { root.join("params/xl330_m6.json") } else { robot_dir.join("hd1910/1910_m6.json") };
-        eprintln!("geas: simulated microDuck walks with {} ({servo})", policy.display());
-        Ok(mcp::DuckFiles { robot_dir, params, servo, straight_legs: task.cfg.straight_legs, policy })
-    });
+    let duck = root.ok_or_else(|| "it needs a Geas workspace (run geas init)".to_string()).and_then(|root| duck_files(&root, policy, motor));
     if let Err(why) = &duck {
         eprintln!("geas: no simulated microDuck: {why}");
     }

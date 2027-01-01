@@ -8,6 +8,13 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 ## [Unreleased]
 
 ### Added
+- Operate: type to a simulated microDuck, in the app or with `geas operate` in a terminal. A language model on this
+  computer (Ollama, LM Studio, or any server with OpenAI's chat format) or in the cloud with your own key
+  (Anthropic, OpenAI, Google, OpenRouter) picks from seven skills; Geas runs each one, measures what really
+  happened and shows it. "Stop" needs no model, an emergency stop holds until a person clears it, and a note is
+  kept only after a yes. If a cloud model cannot be reached, a local one can take over. `geas operate --test` gives
+  a model 20 requests and judges where the duck ends up. Not yet tried with a real language model, only with a
+  scripted one. Simulated duck only. See docs/operate.md.
 - Walking from a straight-legged stand: task `velocity-straight`, and the setting `start.straight_legs` for your
   own tasks. Every joint stands at zero, as in try-microduck's ZeroPose policies, because a real duck's neck sags
   in the bent-knee pose. The duck package, `geas mcp` and the checks take the pose from the policy's task. The

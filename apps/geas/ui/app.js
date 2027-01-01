@@ -3,6 +3,7 @@
 // Tauri shell adds window.__TAURI__: duck pages open in their own window, and each open duck can be stopped from here.
 import { html, render, useState, useEffect, useRef, useCallback } from './vendor/preact-htm.module.js';
 import { isGeasRoute, geasRoute, geasLeave } from './geas.js';
+import { Operate } from './operate.js';
 
 const tauri = window.__TAURI__?.core;
 const inApp = !!tauri;
@@ -170,6 +171,7 @@ function Rail({ route, devices, about, update, arms }) {
     <a href="#/new" aria-current=${cur('/new')}>Train</a>
     <a href="#/runs" aria-current=${route === '/runs' || route.startsWith('/run/') ? 'page' : undefined}>Runs</a>
     <div class="h">Run</div>
+    <a href="#/operate" aria-current=${cur('/operate')}>Operate</a>
     <a href="#/serve" aria-current=${cur('/serve')} style="justify-content:space-between;align-items:center">Serve<span class="dot ok" id="servedot" hidden aria-label="serving"></span></a>
     <a href="#/deploy" aria-current=${route.startsWith('/deploy') ? 'page' : undefined}>Deploy to the duck</a>
     <a href="#/models" aria-current=${cur('/models')}>Models</a>
@@ -778,13 +780,14 @@ function App() {
   const duck = duckId && (devices?.ducks || []).find((d) => d.id === duckId);
   const crumb = route === '/' ? 'Home' : route === '/add' ? 'Add hardware' : route === '/logs' ? 'Logs & debug' : route === '/models' ? 'Models'
     : route === '/settings' ? 'Settings' : route === '/new' ? 'Train' : route === '/runs' || route.startsWith('/run/') ? 'Runs'
-    : route === '/serve' ? 'Serve' : route.startsWith('/deploy') ? 'Deploy to the duck' : route === '/setup' ? 'Geas workspace'
+    : route === '/operate' ? 'Operate' : route === '/serve' ? 'Serve' : route.startsWith('/deploy') ? 'Deploy to the duck' : route === '/setup' ? 'Geas workspace'
     : duck ? `microDuck › ${duck.nickname}` : arm ? `SO-101 › ${arm.nickname}` : '';
   let page;
   if (route === '/add') page = html`<${AddHardware} catalog=${catalog} />`;
   else if (route === '/logs') page = html`<${Logs} />`;
   else if (route === '/models') page = html`<${ModelsPage} devices=${devices} estop=${estop} />`;
   else if (route === '/settings') page = html`<${Settings} about=${about} update=${update} setUpdate=${setUpdate} setAbout=${setAbout} />`;
+  else if (route === '/operate') page = html`<${Operate} />`;
   else if (armId) page = html`<${ArmPage} id=${armId} arms=${arms} />`;
   else if (isGeasRoute(route)) page = html`<${GeasView} route=${route} />`;
   else if (duckId) page = html`<${DuckPage} id=${duckId} tab=${duckTab} devices=${devices} openIds=${openIds} refreshOpen=${refreshOpen} />`;

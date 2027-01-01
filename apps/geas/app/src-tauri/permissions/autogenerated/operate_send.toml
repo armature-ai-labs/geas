@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-operate-send"
+description = "Enables the operate_send command without any pre-configured scope."
+commands.allow = ["operate_send"]
+
+[[permission]]
+identifier = "deny-operate-send"
+description = "Denies the operate_send command without any pre-configured scope."
+commands.deny = ["operate_send"]

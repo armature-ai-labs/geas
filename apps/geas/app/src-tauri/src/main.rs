@@ -10,6 +10,8 @@ mod arms;
 mod models;
 #[cfg(unix)]
 mod geas;
+#[cfg(unix)]
+mod operate;
 
 use std::path::{Path, PathBuf};
 
@@ -146,6 +148,8 @@ fn stop_all(app: AppHandle, source: Option<String>) -> Result<serde_json::Value,
     // Arms first, straight from here (the service is told after): each stops, comes down slowly and lets go.
     let arms = app.state::<arms::Arms>().stop_all();
     let ducks = stop_duck_windows(&app);
+    #[cfg(unix)]
+    app.state::<operate::Operate>().stop();
     let source = source.unwrap_or_else(|| "button".into());
     let devices: Vec<serde_json::Value> = ducks.into_iter().chain(arms).collect();
     Ok(record_stop(&app.state::<Local>(), &source, &devices))
@@ -242,7 +246,8 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         arms_scan, arms_list, arm_torque, arm_lower, arm_nudge, arm_measure, arm_calibrate, arm_rename, arm_role, arms_release,
         models::models_overview, models::models_route, models::models_key_set, models::models_key_clear,
         models::models_config_edit, models::models_config_check,
-        geas::workspace_info, geas::set_workspace, geas::overview, geas::run_detail, geas::task_list, geas::start_run, geas::stop_run, geas::export_duck, geas::evaluate, geas::log_tail, geas::system_info, geas::cloud_status, geas::cloud_gpus, geas::cloud_login, geas::reveal, geas::serve_models, geas::serve_env, geas::serve_hold, geas::serve_start, geas::serve_status, geas::serve_stop, geas::serve_sim
+        geas::workspace_info, geas::set_workspace, geas::overview, geas::run_detail, geas::task_list, geas::start_run, geas::stop_run, geas::export_duck, geas::evaluate, geas::log_tail, geas::system_info, geas::cloud_status, geas::cloud_gpus, geas::cloud_login, geas::reveal, geas::serve_models, geas::serve_env, geas::serve_hold, geas::serve_start, geas::serve_status, geas::serve_stop, geas::serve_sim,
+        operate::operate_open, operate::operate_send
     ]
 }
 #[cfg(not(unix))]
@@ -288,7 +293,10 @@ fn main() {
         })
         .setup(|app| {
             #[cfg(unix)]
-            geas::allow_runs(app.handle());
+            {
+                geas::allow_runs(app.handle());
+                app.manage(operate::Operate::default());
+            }
             let data = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("geas"));
             app.manage(arms::Arms::new(data));
             let service = start_service(app.handle());
@@ -358,6 +366,10 @@ fn main() {
         if let RunEvent::Exit = event {
             if let Some(a) = handle.try_state::<arms::Arms>() {
                 a.shutdown(); // every arm comes down, then torque off
+            }
+            #[cfg(unix)]
+            if let Some(o) = handle.try_state::<operate::Operate>() {
+                o.close();
             }
         }
     });

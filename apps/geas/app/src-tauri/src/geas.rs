@@ -37,7 +37,7 @@ fn resolve_workspace() -> (PathBuf, &'static str) {
     }
     (home().join("geas"), "default")
 }
-fn workspace() -> PathBuf {
+pub(crate) fn workspace() -> PathBuf {
     let mut g = WORKSPACE.lock().unwrap();
     g.get_or_insert_with(resolve_workspace).0.clone()
 }
@@ -78,7 +78,7 @@ pub fn set_workspace(app: tauri::AppHandle, path: String) -> Result<Value, Strin
 fn runs_dir() -> PathBuf {
     workspace().join("runs")
 }
-fn geas_bin() -> PathBuf {
+pub(crate) fn geas_bin() -> PathBuf {
     workspace().join("target/release/geas")
 }
 

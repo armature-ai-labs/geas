@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use crate::bam::{BamCfg, M6Params};
-use crate::env::BatchEnv;
+use crate::env::{BatchEnv, Look};
 use crate::policy::Policy;
 use crate::task::{TaskCfg, TaskKind, HOME};
 
@@ -20,6 +20,8 @@ pub struct Duck {
     start: [f64; 3],
     fallen: bool,
     state: DuckState,
+    /// Where each body is, for drawing ([`BatchEnv::body_poses`]).
+    poses: Vec<f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -65,7 +67,7 @@ impl Duck {
             ));
         }
         let qpos = vec![0.0; env.nq()];
-        let mut d = Self { env, policy, qpos, home, start: [0.0; 3], fallen: false, state: DuckState::default() };
+        let mut d = Self { env, policy, qpos, home, start: [0.0; 3], fallen: false, state: DuckState::default(), poses: Vec::new() };
         d.reset();
         Ok(d)
     }
@@ -111,6 +113,21 @@ impl Duck {
         &self.state
     }
 
+    /// Its visual meshes, for drawing it.
+    pub fn look(&self) -> Look {
+        self.env.look()
+    }
+
+    /// Position and orientation of each body from the start, in the order [`Duck::look`] numbers them.
+    pub fn poses(&self) -> &[f64] {
+        &self.poses
+    }
+
+    /// Joint positions it stands in, in the profile's order.
+    pub fn home(&self) -> &[f64] {
+        &self.home
+    }
+
     fn read(&mut self) {
         self.env.env_qpos(0, &mut self.qpos);
         let q = &self.qpos;
@@ -128,6 +145,14 @@ impl Duck {
             speed: [critic[0] as f64, critic[1] as f64],
             joints: self.home.iter().enumerate().map(|(j, h)| critic[9 + j] as f64 + h).collect(),
         };
+        // Drawn from the same start as the state is reported.
+        self.env.body_poses(&mut self.poses);
+        let (hs, hc) = (-self.start[2] / 2.0).sin_cos();
+        for b in self.poses.chunks_exact_mut(7) {
+            let (dx, dy, w, x, y, z) = (b[0] - self.start[0], b[1] - self.start[1], b[3], b[4], b[5], b[6]);
+            (b[0], b[1]) = (c * dx + s * dy, c * dy - s * dx);
+            (b[3], b[4], b[5], b[6]) = (hc * w - hs * z, hc * x - hs * y, hc * y + hs * x, hc * z + hs * w);
+        }
     }
 }
 
@@ -162,6 +187,24 @@ mod tests {
             (0..5).for_each(|_| d.tick());
             assert!(off(&d) < 0.15, "{straight}: {:?}", d.state());
         }
+    }
+
+    #[test]
+    fn it_can_be_drawn() {
+        let Some(robot) = robot() else { return };
+        let d = Duck::new(&robot, &robot.join("hd1910/1910_m6.json"), "hd1910", false, frozen_legs()).unwrap();
+        let (look, bodies) = (d.look(), d.poses().len() / 7);
+        assert!(look.pieces.len() > 20 && bodies > 14, "{} pieces, {bodies} bodies", look.pieces.len());
+        assert!(look.pieces.iter().all(|p| p.body < bodies && p.mesh < look.meshes.len()));
+        for m in &look.meshes {
+            let corners = (m.corners.len() / 3) as u32;
+            assert!(m.triangles.len() > 30 && m.triangles.iter().all(|i| *i < corners));
+            assert!(m.corners.iter().all(|x| x.abs() < 0.2), "a part of the duck is not 20 cm long");
+        }
+        // It is drawn where it says it is: body 1 is the trunk.
+        let (p, s) = (&d.poses()[7..14], d.state());
+        let yaw = (2.0 * (p[3] * p[6] + p[4] * p[5])).atan2(1.0 - 2.0 * (p[5] * p[5] + p[6] * p[6]));
+        assert!((p[0] - s.x).abs() < 1e-6 && (p[1] - s.y).abs() < 1e-6 && (yaw - s.yaw).abs() < 1e-6, "{p:?} {s:?}");
     }
 
     #[test]
