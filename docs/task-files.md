@@ -31,6 +31,20 @@ weight = -0.3
 `geas tasks` lists the tasks that come with Geas and your own. The desktop app shows the same list under Train.
 `geas train`, `eval` and `export` take a task by name, by project folder or by file.
 
+## The pose it stands in
+
+A policy's actions and joint readings count from the pose the robot stands in, so a policy only works with the
+pose it was trained with. There are two:
+
+| `start.straight_legs` | Pose | Tasks |
+|---|---|---|
+| `false` | Knees bent, neck 20 degrees forward (the replica's STAND2) | `velocity`, `velocity-real` |
+| `true` | Every joint at zero: straight legs, level head | `velocity-straight` |
+
+On our real duck the neck could not hold the bent-knee pose and the stand never settled; with every joint at zero
+it stands balanced (Priyanka Gupta, try-microduck, software/training/docs/zero-pose-retrain.md). The pose goes with
+the policy in its duck package. Robotd only takes a new pose when it starts: restart it, or the duck, after import.
+
 ## The top of the file
 
 | Key | What it is |

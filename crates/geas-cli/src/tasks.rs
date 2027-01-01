@@ -101,7 +101,7 @@ pub fn run(root: Option<&Path>, cmd: Option<TasksCmd>) -> Result<u8> {
                 println!("{}", serde_json::to_string(&all)?);
                 return Ok(0);
             }
-            let line = |t: &TaskFile| println!("{:<16} {:<7} {}", t.name, kind_name(t.cfg.kind), t.title);
+            let line = |t: &TaskFile| println!("{:<18} {:<7} {}", t.name, kind_name(t.cfg.kind), t.title);
             builtin.for_each(|t| line(&t));
             for (_, t) in &mine {
                 match t {

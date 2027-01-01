@@ -10,12 +10,13 @@ use std::sync::{Arc, OnceLock};
 
 use toml::Value;
 
-use crate::task::{TaskCfg, TaskKind};
+use crate::task::{TaskCfg, TaskKind, HOME};
 
 /// The tasks that come with Geas: name and file.
 const BUILTIN: &[(&str, &str)] = &[
     ("velocity", include_str!("../tasks/velocity.toml")),
     ("velocity-real", include_str!("../tasks/velocity-real.toml")),
+    ("velocity-straight", include_str!("../tasks/velocity-straight.toml")),
     ("standup", include_str!("../tasks/standup.toml")),
     ("standup-roll", include_str!("../tasks/standup-roll.toml")),
     ("standup-roll2", include_str!("../tasks/standup-roll2.toml")),
@@ -147,6 +148,9 @@ macro_rules! ranges {
     };
 }
 
+/// Settings added after runs had already saved whole tasks. A file without one means what it meant then: off.
+const ADDED_LATER: &[&str] = &["start.straight_legs"];
+
 /// Every setting a task file can hold, in the order they are printed.
 pub static FIELDS: &[Field] = &[
     Field {
@@ -159,6 +163,7 @@ pub static FIELDS: &[Field] = &[
     flag!("limits.real_duck", Both, real_limits, "Hold joint targets inside the real duck's limits, and count the joint-limit penalty from there"),
     num!("limits.soft_fraction", Both, Share, soft_limit_factor, "Share of each joint's range that is free of the joint-limit penalty"),
     // start
+    flag!("start.straight_legs", Walk, straight_legs, "Stand with every joint at zero instead of knees bent. A policy only works with the pose it was trained with"),
     range!("start.height", Walk, Any, reset_z, "Trunk height at the start (m)"),
     Field {
         path: "start.mix", about: "How often a robot starts face down, face up, sitting, standing (relative weights)",
@@ -470,6 +475,7 @@ impl TaskFile {
             "name": self.name, "title": self.title, "about": self.about, "kind": kind_name(self.cfg.kind),
             "base": self.base, "iterations": self.iterations, "last_stage": self.last_stage(),
             "builtin": builtin_key(&self.name).is_some(), "warnings": self.warnings,
+            "home": HOME.iter().map(|h| self.cfg.home(h.0)).collect::<Vec<_>>(),
             "commands_start": ranges(0), "commands_end": ranges(u64::MAX),
         })
     }
@@ -737,7 +743,7 @@ fn parse(text: &str, load_base: &dyn Fn(&str) -> Result<TaskFile, String>) -> Re
     }
     if base.is_none() {
         let missing: Vec<_> = (0..FIELDS.len())
-            .filter(|i| FIELDS[*i].applies_to(kind) && !given.contains(i))
+            .filter(|i| FIELDS[*i].applies_to(kind) && !given.contains(i) && !ADDED_LATER.contains(&FIELDS[*i].path))
             .map(|i| FIELDS[i].path)
             .collect();
         if !missing.is_empty() {
@@ -778,7 +784,9 @@ mod tests {
         for step in steps {
             let mut c = t.cfg.clone();
             apply_curriculum(&mut c, step);
-            for f in FIELDS.iter().filter(|f| f.applies_to(c.kind)) {
+            // Settings added since count only where a task uses them, so the older numbers still hold.
+            let used = |f: &&Field| f.applies_to(c.kind) && (!ADDED_LATER.contains(&f.path) || (f.get)(&c) != [0.0]);
+            for f in FIELDS.iter().filter(used) {
                 for x in (f.get)(&c) {
                     for b in step.to_le_bytes().into_iter().chain(x.to_bits().to_le_bytes()) {
                         h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
@@ -797,6 +805,7 @@ mod tests {
         let want = [
             ("velocity", 8_206_665_939_904_285_795_u64),
             ("velocity-real", 3_871_427_552_054_043_350),
+            ("velocity-straight", 14_300_346_799_096_644_118),
             ("standup", 4_096_808_031_560_250_627),
             ("standup-roll", 9_731_238_507_945_303_942),
             ("standup-roll2", 6_390_476_535_255_251_407),
@@ -804,6 +813,15 @@ mod tests {
         ];
         let got: Vec<_> = builtin_names().map(|n| (n, fingerprint(&TaskFile::builtin(n).unwrap()))).collect();
         assert_eq!(got, want);
+    }
+
+    /// A run keeps its whole task. One saved before a setting existed still loads, with that setting off.
+    #[test]
+    fn a_task_saved_before_a_setting_existed_still_loads() {
+        let now = TaskFile::builtin("velocity-real").unwrap();
+        let old: String = now.render().lines().filter(|l| !l.starts_with("straight_legs")).map(|l| format!("{l}\n")).collect();
+        assert_ne!(old, now.render());
+        assert_eq!(fingerprint(&from(&old).unwrap()), fingerprint(&now));
     }
 
     #[test]

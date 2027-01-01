@@ -8,6 +8,13 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 ## [Unreleased]
 
 ### Added
+- Walking from a straight-legged stand: task `velocity-straight`, and the setting `start.straight_legs` for your
+  own tasks. Every joint stands at zero, as in try-microduck's ZeroPose policies, because a real duck's neck sags
+  in the bent-knee pose. The duck package, `geas mcp` and the checks take the pose from the policy's task. The
+  other tasks are unchanged to the bit, and tasks saved by earlier runs still load. No policy trained in Geas with
+  it yet; a ZeroPose policy walks in Geas as it should. See docs/task-files.md.
+- `python/command_response.py` also shows how the hips stand when asked to stand still, and how often a joint
+  leans on its stop.
 - A duck's page has a Computer tab: whether the duck's own computer keeps up with its 50 steps a second,
   its late steps, heat and heat slow-downs, over 1 or 10 minutes. It only reads what the duck's Studio
   already sends to an open page. See docs/duck-computer.md. Tried with a simulated duck only so far.

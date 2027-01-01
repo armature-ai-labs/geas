@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# The pose of Priyanka Gupta's ZeroPose walking policies in try-microduck (PR #18): a real duck's neck sags in the
+# bent-knee pose, and the duck stands balanced with every joint at zero.
+schema = 1
+name = "velocity-straight"
+title = "Walk from a straight-legged stand"
+about = "Walking inside the real duck's limits, standing with straight legs and a level head."
+base = "velocity-real"
+iterations = 3000
+
+[start]
+straight_legs = true

@@ -34,6 +34,8 @@ pub struct DuckFiles {
     pub robot_dir: PathBuf,
     pub params: PathBuf,
     pub servo: String,
+    /// The standing pose of the policy's task.
+    pub straight_legs: bool,
     pub policy: PathBuf,
 }
 
@@ -212,7 +214,7 @@ impl Server {
             Accepts::Commands if r.id == "microduck" => {
                 let f = self.duck.as_ref().map_err(|e| format!("no simulated microDuck: {e}"))?;
                 let policy = Policy::load(&f.policy)?;
-                Body::Duck(Box::new(Duck::new(&f.robot_dir, &f.params, &f.servo, policy)?))
+                Body::Duck(Box::new(Duck::new(&f.robot_dir, &f.params, &f.servo, f.straight_legs, policy)?))
             }
             Accepts::Commands => return Err(format!("there is no simulation for {}", r.id)),
         };
@@ -340,9 +342,9 @@ fn tools() -> Value {
     ])
 }
 
-/// The newest walking checkpoint under `runs/`: (file, servo model).
-pub fn newest_walk(root: &Path, task_motor: impl Fn(&Path) -> Option<(String, String)>) -> Option<(PathBuf, String)> {
-    let mut best: Option<(std::time::SystemTime, u32, PathBuf, String)> = None;
+/// The newest walking checkpoint under `runs/`.
+pub fn newest_walk(root: &Path, task_motor: impl Fn(&Path) -> Option<(String, String)>) -> Option<PathBuf> {
+    let mut best: Option<(std::time::SystemTime, u32, PathBuf)> = None;
     for f in std::fs::read_dir(root.join("runs")).ok()?.flatten().filter_map(|d| std::fs::read_dir(d.path()).ok()).flatten().flatten() {
         let path = f.path();
         let Some(n) = path.file_name().and_then(|n| n.to_str()?.strip_prefix("model_")?.strip_suffix(".npz")?.parse::<u32>().ok()) else { continue };
@@ -351,11 +353,11 @@ pub fn newest_walk(root: &Path, task_motor: impl Fn(&Path) -> Option<(String, St
         if n < 1000 || best.as_ref().is_some_and(|b| (b.0, b.1) >= (time, n)) {
             continue;
         }
-        if let Some((_, servo)) = task_motor(&path).filter(|(task, _)| crate::tasks::is_walk(task)) {
-            best = Some((time, n, path, servo));
+        if task_motor(&path).is_some_and(|(task, _)| crate::tasks::is_walk(&task)) {
+            best = Some((time, n, path));
         }
     }
-    best.map(|b| (b.2, b.3))
+    best.map(|b| b.2)
 }
 
 #[cfg(test)]

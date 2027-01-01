@@ -700,11 +700,7 @@ fn resolve_layout(m: &mjModel, cfg: &TaskCfg) -> Result<Layout, String> {
     let (mut std_stand, mut std_walk, mut leg_mask) =
         (vec![1.0; nj], vec![1.0; nj], vec![false; nj]);
     for (i, n) in joint_names.iter().enumerate() {
-        default_pos[i] = task::HOME
-            .iter()
-            .find(|(k, _)| k == n)
-            .map(|x| x.1)
-            .unwrap_or(0.0);
+        default_pos[i] = cfg.home(n);
         let (s, w) = task::posture_std(n);
         if !s.is_nan() {
             leg_mask[i] = true;

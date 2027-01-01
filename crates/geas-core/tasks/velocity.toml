@@ -17,6 +17,7 @@ real_duck = false  # Hold joint targets inside the real duck's limits, and count
 soft_fraction = 0.9  # Share of each joint's range that is free of the joint-limit penalty
 
 [start]
+straight_legs = false  # Stand with every joint at zero instead of knees bent. A policy only works with the pose it was trained with
 height = [0.12, 0.13]  # Trunk height at the start (m)
 
 [commands]

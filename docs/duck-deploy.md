@@ -19,7 +19,7 @@ The zip holds `policy.onnx` (one file, weights inside), `manifest.json`,
 |---|---|---|
 | observation | 61 floats: gyro, gravity, joint pos - home, joint vel, last action, twist 3, head 4, body 6 | robotd `obs.rs` single layout |
 | action | 14 joint targets = home + 1.0 x output, no EMA, normaliser in the ONNX | geas-core velocity and stand-up tasks |
-| joints, home | robotd order, replica HOME | `task::HOME` |
+| joints, home | robotd order; the standing pose of the policy's task (replica HOME, or all zero with `start.straight_legs`) | `TaskCfg::home` |
 | BAM file, firmware P | `1910_m6.json` (sha256 ef2d51ad...), kp_fw 5 | geas-core `BamCfg` for HD-1910 |
 | task, slot | `Mjlab-Velocity-Flat-MicroDuck-HD1910` -> walk, `Mjlab-StandUp-Flat-MicroDuck-HD1910` -> stand | robotd `task_slot` |
 | command limits | contract: task config ranges; runtime file: last curriculum stage | robotd `clamp_command` |
@@ -41,6 +41,7 @@ The duck runs `robotd validate-policy` again on import, so its installed version
 
 1. Duck on a stand or held, torque off, no walking policy active.
 2. Studio (`http://<your-duck>.local:8000/`), More -> Models -> Import, pick the zip, assign the walk slot.
+   If its standing pose differs from the last walk model's (see [task-files.md](task-files.md)), restart robotd or the duck.
 3. Tuning & Feel: set walk **action scale 1.0, head lowpass 1.0, legs lowpass 1.0**. Geas policies
    are trained without target filters; robotd's defaults (0.5 and 0.7) are for the official alpha
    policies and would put a filter the policy never saw between it and the servos.
