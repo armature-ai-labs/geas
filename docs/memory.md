@@ -59,8 +59,9 @@ Measured on 1 January 2027 on an M2 Max, with the **smallest** model, Qwen3.5 0.
 | 10 things that are not: still says it saw them | 10 | 4 |
 
 On the 267 pictures that DimOS picks from the same walk: search alone 15 right and 10 invented, with looking 18 and 2. Of
-9 harder questions on three recordings, written by another AI (OpenAI's Codex) and not seen while this was built, it
-answered 7. These are small tests, and the first 30 questions were written by the builder.
+9 harder questions on three recordings, written by another AI (OpenAI's Codex), it answered 7. These are small tests and
+not blind: the builder wrote the first 30 questions, had read the 9, and put what to look for into words by hand. Nothing
+was tuned on them. A hidden set waits for the final test.
 
 About 1 second for a question, 0.16 s for each picture opened. Bringing in a picture takes 0.035 s.
 
