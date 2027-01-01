@@ -108,40 +108,187 @@ pub fn tools() -> Vec<Tool> {
     ]
 }
 
-/// Run a skill. `remember` is not one: the operator handles it.
-pub fn run(duck: &SimRobot, name: &str, args: &Value, cancel: &AtomicBool) -> Report {
+/// A skill with its settings, known to be possible.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Move {
+    Walk { way: &'static str, metres: f64 },
+    /// Left is positive.
+    Turn { degrees: f64 },
+    Look { way: &'static str, degrees: f64 },
+    Gesture { nod: bool },
+    Home,
+    Where,
+}
+
+const WALKS: [(&str, [f64; 2]); 4] = [("forward", [1.0, 0.0]), ("back", [-1.0, 0.0]), ("left", [0.0, 1.0]), ("right", [0.0, -1.0])];
+const LOOKS: [&str; 5] = ["left", "right", "up", "down", "ahead"];
+
+fn side(degrees: f64) -> &'static str {
+    if degrees < 0.0 { "right" } else { "left" }
+}
+
+impl Move {
+    pub fn label(&self) -> String {
+        match self {
+            Move::Walk { way, metres } => format!("walk {way} {metres:.2} m"),
+            Move::Turn { degrees } => format!("turn {} {:.0} degrees", side(*degrees), degrees.abs()),
+            Move::Look { way: "ahead", .. } => "look ahead".into(),
+            Move::Look { way, degrees } => format!("look {way} {degrees:.0} degrees"),
+            Move::Gesture { nod } => if *nod { "nod" } else { "shake the head" }.into(),
+            Move::Home => "return to the start".into(),
+            Move::Where => "check position".into(),
+        }
+    }
+    pub fn skill(&self) -> &'static str {
+        match self {
+            Move::Walk { .. } => "walk",
+            Move::Turn { .. } => "turn",
+            Move::Look { .. } => "look",
+            Move::Gesture { .. } => "gesture",
+            Move::Home => "return_to_start",
+            Move::Where => "check_position",
+        }
+    }
+    /// Its settings, complete.
+    pub fn args(&self) -> Value {
+        match self {
+            Move::Walk { way, metres } => json!({ "direction": way, "metres": metres }),
+            Move::Turn { degrees } => json!({ "direction": side(*degrees), "degrees": degrees.abs() }),
+            Move::Look { way: "ahead", .. } => json!({ "direction": "ahead" }),
+            Move::Look { way, degrees } => json!({ "direction": way, "degrees": degrees }),
+            Move::Gesture { nod } => json!({ "kind": if *nod { "nod" } else { "shake" } }),
+            Move::Home | Move::Where => json!({}),
+        }
+    }
+}
+
+/// For a page where a person puts steps together: each skill, its settings, and where a new one begins.
+pub fn forms() -> Value {
+    let pick = |key: &str, of: &[&str]| json!({ "key": key, "options": of });
+    let number = |key: &str, unit: &str, min: f64, max: f64, step: f64, first: f64| json!({ "key": key, "unit": unit, "min": min, "max": max, "step": step, "first": first });
+    json!([
+        { "skill": "walk", "name": "Walk", "fields": [pick("direction", &WALKS.map(|w| w.0)), number("metres", "m", 0.05, FURTHEST, 0.05, 0.5)] },
+        { "skill": "turn", "name": "Turn", "fields": [pick("direction", &["left", "right"]), number("degrees", "degrees", 5.0, 360.0, 5.0, 90.0)] },
+        { "skill": "look", "name": "Look", "fields": [pick("direction", &LOOKS), number("degrees", "degrees", 5.0, 75.0, 5.0, 45.0)] },
+        { "skill": "gesture", "name": "Say yes or no", "fields": [pick("kind", &["nod", "shake"])] },
+        { "skill": "return_to_start", "name": "Return to the start", "fields": [] },
+    ])
+}
+
+/// Whether a skill can be done as asked. Nothing moves. `remember` is not one: the operator handles it.
+pub fn read(name: &str, args: &Value) -> Result<Move, Report> {
     let word = |k: &str| args[k].as_str().unwrap_or("").to_lowercase();
     // Small models send numbers as text now and then.
     let number = |k: &str| args[k].as_f64().or_else(|| args[k].as_str()?.trim().parse().ok());
+    let no = |asked: &str, why: String| Err(Report::refused(asked, why));
     match name {
         "walk" => {
-            let way = word("direction");
-            let Some((forward, left)) = [("forward", (1.0, 0.0)), ("back", (-1.0, 0.0)), ("left", (0.0, 1.0)), ("right", (0.0, -1.0))].into_iter().find(|d| d.0 == way).map(|d| d.1)
-            else {
-                return Report::refused("walk", format!("direction must be forward, back, left or right, not \"{way}\""));
+            let given = word("direction");
+            let Some((way, _)) = WALKS.into_iter().find(|w| w.0 == given) else {
+                return no("walk", format!("direction must be forward, back, left or right, not \"{given}\""));
             };
             match number("metres") {
-                Some(m) if (0.05..=FURTHEST).contains(&m) => walk(duck, &way, [forward, left], m, cancel),
-                Some(m) => Report::refused(&format!("walk {way} {m} m"), format!("one walk is 0.05 to {FURTHEST} metres")),
-                None => Report::refused("walk", "metres must be a number"),
+                Some(metres) if (0.05..=FURTHEST).contains(&metres) => Ok(Move::Walk { way, metres }),
+                Some(m) => no(&format!("walk {way} {m} m"), format!("one walk is 0.05 to {FURTHEST} metres")),
+                None => no("walk", "metres must be a number".into()),
             }
         }
         "turn" => {
             let way = word("direction");
             if !["left", "right"].contains(&way.as_str()) {
-                return Report::refused("turn", format!("direction must be left or right, not \"{way}\""));
+                return no("turn", format!("direction must be left or right, not \"{way}\""));
             }
             match number("degrees") {
-                Some(d) if (5.0..=360.0).contains(&d) => turn(duck, if way == "left" { d } else { -d }, cancel),
-                Some(d) => Report::refused(&format!("turn {way} {d} degrees"), "one turn is 5 to 360 degrees"),
-                None => Report::refused("turn", "degrees must be a number"),
+                Some(d) if (5.0..=360.0).contains(&d) => Ok(Move::Turn { degrees: if way == "left" { d } else { -d } }),
+                Some(d) => no(&format!("turn {way} {d} degrees"), "one turn is 5 to 360 degrees".into()),
+                None => no("turn", "degrees must be a number".into()),
             }
         }
-        "look" => look(duck, &word("direction"), number("degrees"), cancel),
-        "gesture" => gesture(duck, &word("kind"), cancel),
-        "return_to_start" => home(duck, cancel),
-        "check_position" => Report { skill: None, asked: "check position".into(), measured: place(duck), outcome: Outcome::Reached },
-        _ => Report::refused(name, format!("there is no skill \"{name}\"")),
+        "look" => {
+            let given = word("direction");
+            let Some(way) = LOOKS.into_iter().find(|w| *w == given) else {
+                return no("look", format!("direction must be left, right, up, down or ahead, not \"{given}\""));
+            };
+            let sideways = ["left", "right"].contains(&way);
+            let most = if sideways { 75.0 } else { 50.0 };
+            let degrees = number("degrees").filter(|_| way != "ahead").unwrap_or(if sideways { 45.0 } else { 25.0 });
+            let m = Move::Look { way, degrees };
+            if (5.0..=most).contains(&degrees) { Ok(m) } else { no(&m.label(), format!("looking {way} is 5 to {most:.0} degrees")) }
+        }
+        "gesture" => match word("kind").as_str() {
+            "nod" => Ok(Move::Gesture { nod: true }),
+            "shake" => Ok(Move::Gesture { nod: false }),
+            other => no("gesture", format!("kind must be nod or shake, not \"{other}\"")),
+        },
+        "return_to_start" => Ok(Move::Home),
+        "check_position" => Ok(Move::Where),
+        _ => no(name, format!("there is no skill \"{name}\"")),
+    }
+}
+
+/// A skill from a line of words, as [`Move::label`] writes it and people do: "walk forward 0.5 m", "nod".
+pub fn from_words(line: &str) -> Result<Move, String> {
+    let low = line.to_lowercase();
+    // "40cm" is two words, "2." at the front of a list is none.
+    let mut words: Vec<String> = Vec::new();
+    for w in low.split(|c: char| c.is_whitespace() || ",;:()*".contains(c)).map(|w| w.trim_matches('.')).filter(|w| w.chars().any(char::is_alphanumeric)) {
+        match w.find(|c: char| !c.is_ascii_digit() && c != '.') {
+            Some(n) if n > 0 => words.extend([w[..n].to_string(), w[n..].to_string()]),
+            _ => words.push(w.into()),
+        }
+    }
+    let numbered = words.len() > 1 && words[0].bytes().all(|b| b.is_ascii_digit());
+    let words = &words[usize::from(numbered)..];
+    let has = |any: &[&str]| words.iter().find(|w| any.contains(&w.as_str())).map(|w| w.as_str());
+    let number = words.iter().enumerate().find_map(|(n, w)| Some((w.parse::<f64>().ok()?, words.get(n + 1).map_or("", |u| u.as_str()))));
+    let mut args = json!({});
+    let name = match words.first().map_or("", |w| w.as_str()) {
+        "walk" | "step" => {
+            args["direction"] = json!(has(&["forward", "forwards", "back", "backward", "backwards", "left", "right"]).map(|w| if w.starts_with("back") { "back" } else { w.trim_end_matches("s") }));
+            args["metres"] = json!(number.map(|(v, unit)| if unit.starts_with("cm") || unit.starts_with("centi") { v / 100.0 } else { v }));
+            "walk"
+        }
+        "turn" => {
+            args["direction"] = json!(has(&["left", "right"]));
+            args["degrees"] = json!(number.map(|n| n.0));
+            "turn"
+        }
+        "look" => {
+            args["direction"] = json!(has(&LOOKS));
+            args["degrees"] = json!(number.map(|n| n.0));
+            "look"
+        }
+        "nod" | "shake" => {
+            args["kind"] = json!(words[0]);
+            "gesture"
+        }
+        "return" => "return_to_start",
+        _ => return Err(format!("\"{}\" is not a step. A step is one of: {LINES}", line.trim())),
+    };
+    read(name, &args).map_err(|r| format!("\"{}\": {}", line.trim(), r.measured))
+}
+
+const LINES: &str = "walk forward|back|left|right <0.05 to 2> m; turn left|right <5 to 360> degrees; look left|right|up|down (add <5 to 50> degrees only if the person said how far); look ahead; nod; shake the head; return to the start";
+
+/// What a model has while it plans: nothing that moves the duck.
+pub fn planning_tools() -> Vec<Tool> {
+    let plan = Tool {
+        name: "make_plan",
+        about: "Put a plan on the screen for the person to look at, change and run. Nothing moves. It takes the place of the plan that is there.",
+        params: json!({ "type": "object", "properties": { "steps": { "type": "string", "description": format!("All the steps in order, one on each line. Each line is one of: {LINES}") } }, "required": ["steps"] }),
+    };
+    std::iter::once(plan).chain(tools().into_iter().filter(|t| ["check_position", "remember"].contains(&t.name))).collect()
+}
+
+/// Do it, and measure what came of it.
+pub fn run(duck: &SimRobot, m: &Move, cancel: &AtomicBool) -> Report {
+    match m {
+        Move::Walk { way, metres } => walk(duck, way, WALKS.iter().find(|w| w.0 == *way).unwrap().1, *metres, cancel),
+        Move::Turn { degrees } => turn(duck, *degrees, cancel),
+        Move::Look { way, degrees } => look(duck, way, *degrees, cancel),
+        Move::Gesture { nod } => gesture(duck, *nod, cancel),
+        Move::Home => home(duck, cancel),
+        Move::Where => Report { skill: None, asked: m.label(), measured: place(duck), outcome: Outcome::Reached },
     }
 }
 
@@ -213,7 +360,7 @@ fn walk(duck: &SimRobot, name: &str, dir: [f64; 2], metres: f64, cancel: &Atomic
 }
 
 fn turn(duck: &SimRobot, degrees: f64, cancel: &AtomicBool) -> Report {
-    let side = if degrees < 0.0 { "right" } else { "left" };
+    let side = side(degrees);
     let goal = degrees.to_radians();
     let r = duck.drive(4.0 + goal.abs() / 0.15, cancel, |w| {
         let to_go = (goal - w.turned) * goal.signum();
@@ -280,21 +427,14 @@ fn pose(duck: &SimRobot, yaw: f64, pitch: f64, seconds: f64, cancel: &AtomicBool
     duck.pose_head([0.0, pitch.to_radians(), yaw.to_radians(), 0.0], seconds, cancel)
 }
 
-fn look(duck: &SimRobot, way: &str, degrees: Option<f64>, cancel: &AtomicBool) -> Report {
-    let side = ["left", "right"].contains(&way);
-    let most = if side { 75.0 } else { 50.0 };
-    let d = degrees.filter(|_| way != "ahead").unwrap_or(if side { 45.0 } else { 25.0 });
-    let asked = if way == "ahead" { "look ahead".into() } else { format!("look {way} {d:.0} degrees") };
-    if !(5.0..=most).contains(&d) {
-        return Report::refused(&asked, format!("looking {way} is 5 to {most:.0} degrees"));
-    }
+fn look(duck: &SimRobot, way: &'static str, d: f64, cancel: &AtomicBool) -> Report {
+    let asked = Move::Look { way, degrees: d }.label();
     let (yaw, pitch) = match way {
         "left" => (d, 0.0),
         "right" => (-d, 0.0),
         "up" => (0.0, -d),
         "down" => (0.0, d),
-        "ahead" => (0.0, 0.0),
-        _ => return Report::refused("look", format!("direction must be left, right, up, down or ahead, not \"{way}\"")),
+        _ => (0.0, 0.0),
     };
     match pose(duck, yaw, pitch, 1.0, cancel) {
         Err(why) => Report::refused(&asked, why),
@@ -306,12 +446,7 @@ fn look(duck: &SimRobot, way: &str, degrees: Option<f64>, cancel: &AtomicBool) -
     }
 }
 
-fn gesture(duck: &SimRobot, kind: &str, cancel: &AtomicBool) -> Report {
-    let nod = match kind {
-        "nod" => true,
-        "shake" => false,
-        _ => return Report::refused("gesture", format!("kind must be nod or shake, not \"{kind}\"")),
-    };
+fn gesture(duck: &SimRobot, nod: bool, cancel: &AtomicBool) -> Report {
     let asked = if nod { "nod" } else { "shake the head" };
     let (mut low, mut high) = (f64::MAX, f64::MIN);
     for to in [1.0, -1.0, 1.0, -1.0, 0.0] {
@@ -326,4 +461,25 @@ fn gesture(duck: &SimRobot, kind: &str, cancel: &AtomicBool) -> Report {
     }
     let want = if nod { 18.0 } else { 28.0 };
     Report { skill: Some("gesture".into()), asked: asked.into(), measured: format!("the head moved {:.0} degrees to and fro", high - low), outcome: outcome(End::Done, high - low > want) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_of_words_is_a_skill_and_back() {
+        for m in [Move::Walk { way: "forward", metres: 0.5 }, Move::Walk { way: "back", metres: 1.25 }, Move::Walk { way: "left", metres: 0.05 }, Move::Turn { degrees: -90.0 }, Move::Look { way: "down", degrees: 20.0 }, Move::Look { way: "ahead", degrees: 25.0 }, Move::Gesture { nod: false }, Move::Gesture { nod: true }, Move::Home] {
+            assert_eq!(from_words(&m.label()).unwrap(), m);
+        }
+        let same = |a: &str, b: &str| assert_eq!(from_words(a).unwrap().label(), b);
+        same("3. Walk forwards 40cm", "walk forward 0.40 m");
+        same("2) walk backward 1 metre.", "walk back 1.00 m");
+        same("- turn right by 45°", "turn right 45 degrees");
+        same("Look left", "look left 45 degrees");
+        same("nod.", "nod");
+        for (bad, why) in [("walk forward 50 m", "0.05 to 2"), ("walk forward", "must be a number"), ("walk 1 m", "direction"), ("jump", "is not a step"), ("stand up", "is not a step"), ("turn right -90 degrees", "5 to 360"), ("", "is not a step")] {
+            assert!(from_words(bad).unwrap_err().contains(why), "{bad}: {:?}", from_words(bad));
+        }
+    }
 }

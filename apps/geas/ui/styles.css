@@ -132,7 +132,10 @@ progress { flex: 1 1 200px; height: 6px; accent-color: var(--accent); }
 /* Operate (ui/operate.js) */
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .op-cols { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
-.op-chat { flex: 3 1 320px; min-width: 0; height: calc(100vh - 210px); min-height: 460px; }
+.op-main { flex: 3 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+.op-chat { min-width: 0; height: calc(100vh - 210px); min-height: 460px; }
+/* With a plan there is room for both next to the duck. */
+.op-main.planned .op-chat { height: calc(50vh - 90px); min-height: 330px; }
 .op-side { flex: 2 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
 .op-list { list-style: none; margin: 0; padding: 0; flex: 1 1 auto; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
 .op-list > li { max-width: 92%; overflow-wrap: anywhere; }
@@ -145,6 +148,11 @@ progress { flex: 1 1 200px; height: 6px; accent-color: var(--accent); }
 .op-offer { border: 1px solid var(--rule-strong); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
 .op-say input { flex: 1 1 200px; } .op-say .btn { min-height: 44px; }
 .op-side > .panel > .field { flex: none; }
-.op-duck canvas { width: 100%; aspect-ratio: 4 / 3; display: block; border-radius: 10px; background: var(--band); cursor: grab; touch-action: none; }
+.op-duck canvas { width: 100%; aspect-ratio: 16 / 10; display: block; border-radius: 10px; background: var(--band); cursor: grab; touch-action: none; }
 .op-duck canvas:active { cursor: grabbing; }
+.op-first { flex: 1 1 100%; } .op-say .op-first input { flex: none; }
+.op-small { min-height: 32px; padding: 4px 12px; font-size: 12px; flex: none; white-space: nowrap; }
+.op-plan-list { list-style: none; margin: 0; padding: 0; max-height: max(230px, 32vh); overflow-y: auto; } .op-plan { scroll-margin: 70px 0 20px; } .op-plan-list > li { padding: 8px 0; border-bottom: 1px solid var(--rule); font-size: 13px; overflow-wrap: anywhere; }
+.op-plan-line { display: flex; gap: 10px; align-items: flex-start; } .op-plan-line small { font: 12px/1.5 var(--mono); color: var(--muted); } .op-plan-line b { font-weight: 600; }
+.op-plan-list .op-mark { width: 20px; flex: none; } .op-plan-edit { padding: 10px 0 4px 30px; } .op-plan-edit select, .op-plan-edit input { width: auto; } .op-plan-edit input { max-width: 92px; min-height: 44px; border-radius: 10px; border: 1px solid var(--rule); background: var(--panel-2); color: var(--ink); padding: 0 12px; font: inherit; }
 .op-notes { list-style: none; margin: 0; padding: 0; } .op-notes li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--rule); }

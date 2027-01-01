@@ -9,6 +9,7 @@ mod exam;
 pub mod llm;
 mod memory;
 pub mod own;
+mod plan;
 mod skills;
 
 use std::io::{BufRead, Write};
@@ -28,9 +29,12 @@ use crate::mcp::DuckFiles;
 use crate::sim::{Body, SimRobot};
 use llm::{Call, Fail, Model, Msg};
 use memory::{tidy, Memory};
+use plan::{Plan, Saved, Shelf, State, Step};
 use skills::{Outcome, Report};
 
 const PROMPT: &str = include_str!("prompt.md");
+/// Added when the person wants to see a plan before anything moves.
+const PLAN_PROMPT: &str = include_str!("plan_prompt.md");
 /// Most answers a model may give to one request, so that it cannot go on for ever.
 const MOST_STEPS: usize = 12;
 /// Requests the model still sees.
@@ -50,6 +54,9 @@ pub struct Operator {
     turn: Mutex<Option<Arc<AtomicBool>>>,
     /// Notes the model offered to keep, until the person answers.
     offers: Mutex<Vec<(u64, String)>>,
+    /// The plan on the screen.
+    plan: Mutex<Plan>,
+    shelf: Shelf,
     log: Mutex<Option<(PathBuf, std::fs::File)>>,
     out: Out,
 }
@@ -63,6 +70,23 @@ pub struct Turn {
     /// Why no model answered.
     pub error: Option<String>,
     pub tokens: u64,
+}
+
+/// A model's plan, if every line of it can be done.
+fn write_plan(c: &Call, planned: &mut Vec<Step>) -> (String, Outcome) {
+    if c.name != "make_plan" {
+        return ("nothing can move now: the person wants to see a plan first. Use make_plan".into(), Outcome::Refused);
+    }
+    let lines = c.args["steps"].as_str().unwrap_or("").lines().filter(|l| !l.trim().is_empty());
+    let steps = lines.map(|l| skills::from_words(l).map(|m| Step::of(&m))).collect::<Result<Vec<_>, _>>().and_then(|s| plan::check(&s));
+    match steps {
+        Err(why) => (format!("not on the screen: {why}. Make the whole plan again"), Outcome::Refused),
+        Ok(s) if s.is_empty() => ("the plan has no steps".into(), Outcome::Refused),
+        Ok(s) => {
+            *planned = s;
+            (json!({ "on_the_screen": Plan::new("", "", planned.clone()).in_words(), "result": "nothing is done yet; the person can run it" }).to_string(), Outcome::Reached)
+        }
+    }
 }
 
 /// The language to answer in, by the letters the person used. Small models otherwise stay in the language they began in.
@@ -93,6 +117,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Operator {
     /// `folder`: none keeps nothing on disk.
     fn new(duck: Arc<SimRobot>, folder: Option<PathBuf>, out: Out) -> Result<Arc<Self>, String> {
+        let shelf = Shelf(folder.as_ref().map(|d| d.join("plans")));
         let log = match &folder {
             None => None,
             Some(d) => Some(open_log(d)?),
@@ -103,6 +128,8 @@ impl Operator {
             talk: Mutex::default(),
             turn: Mutex::default(),
             offers: Mutex::default(),
+            plan: Mutex::default(),
+            shelf,
             log: Mutex::new(log),
             out,
         }))
@@ -194,8 +221,8 @@ impl Operator {
     }
 
     /// Work on one request until it is done, stopped or given up. `models`: the first is asked; the next ones
-    /// only when it cannot be reached.
-    pub fn say(&self, text: &str, models: &[Model]) -> Result<Turn, String> {
+    /// only when it cannot be reached. `planning`: nothing moves, the skills become a plan on the screen.
+    pub fn say(&self, text: &str, models: &[Model], planning: bool) -> Result<Turn, String> {
         let text = text.trim();
         if text.is_empty() {
             return Err("say something first".into());
@@ -212,32 +239,49 @@ impl Operator {
             }
             return Ok(Turn::default());
         }
+        let plan = lock(&self.plan).clone();
+        let shown = if planning && !plan.steps.is_empty() { format!(" The plan on the screen now: {}.", plan.in_words()) } else { String::new() };
+        self.ask(text, &format!("{text}\n\n[Answer in {}.{shown}", language(text)), text, models, planning, 0)
+    }
+
+    /// `shown` to the person, `text` to the model, which still lacks where the duck is.
+    fn ask(&self, shown: &str, text: &str, request: &str, models: &[Model], planning: bool, new_ways: usize) -> Result<Turn, String> {
         if models.is_empty() {
             return Err("choose a model first".into());
         }
-        let cancel = Arc::new(AtomicBool::new(false));
-        {
-            let mut t = lock(&self.turn);
-            if t.is_some() {
-                return Err("still working on the last request. Say stop to end it".into());
-            }
-            *t = Some(cancel.clone());
-        }
+        let cancel = self.begin()?;
         let begun = Instant::now();
-        self.tell(json!({ "ev": "person", "text": text }));
+        self.tell(json!({ "ev": "person", "text": shown }));
         let mut turn = Turn::default();
-        self.work(text, models, &cancel, &mut turn);
+        self.add(Msg::Person(format!("{text} Where the duck is now: {}]", skills::place(&self.duck))));
+        let mut planned = planning.then(Vec::new);
+        self.work(models, &cancel, &mut turn, &mut planned);
+        if let Some(steps) = planned.filter(|p| !p.is_empty() && turn.error.is_none() && !cancel.load(Ordering::SeqCst)) {
+            *lock(&self.plan) = Plan { new_ways, ..Plan::new(request, request, steps) };
+            self.tell_plan();
+        }
         *lock(&self.turn) = None;
         self.tell(json!({ "ev": "done", "seconds": round(begun.elapsed().as_secs_f64()), "tokens": turn.tokens, "error": turn.error }));
         Ok(turn)
     }
 
-    fn work(&self, text: &str, models: &[Model], cancel: &AtomicBool, turn: &mut Turn) {
-        let tools = skills::tools();
-        self.add(Msg::Person(format!("{text}\n\n[Answer in {}. Where the duck is now: {}]", language(text), skills::place(&self.duck))));
+    /// One thing at a time: take the turn, or say that it is taken.
+    fn begin(&self) -> Result<Arc<AtomicBool>, String> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut t = lock(&self.turn);
+        if t.is_some() {
+            return Err("still working on the last request. Say stop to end it".into());
+        }
+        *t = Some(cancel.clone());
+        Ok(cancel)
+    }
+
+    fn work(&self, models: &[Model], cancel: &AtomicBool, turn: &mut Turn, planned: &mut Option<Vec<Step>>) {
+        let tools = if planned.is_some() { skills::planning_tools() } else { skills::tools() };
+        let more = if planned.is_some() { PLAN_PROMPT } else { "" };
         let mut use_model = 0;
         for _ in 0..MOST_STEPS {
-            let system = format!("{PROMPT}{}", lock(&self.memory).prompt());
+            let system = format!("{PROMPT}{more}{}", lock(&self.memory).prompt());
             let talk = lock(&self.talk).clone();
             let (reply, by, took) = loop {
                 let m = &models[use_model];
@@ -258,7 +302,7 @@ impl Operator {
             };
             turn.tokens += reply.tokens_in + reply.tokens_out;
             self.tell(json!({ "ev": "answered", "model": by.title(), "local": by.local(), "seconds": round(took.as_secs_f64()),
-                "tokens_in": reply.tokens_in, "tokens_out": reply.tokens_out, "cost": reply.cost, "prompt": prompt_version() }));
+                "tokens_in": reply.tokens_in, "tokens_out": reply.tokens_out, "cost": reply.cost, "prompt": prompt_version(more) }));
             self.add(Msg::Model { text: reply.text.clone(), calls: reply.calls.clone(), raw: reply.raw, by: (by.provider.clone(), by.name.clone()) });
             if !reply.text.is_empty() {
                 self.tell(json!({ "ev": "say", "text": reply.text, "by": by.title() }));
@@ -277,7 +321,10 @@ impl Operator {
                 let (text, bad) = match halted {
                     Some(why) => (format!("not started: {why}"), true),
                     None => {
-                        let (text, outcome) = self.step(c, cancel, turn);
+                        let (text, outcome) = match planned {
+                            Some(p) if c.name != "remember" && c.name != "check_position" => write_plan(c, p),
+                            _ => self.step(c, cancel, turn),
+                        };
                         halted = match outcome {
                             Outcome::Stopped => Some("the person stopped it"),
                             Outcome::Fell => Some("the duck fell over"),
@@ -322,17 +369,126 @@ impl Operator {
                 }
             };
         }
-        self.tell(json!({ "ev": "step_began", "skill": c.name, "args": c.args }));
-        let r = skills::run(&self.duck, &c.name, &c.args, cancel);
-        self.tell(json!({ "ev": "step", "skill": c.name, "report": r.to_value() }));
+        let r = self.act(&c.name, &c.args, cancel);
+        let answer = (json!({ "asked": r.asked, "measured": r.measured, "result": r.outcome.word(), "now": skills::place(&self.duck) }).to_string(), r.outcome);
+        turn.reports.push(r);
+        answer
+    }
+
+    /// Do one skill, measure it and keep count of it.
+    fn act(&self, skill: &str, args: &Value, cancel: &AtomicBool) -> Report {
+        let (m, args) = match skills::read(skill, args) {
+            Ok(m) => (Ok(m.clone()), m.args()),
+            Err(r) => (Err(r), args.clone()),
+        };
+        self.tell(json!({ "ev": "step_began", "skill": skill, "args": args }));
+        let r = m.map_or_else(|r| r, |m| skills::run(&self.duck, &m, cancel));
+        self.tell(json!({ "ev": "step", "skill": skill, "report": r.to_value() }));
         if r.skill.is_some() {
             if let Err(e) = self.change_memory(|m| m.count(&r)) {
                 self.tell(json!({ "ev": "problem", "text": e }));
             }
         }
-        let answer = (json!({ "asked": r.asked, "measured": r.measured, "result": r.outcome.word(), "now": skills::place(&self.duck) }).to_string(), r.outcome);
-        turn.reports.push(r);
-        answer
+        r
+    }
+
+    fn tell_plan(&self) {
+        let p = lock(&self.plan).to_value();
+        self.tell(json!({ "ev": "plan", "plan": p }));
+    }
+
+    fn tell_plans(&self) {
+        let (good, bad) = self.shelf.list();
+        let plans: Vec<Value> = good.into_iter().map(|(id, name)| json!({ "id": id, "name": name })).collect();
+        (self.out)(json!({ "ev": "plans", "plans": plans, "damaged": bad }));
+    }
+
+    /// Put a plan on the screen in place of the one there: the person wrote or changed it. What was measured goes,
+    /// because it belonged to the old one.
+    fn set_plan(&self, name: &str, steps: &[Step]) -> Result<(), String> {
+        // Held until the plan is in place, so that none can begin in between.
+        let turn = lock(&self.turn);
+        if turn.is_some() {
+            return Err("wait until the duck is done, or stop it, before you change the plan".into());
+        }
+        let steps = plan::check(steps)?;
+        {
+            let mut p = lock(&self.plan);
+            let request = if steps.is_empty() { String::new() } else { p.request.clone() };
+            *p = Plan::new(name, &request, steps);
+        }
+        self.tell_plan();
+        Ok(())
+    }
+
+    /// Do the plan on the screen from step `from` (the first is 0). Needs no model. Ends at the first step that does
+    /// not work out.
+    pub fn run_plan(&self, from: usize) -> Result<Turn, String> {
+        let cancel = self.begin()?;
+        let begun = Instant::now();
+        let mut turn = Turn::default();
+        let steps = {
+            let mut p = lock(&self.plan);
+            if from >= p.steps.len() {
+                // The plan is let go first: everywhere else the turn is taken before the plan.
+                drop(p);
+                *lock(&self.turn) = None;
+                return Err("there is no such step in the plan".into());
+            }
+            // Only a plan that came to its end earns new tries. One that replaced another keeps the count.
+            if p.state == State::Done {
+                p.new_ways = 0;
+            }
+            (p.state, p.at) = (State::Running, from);
+            p.reports[from..].fill(None);
+            p.steps.clone()
+        };
+        self.tell(json!({ "ev": "plan_began", "from": from }));
+        for (n, s) in steps.iter().enumerate().skip(from) {
+            lock(&self.plan).at = n;
+            self.tell_plan();
+            if cancel.load(Ordering::SeqCst) {
+                break;
+            }
+            let r = self.act(&s.skill, &s.args, &cancel);
+            let good = r.outcome == Outcome::Reached;
+            lock(&self.plan).reports[n] = Some(r.clone());
+            turn.reports.push(r);
+            if !good {
+                break;
+            }
+        }
+        let (said, words) = {
+            let mut p = lock(&self.plan);
+            let good = p.reports.last().is_some_and(|r| r.as_ref().is_some_and(|r| r.outcome == Outcome::Reached));
+            p.state = if good { State::Done } else { State::Stopped };
+            (p.ending(), p.in_words())
+        };
+        // For the model, when the person goes on talking.
+        self.add(Msg::Person(format!("[The person ran the plan on the screen. What was measured: {words}. {said}]")));
+        self.tell_plan();
+        self.tell(json!({ "ev": "say", "text": said, "by": "Geas" }));
+        turn.said = said;
+        *lock(&self.turn) = None;
+        self.tell(json!({ "ev": "done", "seconds": round(begun.elapsed().as_secs_f64()), "tokens": 0, "error": null }));
+        Ok(turn)
+    }
+
+    /// Have a model plan what is left after a step that did not work out. Only so many times: then it is for the person.
+    fn new_way(&self, models: &[Model]) -> Result<Turn, String> {
+        let p = lock(&self.plan).clone();
+        if p.state != State::Stopped {
+            return Err("the plan did not stop at a step".into());
+        }
+        if p.new_ways >= plan::NEW_WAYS {
+            return Err(format!("the rest was planned anew {} times already. Change the plan yourself, or ask for something else", plan::NEW_WAYS));
+        }
+        let goal = if p.request.is_empty() { "Do what this plan was for".to_string() } else { p.request.clone() };
+        let text = format!(
+            "{goal}\n\n[This was asked before, and the plan for it stopped. So far: {}. {} Steps that worked are done: do not plan them again. Plan what is left to do from where the duck is now, in another way if the same would fail again. Answer in {}.",
+            p.in_words(), p.ending(), language(&p.request),
+        );
+        self.ask(&format!("Find another way from step {}", p.at + 1), &text, &goal, models, true, p.new_ways + 1)
     }
 
     fn add(&self, m: Msg) {
@@ -361,9 +517,9 @@ fn round(x: f64) -> f64 {
 }
 
 /// Changes whenever the prompt or a skill's description does, so a run can be compared with its like.
-fn prompt_version() -> String {
-    let tools: String = skills::tools().iter().map(|t| format!("{}{}{}", t.name, t.about, t.params)).collect();
-    let h = PROMPT.bytes().chain(tools.bytes()).fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+fn prompt_version(more: &str) -> String {
+    let tools: String = if more.is_empty() { skills::tools() } else { skills::planning_tools() }.iter().map(|t| format!("{}{}{}", t.name, t.about, t.params)).collect();
+    let h = PROMPT.bytes().chain(more.bytes()).chain(tools.bytes()).fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
     format!("{:08x}", h >> 32)
 }
 
@@ -409,16 +565,56 @@ impl Session {
             }
             Model::new(s("provider"), s("model"), s("url"), s("key"))
         };
+        let all = || m["models"].as_array().into_iter().flatten().map(model).collect::<Result<Vec<_>, _>>();
+        // What takes a while runs beside, so that a stop can come in.
+        let beside = |work: Box<dyn FnOnce(&Operator) -> Result<(), String> + Send>| {
+            let o = o.clone();
+            thread::spawn(move || {
+                if let Err(e) = work(&o) {
+                    (o.out)(json!({ "ev": "problem", "text": e }));
+                }
+            });
+            Ok(())
+        };
+        let id = || m["id"].as_str().unwrap_or("");
         match m["do"].as_str().unwrap_or("") {
             "say" => {
                 // A stop must work even when the rest of the message is wrong.
-                let models = if is_stop(&text()) { Vec::new() } else { m["models"].as_array().into_iter().flatten().map(model).collect::<Result<Vec<_>, _>>()? };
-                let (o, text) = (o.clone(), text());
-                thread::spawn(move || {
-                    if let Err(e) = o.say(&text, &models) {
-                        (o.out)(json!({ "ev": "problem", "text": e }));
-                    }
-                });
+                let models = if is_stop(&text()) { Vec::new() } else { all()? };
+                let (text, planning) = (text(), m["plan"] == true);
+                beside(Box::new(move |o| o.say(&text, &models, planning).map(drop)))
+            }
+            "plan_set" => {
+                let r = serde_json::from_value::<Vec<Step>>(m["steps"].clone()).map_err(|e| format!("not a plan: {e}"));
+                // Said at the plan, not in the conversation: that is where the person is looking.
+                if let Err(e) = r.and_then(|s| o.set_plan(m["name"].as_str().unwrap_or(""), &s)) {
+                    (o.out)(json!({ "ev": "plan_refused", "text": e }));
+                }
+                Ok(())
+            }
+            "plan_run" => {
+                let from = m["from"].as_u64().unwrap_or(0) as usize;
+                beside(Box::new(move |o| o.run_plan(from).map(drop)))
+            }
+            "plan_new_way" => {
+                let models = all()?;
+                beside(Box::new(move |o| o.new_way(&models).map(drop)))
+            }
+            "plan_save" => {
+                let p = lock(&o.plan).clone();
+                o.shelf.save(&p)?;
+                o.tell_plans();
+                Ok(())
+            }
+            "plan_open" => {
+                let s = o.shelf.open(id())?;
+                o.set_plan(&s.name, &s.steps)?;
+                lock(&o.plan).request.clear();
+                Ok(())
+            }
+            "plan_delete" => {
+                o.shelf.delete(id())?;
+                o.tell_plans();
                 Ok(())
             }
             "halt" => {
@@ -482,9 +678,11 @@ pub fn serve(root: &Path, robot: Robot, files: &DuckFiles) -> Result<(), String>
     print_line(&json!({ "ev": "look", "look": look_value(&look) }));
     print_line(&json!({
         "ev": "hello", "robot": o.duck.robot.name, "simulated": true, "policy": files.policy, "servo": files.servo,
-        "straight_legs": files.straight_legs, "prompt": prompt_version(),
+        "straight_legs": files.straight_legs, "prompt": prompt_version(""), "forms": skills::forms(),
     }));
     o.tell_memory();
+    o.tell_plan();
+    o.tell_plans();
     let watched = Arc::downgrade(&o);
     thread::spawn(move || {
         let mut last = Value::Null;
@@ -521,11 +719,17 @@ pub fn chat(root: &Path, robot: Robot, files: &DuckFiles, models: Vec<Model>) ->
         "switched" => println!("      {}. Going on with {}", v["why"].as_str().unwrap_or(""), v["to"].as_str().unwrap_or("")),
         "offer" => println!("      keep this note? \"{}\"  /yes {} or /no {}", v["text"].as_str().unwrap_or(""), v["id"], v["id"]),
         "problem" => println!("      {}", v["text"].as_str().unwrap_or("")),
+        "plan" if v["plan"]["state"] == "draft" => {
+            for (n, s) in v["plan"]["steps"].as_array().into_iter().flatten().enumerate() {
+                println!("      {}. {}", n + 1, s["label"].as_str().unwrap_or(""));
+            }
+            println!("      /run does this plan");
+        }
         "done" if v["error"].is_string() => println!("      {}", v["error"].as_str().unwrap_or("")),
         _ => {}
     };
     let o = Operator::new(duck, Some(root.join(FOLDER)), Box::new(show))?;
-    println!("A simulated microDuck. Ask it to walk, turn, look or nod. \"stop\" stops it; /up stands it up again, /quit ends.");
+    println!("A simulated microDuck. Ask it to walk, turn, look or nod. \"stop\" stops it; /plan and a request shows a plan first; /up stands it up again, /quit ends.");
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         let line = line.trim().to_string();
         let id = || line.split_whitespace().nth(1).and_then(|n| n.parse().ok()).unwrap_or(0);
@@ -535,10 +739,12 @@ pub fn chat(root: &Path, robot: Robot, files: &DuckFiles, models: Vec<Model>) ->
             Some("/up") => o.stand_up(),
             Some("/yes") => o.answer_offer(id(), true),
             Some("/no") => o.answer_offer(id(), false),
-            Some(_) => {
-                let (o, models) = (o.clone(), models.clone());
+            Some(word) => {
+                let (o, models, run, planning) = (o.clone(), models.clone(), word == "/run", word == "/plan");
+                let text = if planning { line["/plan".len()..].to_string() } else { line.clone() };
                 thread::spawn(move || {
-                    if let Err(e) = o.say(&line, &models) {
+                    let r = if run { o.run_plan(0) } else { o.say(&text, &models, planning) };
+                    if let Err(e) = r {
                         println!("      {e}");
                     }
                 });
@@ -552,7 +758,7 @@ pub fn chat(root: &Path, robot: Robot, files: &DuckFiles, models: Vec<Model>) ->
     Ok(())
 }
 
-pub use exam::run as test;
+pub use exam::{plan as test_plan, run as test};
 
 #[cfg(test)]
 mod tests;
