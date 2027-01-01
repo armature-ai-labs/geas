@@ -94,6 +94,24 @@ fn what_goes_in_comes_out() {
 }
 
 #[test]
+fn folders_with_odd_names() {
+    both("odd", |d, k| {
+        fs::create_dir_all(d.join("a")).unwrap();
+        for name in ["a/../b", "with space", "100% #1", "ಕನ್ನಡ", "half.half"] {
+            let f = d.join(name);
+            let mut m = Memory::open(&f, k).unwrap();
+            let ids: Vec<u64> = (0..65).map(|i| add(&mut m, i)).collect();
+            m.forget(&ids[3..5]).unwrap();
+            drop(m);
+            let m = Memory::open(&f, k).unwrap();
+            assert_eq!((m.stats().moments, m.stats().damaged.len()), (63, 0), "{name}");
+            same(&m, ids[1], 1);
+            assert_eq!(files(&f).iter().filter(|f| f.to_string_lossy().contains(".lance") && f.extension().is_none_or(|e| e != "lance")).count(), 0);
+        }
+    });
+}
+
+#[test]
 fn finds_by_vector_words_place_and_time() {
     both("find", |d, k| {
         let mut m = Memory::open(d, k).unwrap();

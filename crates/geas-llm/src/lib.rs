@@ -10,11 +10,18 @@
 //! - [`guide`]: keeps a skill call well formed: a known skill, its own settings, allowed values.
 //! - [`engine`]: the next answer, without reading again what has not changed.
 //! - [`http`]: OpenAI's chat format on this computer only.
+//! - [`picture`], [`eyes`]: a picture, and what Qwen3.5 makes of it.
+//! - [`siglip`]: finds pictures by words. A model of its own, with its own tokenizer ([`spm`]).
 
 pub mod chat;
 pub mod engine;
+pub mod eyes;
 pub mod guide;
 pub mod http;
 pub mod model;
+pub mod picture;
+pub mod siglip;
+pub mod spm;
 pub mod tokenizer;
+mod tower;
 mod unicode;

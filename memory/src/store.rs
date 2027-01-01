@@ -151,6 +151,9 @@ impl Memory {
             return err(format!("{} has other things in it. Choose an empty folder for a memory", top.display()));
         }
         fs::create_dir_all(&all).during("could not make the memory")?;
+        // Without "..", which Lance's own paths do not know.
+        let top = top.canonicalize().during("could not find the folder")?;
+        let all = top.join("moments");
         // Pictures of somebody's home: for this person only.
         #[cfg(unix)]
         {

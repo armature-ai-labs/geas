@@ -7,6 +7,7 @@
 
 use std::path::Path;
 use std::ptr::null_mut;
+use std::sync::Arc;
 
 use geas_ggml_sys as sys;
 use geas_vla::ggml::{download, set_input, set_output, upload, Backends, Ctx, Staged, T};
@@ -49,11 +50,22 @@ struct Layer {
     down: T,
 }
 
+/// What to read: words, or what the eyes made of a picture, one row of numbers for each word it takes.
+enum Feed<'a> {
+    Words(&'a [u32]),
+    /// The rows, and for each the time, row and column where it is.
+    Picture(&'a [f32], &'a [[i32; 3]]),
+}
+
 struct Graph {
     g: Staged,
     n: usize,
     seen: usize,
-    tokens: T,
+    /// Words, or rows of numbers.
+    input: T,
+    /// Where each one is kept, and where it is in the text. The two part after a picture, which takes up less of the
+    /// text than it has words.
+    rows: T,
     places: T,
     mask: T,
     logits: T,
@@ -80,13 +92,15 @@ pub struct Llm {
     /// For each kept point, a copy of every carried state.
     kept: Vec<Vec<(T, T)>>,
     _store: Store,
-    _weights: Gguf,
-    pub be: Backends,
+    _weights: Arc<Gguf>,
+    pub be: Arc<Backends>,
     pub shape: Shape,
     /// Most words it can hold.
     pub room: usize,
     /// Words held now.
     pub at: usize,
+    /// Where the next word is in the text.
+    place: usize,
     logits: Vec<f32>,
 }
 
@@ -101,8 +115,17 @@ pub fn can_run(g: &Gguf) -> bool {
 impl Llm {
     /// `room`: most words it can hold. `points`: how many earlier points it can go back to.
     pub fn load(path: &Path, room: usize, points: usize, cpu: bool) -> Result<Self, LoadError> {
-        let be = Backends::new(cpu);
-        let g = Gguf::load(path, &be)?;
+        let be = Arc::new(Backends::new(cpu));
+        let g = Arc::new(Gguf::load(path, &be)?);
+        Self::with(path, g, be, room, points)
+    }
+
+    /// A second one that has read nothing yet and uses the same weights.
+    pub fn beside(&self, room: usize, points: usize) -> Result<Self, LoadError> {
+        Self::with(Path::new("the model"), self._weights.clone(), self.be.clone(), room, points)
+    }
+
+    fn with(path: &Path, g: Arc<Gguf>, be: Arc<Backends>, room: usize, points: usize) -> Result<Self, LoadError> {
         if !can_run(&g) {
             let arch = g.str_or("general.architecture", "");
             return Err(LoadError(format!("{} is a {arch} model. This engine runs Qwen3.5 (qwen35) only", path.display())));
@@ -177,10 +200,16 @@ impl Llm {
             be,
             room,
             at: 0,
+            place: 0,
             logits: Vec::new(),
         };
         me.clear();
         Ok(me)
+    }
+
+    /// How many numbers stand for a word.
+    pub fn width(&self) -> usize {
+        self.shape.width as usize
     }
 
     pub fn points(&self) -> usize {
@@ -190,7 +219,7 @@ impl Llm {
     /// Forget all text.
     pub fn clear(&mut self) {
         unsafe { sys::ggml_backend_buffer_clear(self._store.buf, 0) };
-        self.at = 0;
+        (self.at, self.place) = (0, 0);
     }
 
     fn states(&self) -> impl Iterator<Item = (T, T)> + '_ {
@@ -208,7 +237,7 @@ impl Llm {
     }
 
     /// Go back to the point kept in place `n`, when `at` words were held. Attention's own memory of the words
-    /// before it is still there.
+    /// before it is still there. Only for text without pictures.
     pub fn back(&mut self, n: usize, at: usize) {
         for ((p, s), (kp, ks)) in self.states().zip(&self.kept[n]) {
             unsafe {
@@ -216,7 +245,7 @@ impl Llm {
                 sys::ggml_backend_tensor_copy(*ks, s);
             }
         }
-        self.at = at;
+        (self.at, self.place) = (at, at);
     }
 
     /// Read on. Returns how much it expects each word next. `between` is asked before every chunk; false ends it.
@@ -226,20 +255,46 @@ impl Llm {
             if !between() {
                 return None;
             }
-            self.step(part);
+            self.step(Feed::Words(part));
         }
         Some(&mut self.logits)
     }
 
-    fn step(&mut self, tokens: &[u32]) {
-        let n = tokens.len();
+    /// Read a picture: `rows` is what the eyes gave, `wide` x `high` words of it.
+    pub fn read_picture(&mut self, rows: &[f32], wide: usize, high: usize) {
+        let width = self.shape.width as usize;
+        assert!(rows.len() == wide * high * width && self.at + wide * high <= self.room, "the caller checks that it fits");
+        let p = self.place as i32;
+        let places: Vec<[i32; 3]> = (0..wide * high).map(|k| [p, p + (k / wide) as i32, p + (k % wide) as i32]).collect();
+        for (rows, places) in rows.chunks(CHUNK * width).zip(places.chunks(CHUNK)) {
+            self.step(Feed::Picture(rows, places));
+        }
+        self.place = p as usize + wide.max(high);
+    }
+
+    fn step(&mut self, feed: Feed) {
+        let (n, picture) = match &feed {
+            Feed::Words(w) => (w.len(), false),
+            Feed::Picture(_, p) => (p.len(), true),
+        };
         let seen = (self.at + n).next_multiple_of(ROOM);
         let g = match self.next.take() {
-            Some(g) if g.n == n && g.seen == seen => g,
-            _ => self.graph(n, seen),
+            Some(g) if g.n == n && g.seen == seen && !picture => g,
+            _ => self.graph(n, seen, picture),
         };
-        upload(g.tokens, &tokens.iter().map(|t| *t as i32).collect::<Vec<_>>(), 0);
-        upload(g.places, &(self.at..self.at + n).map(|p| p as i32).collect::<Vec<_>>(), 0);
+        upload(g.rows, &(self.at..self.at + n).map(|p| p as i32).collect::<Vec<_>>(), 0);
+        match feed {
+            Feed::Words(w) => {
+                upload(g.input, &w.iter().map(|t| *t as i32).collect::<Vec<_>>(), 0);
+                upload(g.places, &(self.place..self.place + n).map(|p| p as i32).collect::<Vec<_>>(), 0);
+                self.place += n;
+            }
+            Feed::Picture(rows, places) => {
+                upload(g.input, rows, 0);
+                let all: Vec<i32> = (0..3).flat_map(|k| places.iter().map(move |p| p[k])).chain(std::iter::repeat_n(0, n)).collect();
+                upload(g.places, &all, 0);
+            }
+        }
         // Half-precision 0 and minus infinity: a word sees itself and those before it.
         let mut mask = vec![0xFC00u16; seen * n];
         for (k, row) in mask.chunks_exact_mut(seen).enumerate() {
@@ -250,26 +305,27 @@ impl Llm {
         self.logits.resize(self.shape.words, 0.0);
         download(g.logits, &mut self.logits, 0);
         self.at += n;
-        if n == 1 {
+        if n == 1 && !picture {
             self.next = Some(g);
         }
     }
 
-    fn graph(&self, n: usize, seen: usize) -> Graph {
+    fn graph(&self, n: usize, seen: usize, picture: bool) -> Graph {
         let s = &self.shape;
         let mut g = Staged::new(8 * 1024 * 1024, 4096);
-        let (tokens, places, mask, last, x) = {
+        let (input, rows, places, mask, last) = {
             let c = &g.ctx;
             let count = n as i64;
-            let tokens = c.t1(sys::GGML_TYPE_I32, count);
-            let places = c.t1(sys::GGML_TYPE_I32, count);
+            let input = if picture { c.t2(sys::GGML_TYPE_F32, s.width, count) } else { c.t1(sys::GGML_TYPE_I32, count) };
+            let rows = c.t1(sys::GGML_TYPE_I32, count);
+            let places = c.t1(sys::GGML_TYPE_I32, if picture { 4 * count } else { count });
             let mask = c.t2(sys::GGML_TYPE_F16, seen as i64, count);
-            [tokens, places, mask].into_iter().for_each(set_input);
-            let mut x = c.get_rows(self.embed, tokens);
+            [input, rows, places, mask].into_iter().for_each(set_input);
+            let mut x = if picture { input } else { c.get_rows(self.embed, input) };
             for l in &self.layers {
                 let h = self.rms(c, x, l.norm);
                 let h = match &l.mixer {
-                    Mixer::Attention { .. } => self.attention(&g, l, h, places, mask, count, seen as i64),
+                    Mixer::Attention { .. } => self.attention(&g, l, h, (rows, places), mask, count, seen as i64),
                     Mixer::Delta { .. } => self.delta(&g, l, h, count),
                 };
                 x = c.add(h, x);
@@ -280,19 +336,15 @@ impl Llm {
             let x = unsafe { sys::ggml_view_2d(c.0, x, s.width, 1, s.width as usize * 4, s.width as usize * 4 * (n - 1)) };
             let last = c.linear(self.rms(c, x, self.norm), self.output, None);
             set_output(last);
-            (tokens, places, mask, last, x)
+            (input, rows, places, mask, last)
         };
-        let _ = x;
         g.expand(last);
         let main = self.be.main();
-        unsafe {
-            for k in 0..sys::ggml_graph_n_nodes(g.gf) {
-                let t = sys::ggml_graph_node(g.gf, k);
-                assert!(sys::ggml_backend_supports_op(main, t), "{} cannot do step {k}, {:?}", self.be.name, std::ffi::CStr::from_ptr(sys::ggml_op_desc(t)));
-            }
+        if let Err(e) = g.check(main) {
+            panic!("{} cannot do {e}", self.be.name);
         }
         g.alloc_simple(main);
-        Graph { g, n, seen, tokens, places, mask, logits: last }
+        Graph { g, n, seen, input, rows, places, mask, logits: last }
     }
 
     fn rms(&self, c: &Ctx, x: T, w: T) -> T {
@@ -300,21 +352,27 @@ impl Llm {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn attention(&self, g: &Staged, l: &Layer, x: T, places: T, mask: T, n: i64, seen: i64) -> T {
+    fn attention(&self, g: &Staged, l: &Layer, x: T, (rows, places): (T, T), mask: T, n: i64, seen: i64) -> T {
         let Mixer::Attention { q, k, v, out, q_norm, k_norm, keys, values } = &l.mixer else { unreachable!() };
         let (c, s) = (&g.ctx, &self.shape);
         let wide = s.head as usize * 4;
         // The query comes with a gate next to it, head by head.
         let both = c.linear(x, *q, None);
         let side = |at: usize| c.view3(both, s.head, s.heads, n, 2 * wide, 2 * wide * s.heads as usize, at);
+        // In a picture, time, row and column each turn every third pair of numbers.
         let rope = |x: T| unsafe {
+            if Ctx::ne(places, 0) != n {
+                let pairs = s.rope_dims / 2;
+                let mut parts = [(pairs + 2) / 3, (pairs + 1) / 3, pairs / 3, 0];
+                return sys::ggml_rope_multi(c.0, x, places, null_mut(), s.rope_dims, parts.as_mut_ptr(), sys::GGML_ROPE_TYPE_IMROPE as i32, 0, s.rope_base, 1.0, 0.0, 1.0, 32.0, 1.0);
+            }
             sys::ggml_rope_ext(c.0, x, places, null_mut(), s.rope_dims, sys::GGML_ROPE_TYPE_NEOX as i32, 0, s.rope_base, 1.0, 0.0, 1.0, 32.0, 1.0)
         };
         let query = rope(self.rms(c, side(0), *q_norm));
         let key = rope(self.rms(c, c.reshape3(c.linear(x, *k, None), s.head, s.kv_heads, n), *k_norm));
         let value = c.linear(x, *v, None);
         let keep = |to: T, x: T| {
-            let all = unsafe { sys::ggml_set_rows(c.0, to, c.reshape2(x, s.head * s.kv_heads, n), places) };
+            let all = unsafe { sys::ggml_set_rows(c.0, to, c.reshape2(x, s.head * s.kv_heads, n), rows) };
             let row = s.head as usize * 2;
             c.permute(c.view3(all, s.head, s.kv_heads, seen, row, row * s.kv_heads as usize, 0), 0, 2, 1, 3)
         };

@@ -20,6 +20,7 @@ pub const HERE: &str = "geas";
 
 struct Running {
     file: PathBuf,
+    with: Vec<(&'static str, PathBuf)>,
     url: String,
     child: Child,
 }
@@ -56,8 +57,13 @@ pub fn file(folder: &Path, name: &str) -> Result<PathBuf, String> {
 
 /// The address of the engine with `file` loaded. Starts it if it is not there, which takes a few seconds.
 pub fn url(file: &Path, cancel: &AtomicBool) -> Result<String, Fail> {
+    url_with(file, &[], cancel)
+}
+
+/// As `url`, with more files for the engine: `--eyes` to see, `--find` to find pictures.
+pub fn url_with(file: &Path, with: &[(&'static str, PathBuf)], cancel: &AtomicBool) -> Result<String, Fail> {
     let mut e = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(r) = e.as_mut().filter(|r| r.file == file) {
+    if let Some(r) = e.as_mut().filter(|r| r.file == file && r.with == with) {
         if matches!(r.child.try_wait(), Ok(None)) {
             return Ok(r.url.clone());
         }
@@ -66,13 +72,14 @@ pub fn url(file: &Path, cancel: &AtomicBool) -> Result<String, Fail> {
     let wrong = |w: String| Fail::Unreachable(format!("Geas could not start the model: {w}"));
     let mut child = Command::new(program().map_err(wrong)?)
         .arg(file)
+        .args(with.iter().flat_map(|(k, f)| [k.as_ref(), f.as_os_str()]))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| wrong(e.to_string()))?;
     let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
-    let mut r = Running { file: file.into(), url: String::new(), child };
+    let mut r = Running { file: file.into(), with: with.into(), url: String::new(), child };
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let mut line = String::new();
