@@ -23,6 +23,8 @@ type R<T> = Result<T, String>;
 const SAME: f64 = 3.0;
 /// From here on it says that it saw the thing. One half: more likely than not.
 const SURE: f64 = 0.5;
+/// From here on it says so without "may", and looks no further.
+const VERY: f64 = 0.9;
 /// Steps to follow a thing back to when it came into view, or on to when it left.
 const FOLLOW: usize = 12;
 
@@ -151,7 +153,7 @@ pub enum Which {
     Last,
 }
 
-/// `{"seen": true, "moment": {...}, "sure": 0.97, "looked": 6, "of": 411}`, or `seen` false.
+/// `{"seen": true, "maybe": false, "moment": {...}, "sure": 0.97, "looked": 2, "of": 411}`, or `seen` false.
 pub fn recall(store: &mut Store, sight: &mut dyn Sight, what: &str, which: Which, looks: usize) -> R<Value> {
     let what = what.trim();
     if what.is_empty() {
@@ -184,7 +186,7 @@ pub fn recall(store: &mut Store, sight: &mut dyn Sight, what: &str, which: Which
         let sure = see(store, &m)?;
         if sure >= SURE && best.as_ref().is_none_or(|b| sure > b.0) {
             best = Some((sure, m));
-            if which != Which::Best {
+            if which != Which::Best || sure >= VERY {
                 break;
             }
         }
@@ -217,7 +219,7 @@ pub fn recall(store: &mut Store, sight: &mut dyn Sight, what: &str, which: Which
         }
     }
     Ok(match best {
-        Some((sure, m)) => json!({ "seen": true, "what": what, "moment": m, "sure": sure, "looked": looked, "of": of }),
+        Some((sure, m)) => json!({ "seen": true, "maybe": sure < VERY, "what": what, "moment": m, "sure": sure, "looked": looked, "of": of }),
         None => json!({ "seen": false, "what": what, "looked": looked, "of": of }),
     })
 }
@@ -232,7 +234,8 @@ fn said(v: &Value) -> String {
     let into = m["facts"]["t"].as_f64().map(|t| format!(", {t:.0} s into the recording")).unwrap_or_default();
     // Where the robot was. Where the thing was is not known from one picture.
     let place = m["place"].as_array().map(|p| format!(" I was at {:.1}, {:.1} m", p[0].as_f64().unwrap_or(0.0), p[1].as_f64().unwrap_or(0.0)) + &m["map"].as_str().map(|m| format!(" on the map \"{m}\"")).unwrap_or_default() + ".").unwrap_or_default();
-    format!("I saw {what} on {when}{into}.{place} (moment {}, {:.0}% sure, {looked} pictures opened)", m["id"], v["sure"].as_f64().unwrap_or(0.0) * 100.0)
+    let saw = if v["maybe"] == true { "I may have seen" } else { "I saw" };
+    format!("{saw} {what} on {when}{into}.{place} (moment {}, {:.0}% sure, {looked} {} opened)", m["id"], v["sure"].as_f64().unwrap_or(0.0) * 100.0, if looked == 1 { "picture" } else { "pictures" })
 }
 
 /// What to start: the language model, its picture part, and the model that finds pictures.
@@ -369,7 +372,10 @@ mod tests {
         assert!(matches!(at("cup", Which::Best), Some(10..=14 | 40..=42)));
         assert_eq!(at("piano", Which::Best), None);
         assert!(w.0 > 0);
+        // Very sure at once: no need to open more.
+        assert_eq!(recall(&mut s, &mut w, "cup", Which::Best, 6).unwrap()["looked"], 2);
         assert!(recall(&mut s, &mut w, "  ", Which::Best, 6).is_err());
+        assert!(said(&json!({ "seen": true, "maybe": true, "what": "a bed", "moment": { "time": t0 } })).starts_with("I may have seen a bed on"));
         drop(s);
         std::fs::remove_dir_all(d).unwrap();
     }
