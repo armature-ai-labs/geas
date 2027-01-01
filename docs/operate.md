@@ -29,6 +29,31 @@ GEAS_MODEL_KEY=... geas operate --provider openai --model <name>  # in the cloud
 `--policy` picks the walking policy; without it the newest one that was
 packed for a duck (`geas export --duck`) walks, or, if there is none, the newest under `runs/`.
 
+## See the plan first
+
+Tick **Show me a plan first** and ask as usual. The duck does not move. What it would do appears as a list, one skill on
+each line, and you decide:
+
+- **Change it.** Another skill, direction or number, another order, a step more or less. Or say what should be different:
+  "make the sides 30 cm". You can also put a plan together yourself, without any language model.
+- **Run it.** Geas does one step after the other and writes beside each what it measured. No language model takes part, so
+  a plan runs the same way every time, and without one on your computer at all.
+- **Stop it.** "stop", the Stop button and Esc work as always. A plan also stops by itself at the first step that does not
+  work out. Then you can do that step again, skip it, start over, or ask for another way: the model plans what is left
+  from where the duck is now. After two other ways in a row that do not work out it is your turn.
+- **Save it.** Under its name in `runs/operate/microduck-simulated/plans/`, one small file each. Limits are checked again when
+  a plan is opened, so a file changed by hand cannot get past one.
+
+"All steps worked" means that each step did what it says. Whether the plan was the right one for what you wanted is for
+you to see: an early version turned right and then side-stepped right, all steps worked, and it was no square.
+
+In a terminal, `/plan walk a small square` shows a plan and `/run` does it. To see how often a saved plan works, without
+a model and eight times faster than life:
+
+```bash
+geas operate --plan short-round --repeat 20
+```
+
 ## What it can do
 
 | Skill | What it does | Limits |
@@ -58,7 +83,7 @@ The model only picks skills. Everything else is outside it:
 - **What happened.** Every skill ends with what was asked and what was measured. The screen shows the measurement, so
   you can see when the model's words do not fit.
 - **Memory.** A note is kept only after you press Keep. Notes cannot change a limit.
-- **An end.** One request gets at most 12 answers from a model.
+- **An end.** One request gets at most 12 answers from a model, and a plan has at most 30 steps.
 
 ## What is kept, and where
 
@@ -69,6 +94,8 @@ In `runs/operate/microduck-simulated/`, as files you can read:
 - `conversations/`: what was said, done and measured, with the model and the version of the prompt. No keys.
 
 Delete removes one note; the conversation it came from stays. **Forget everything** removes all three.
+
+Saved plans are in `plans/` next to them. They are your work, not its memory, so forgetting leaves them; delete them one by one.
 
 With a cloud model, what you type, where the duck is, its notes and its skill record go to that service. With a local
 one nothing leaves your computer.
@@ -110,6 +137,9 @@ iterations, 20 requests, 5 times each:
   same tokens, 5 conversations laid out the same.
 - It uses 6.6 GB of memory and about 6 seconds more for the first request, when the model is loaded.
 - Hindi, Kannada and Hindi in English letters work for simple requests. The Hindi is understandable, not always natural.
+
+With a plan first (`--test --plan-first`: the model plans, the plan is run as it is), the same 20 requests 3 times each:
+60 of 60, 4.1 seconds a request. With the model deciding step by step, after the same changes: 20 of 20, once each.
 
 ## The engine
 

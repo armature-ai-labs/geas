@@ -107,7 +107,13 @@ enum Cmd {
         /// Give the model the 20 test requests and judge where the duck ends up
         #[arg(long)]
         test: bool,
-        /// How often to ask each test request
+        /// With --test: have the model make a plan first, then run the plan
+        #[arg(long, requires = "test")]
+        plan_first: bool,
+        /// Do a saved plan, by its file or its name on disk, without a model, and say how often it works
+        #[arg(long, value_name = "PLAN")]
+        plan: Option<PathBuf>,
+        /// How often to ask each test request, or to do the plan
         #[arg(long, default_value_t = 1)]
         repeat: usize,
         /// Requests and events as JSON lines, for the app
@@ -389,13 +395,16 @@ fn main() -> ExitCode {
             }
         };
     }
-    if let Cmd::Operate { policy, motor, provider, model, url, test, repeat, json } = cli.cmd {
+    if let Cmd::Operate { policy, motor, provider, model, url, test, plan_first, plan, repeat, json } = cli.cmd {
         let done = find_root(cli.root).and_then(|root| {
             let (robots, _) = geas_robot::all(Some(&root.join("robots")));
             let robot = robots.into_iter().find(|r| r.id == "microduck").ok_or_else(|| anyhow::anyhow!("no microduck robot profile"))?;
             let files = duck_files(&root, policy, motor).map_err(|e| anyhow::anyhow!(e))?;
             if json {
                 return operate::serve(&root, robot, &files).map(|_| true).map_err(|e| anyhow::anyhow!(e));
+            }
+            if let Some(p) = plan {
+                return operate::test_plan(&root, robot, &files, &p, repeat.max(1)).map_err(|e| anyhow::anyhow!(e));
             }
             if model.is_empty() {
                 bail!("say which model with --model, for example: geas operate --model qwen3.5:9b");
@@ -407,7 +416,7 @@ fn main() -> ExitCode {
                 operate::llm::Model::new(&provider, &model, &url, &std::env::var("GEAS_MODEL_KEY").unwrap_or_default()).map_err(|e| anyhow::anyhow!(e))?
             };
             if test {
-                operate::test(&root, robot, &files, m, repeat.max(1)).map_err(|e| anyhow::anyhow!(e))
+                operate::test(&root, robot, &files, m, repeat.max(1), plan_first).map_err(|e| anyhow::anyhow!(e))
             } else {
                 operate::chat(&root, robot, &files, vec![m]).map(|_| true).map_err(|e| anyhow::anyhow!(e))
             }

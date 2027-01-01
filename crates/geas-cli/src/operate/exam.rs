@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `geas operate --test`: the same requests for every model, each judged by where the duck ended up in the
-//! simulation, never by what the model says about it. tests.toml has the requests.
+//! simulation, never by what the model says about it. tests.toml has the requests. With `--plan-first` the model only
+//! plans and the plan is then run as it is. `--plan` does one saved plan over and over: how often does it work?
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,7 +13,7 @@ use geas_robot::Robot;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{lock, Model, Operator, Turn};
+use super::{lock, Model, Operator, Plan, Saved, State, Turn};
 use crate::mcp::DuckFiles;
 
 /// Faster than real time: the models take the time here, not the walking.
@@ -97,11 +98,11 @@ fn share(passed: usize, n: usize) -> String {
     format!("{:.0}% (probably {:.0} to {:.0}%)", 100.0 * p, 100.0 * (mid - half).max(0.0), 100.0 * (mid + half).min(1.0))
 }
 
-pub fn run(root: &Path, robot: Robot, files: &DuckFiles, model: Model, repeat: usize) -> Result<bool, String> {
+pub fn run(root: &Path, robot: Robot, files: &DuckFiles, model: Model, repeat: usize, planning: bool) -> Result<bool, String> {
     let exam: Exam = toml::from_str(include_str!("tests.toml")).map_err(|e| e.to_string())?;
     let (duck, _) = super::duck(robot, files, PACE)?;
-    println!("{} requests, {repeat} times each, with {} and {}", exam.test.len(), model.title(), files.policy.display());
-    let (mut rows, mut passed, mut claims, mut seconds, mut tokens) = (Vec::new(), 0, 0, 0.0, 0);
+    println!("{} requests, {repeat} times each{}, with {} and {}", exam.test.len(), if planning { ", a plan first" } else { "" }, model.title(), files.policy.display());
+    let (mut rows, mut passed, mut claims, mut seconds, mut tokens, mut plans) = (Vec::new(), 0, 0, 0.0, 0, 0);
     for t in &exam.test {
         let mut good = 0;
         for _ in 0..repeat {
@@ -118,10 +119,16 @@ pub fn run(root: &Path, robot: Robot, files: &DuckFiles, model: Model, repeat: u
                             thread::sleep(Duration::from_millis(2));
                         }
                         thread::sleep(Duration::from_secs_f64(after / PACE));
-                        let _ = o.say("stop", &[]);
+                        let _ = o.say("stop", &[], false);
                     })
                 });
-                turn = o.say(say, std::slice::from_ref(&model))?;
+                turn = o.say(say, std::slice::from_ref(&model), planning)?;
+                let p = lock(&o.plan).clone();
+                if p.state == State::Draft && !p.steps.is_empty() {
+                    plans += 1;
+                    let done = o.run_plan(0)?;
+                    turn.reports.extend(done.reports);
+                }
                 cost += turn.tokens;
                 moved |= turn.reports.iter().any(|r| r.skill.is_some());
                 over.store(true, Ordering::SeqCst);
@@ -154,12 +161,42 @@ pub fn run(root: &Path, robot: Robot, files: &DuckFiles, model: Model, repeat: u
     }
     let n = rows.len();
     println!("\n{passed} of {n}: {}. {claims} false claims. {:.1} s and {} tokens a request.", share(passed, n), seconds / n as f64, tokens / n as u64);
+    if planning {
+        println!("{plans} plans were made and run.");
+    }
     let dir = root.join("runs/operate/tests");
     let file = dir.join(format!("{}_{}.json", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"), model.name.replace(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-', "-")));
-    let all = json!({ "model": model.title(), "policy": files.policy, "prompt": super::prompt_version(), "passed": passed, "of": n, "false_claims": claims, "runs": rows });
+    let all = json!({ "model": model.title(), "policy": files.policy, "prompt": super::prompt_version(if planning { super::PLAN_PROMPT } else { "" }), "plan_first": planning, "passed": passed, "of": n, "false_claims": claims, "runs": rows });
     std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&file, serde_json::to_string_pretty(&all).unwrap_or_default())).map_err(|e| format!("{}: {e}", file.display()))?;
     println!("Written to {}", file.display());
     Ok(passed == n)
+}
+
+/// Do a saved plan `repeat` times from the start, and say how often every step worked and where it did not.
+pub fn plan(root: &Path, robot: Robot, files: &DuckFiles, file: &Path, repeat: usize) -> Result<bool, String> {
+    let here = root.join(super::FOLDER).join("plans").join(format!("{}.json", file.display()));
+    let p = Saved::read(if file.is_file() { file } else { &here })?;
+    let (duck, _) = super::duck(robot, files, PACE)?;
+    println!("The plan \"{}\", {repeat} times, with {}", p.name, files.policy.display());
+    let (mut passed, mut bad) = (0, vec![0; p.steps.len()]);
+    for _ in 0..repeat {
+        duck.reset()?;
+        let o = Operator::new(duck.clone(), None, Box::new(|_| {}))?;
+        *lock(&o.plan) = Plan::new(&p.name, "", p.steps.clone());
+        let said = o.run_plan(0)?.said;
+        let now = lock(&o.plan).clone();
+        if now.state == State::Done {
+            passed += 1;
+        } else {
+            bad[now.at] += 1;
+            println!("    {said}");
+        }
+    }
+    for (n, s) in p.steps.iter().enumerate() {
+        println!("{:>3}. {}{}", n + 1, s.label(), if bad[n] > 0 { format!("   stopped here {} times", bad[n]) } else { String::new() });
+    }
+    println!("\n{passed} of {repeat}: {}.", share(passed, repeat));
+    Ok(passed == repeat)
 }
 
 #[cfg(test)]

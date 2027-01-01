@@ -21,6 +21,8 @@ struct Seen {
     look: Value,
     hello: Value,
     memory: Value,
+    plan: Value,
+    plans: Value,
     duck: Value,
     events: Vec<Value>,
     /// Its last words on stderr.
@@ -51,8 +53,10 @@ impl Seen {
             }
             "hello" => self.hello = v.clone(),
             "memory" => self.memory = v["memory"].clone(),
+            "plan" => self.plan = v["plan"].clone(),
+            "plans" => self.plans = v.clone(),
             "duck" => self.duck = v.clone(),
-            "models" | "local" => {}
+            "models" | "local" | "plan_refused" => {}
             "new_talk" => self.events.clear(),
             _ => {
                 self.events.push(v.clone());
@@ -140,7 +144,7 @@ pub fn operate_open(app: AppHandle, operate: tauri::State<Operate>, policy: Opti
     }
     let s = lock(&g.as_ref().unwrap().seen);
     Ok(json!({
-        "look": s.look, "hello": s.hello, "memory": s.memory, "duck": s.duck, "events": s.events, "ended": s.ended, "errors": s.errors,
+        "look": s.look, "hello": s.hello, "memory": s.memory, "plan": s.plan, "plans": s.plans, "duck": s.duck, "events": s.events, "ended": s.ended, "errors": s.errors,
         "providers": PROVIDERS.map(|(id, label)| json!({ "id": id, "label": label, "has_key": crate::models::key(id).is_some() })),
     }))
 }

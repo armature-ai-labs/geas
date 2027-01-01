@@ -22,6 +22,7 @@ export function conversation(events) {
   let open = null, busy = null;
   for (const e of events) {
     if (e.ev === 'person') out.push({ kind: 'you', text: e.text });
+    else if (e.ev === 'plan_began') { out.push({ kind: 'note', text: e.from ? `Going on with the plan at step ${e.from + 1}.` : 'Running the plan.' }); busy = 'The duck is moving'; }
     else if (e.ev === 'say') out.push({ kind: 'duck', text: e.text, by: e.by });
     else if (e.ev === 'thinking') busy = `Asking ${e.model}`;
     else if (e.ev === 'answered') { open = open || { answers: 0, seconds: 0, cost: 0 }; open.answers += 1; open.seconds += e.seconds; open.cost += e.cost || 0; open.model = e.model; }
@@ -120,9 +121,83 @@ function Memory({ memory, send }) {
       <button class="btn" disabled=${!text.trim()} style="align-self:flex-end">Add</button></form>
     ${skills.length ? html`<details><summary>How its skills have gone</summary><table class="t"><thead><tr><th>Skill</th><th>Reached</th><th>Fell</th></tr></thead>
       <tbody>${skills.map(([k, r]) => html`<tr><th scope="row">${k}</th><td>${r.reached} of ${r.tried}</td><td>${r.fell}</td></tr>`)}</tbody></table></details>` : null}
-    <div class="row">${sure ? html`<span class="small">Delete its notes, skill records and all past conversations?</span>
+    <div class="row">${sure ? html`<span class="small">Delete its notes, skill records and all past conversations? Saved plans stay.</span>
         <button type="button" class="btn" onClick=${() => { send({ do: 'forget_all' }); setSure(false); }}>Delete all</button><button type="button" class="btn" onClick=${() => setSure(false)}>Cancel</button>`
       : html`<button type="button" class="btn" onClick=${() => setSure(true)}>Forget everything</button>`}</div></section>`;
+}
+
+const amount = (v) => String(Math.round(v * 100) / 100);
+// A number that counts when the person is done typing it, and goes back if it was refused.
+function NumberField({ k, value, tries, set }) {
+  const [t, setT] = useState(amount(value));
+  useEffect(() => setT(amount(value)), [value, tries]);
+  const done = () => { const v = parseFloat(t); if (Number.isFinite(v) && amount(v) !== amount(value)) set(v); else setT(amount(value)); };
+  return html`<input type="number" aria-label=${k.key} min=${k.min} max=${k.max} step="any" value=${t} onInput=${(e) => setT(e.target.value)} onBlur=${done} onKeyDown=${(e) => { if (e.key === 'Enter') { e.preventDefault(); done(); } }} />`;
+}
+// One step of the plan: a line to read, and the settings when it is being changed.
+function PlanStep({ x, n, tries, last, forms, editing, locked, edit, change, move, remove }) {
+  const f = forms.find((k) => k.skill === x.skill);
+  const r = x.report;
+  const [cls, mark] = x.going ? ['', '…'] : r ? MARK[r.result] || ['bad', '✕'] : ['', String(n + 1)];
+  const set = (key, v) => change({ skill: x.skill, with: { ...x.with, [key]: v } });
+  return html`<li class=${editing ? 'editing' : ''}><div class="op-plan-line"><span class="op-mark ${cls}" aria-hidden="true">${mark}</span>
+      <span class="grow"><b><span class="sr">Step ${n + 1}: </span>${x.label}</b>${r ? html`<br /><small>${r.result === 'reached' ? 'Measured' : r.result.charAt(0).toUpperCase() + r.result.slice(1)}: ${r.measured}</small>` : null}</span>
+      ${locked ? null : html`<button type="button" class="btn op-small" aria-expanded=${editing} aria-label=${`${editing ? 'Close' : 'Change'} step ${n + 1}, ${x.label}`} onClick=${() => edit(editing ? -1 : n)}>${editing ? 'Close' : 'Change'}</button>`}</div>
+    ${editing && !locked ? html`<div class="row op-plan-edit">
+      <label><span class="sr">What to do</span><select value=${x.skill} onChange=${(e) => change(fresh(forms.find((k) => k.skill === e.target.value)))}>${forms.map((k) => html`<option value=${k.skill}>${k.name}</option>`)}</select></label>
+      ${(f?.fields || []).filter((k) => k.key in x.with).map((k) => (k.options
+        ? html`<label key=${`${x.skill} ${k.key}`}><span class="sr">${k.key}</span><select value=${x.with[k.key]} onChange=${(e) => change({ skill: x.skill, with: { ...fresh(f).with, ...x.with, [k.key]: e.target.value } })}>${k.options.map((o) => html`<option value=${o}>${o}</option>`)}</select></label>`
+        : html`<label key=${`${x.skill} ${k.key}`}><${NumberField} k=${k} value=${x.with[k.key]} tries=${tries} set=${(v) => set(k.key, v)} /> <span class="small muted">${k.unit}</span></label>`))}
+      <span class="row"><button type="button" class="btn op-small" disabled=${n === 0} onClick=${() => move(n, n - 1)}>Up</button><button type="button" class="btn op-small" disabled=${last} onClick=${() => move(n, n + 1)}>Down</button>
+        <button type="button" class="btn op-small" onClick=${() => remove(n)}>Remove</button></span></div>` : null}</li>`;
+}
+// A new step of this kind, with its usual settings.
+const fresh = (f) => ({ skill: f.skill, with: Object.fromEntries(f.fields.map((k) => [k.key, k.options ? k.options[0] : k.first])) });
+
+function PlanPanel({ plan, plans, forms, busy, down, models, refused, send }) {
+  const [editing, setEditing] = useState(-1);
+  const [name, setName] = useState('');
+  const [sure, setSure] = useState(null);
+  const steps = plan?.steps || [], state = plan?.state || 'draft', running = state === 'running';
+  useEffect(() => setName(plan?.name || ''), [plan?.name]);
+  useEffect(() => { if (busy) setEditing(-1); }, [busy]);
+  const put = (list, title = name) => send({ do: 'plan_set', name: title, steps: list.map((x) => ({ skill: x.skill, with: x.with })) });
+  const change = (n) => (x) => put(steps.map((y, m) => (m === n ? x : y)));
+  const move = (a, b) => { const l = [...steps]; l.splice(b, 0, ...l.splice(a, 1)); setEditing(b); put(l); };
+  const add = () => { put([...steps, fresh(forms[0])]); setEditing(steps.length); };
+  const run = (from) => { setEditing(-1); send({ do: 'plan_run', from }); };
+  // A plan a model just wrote is brought into view, and while it runs the step it is at.
+  const box = useRef(null), was = useRef(false);
+  useEffect(() => {
+    if (was.current && !busy && state === 'draft' && steps.length) box.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    was.current = !!busy;
+  }, [busy]);
+  useEffect(() => {
+    const list = box.current?.querySelector('.op-plan-list'), li = list?.children[plan?.at ?? 0];
+    if (running && li) list.scrollTop = li.offsetTop - list.offsetTop - 60;
+  }, [plan?.at, running]);
+  const saved = plans.plans.find((p) => p.name === name.trim());
+  const at = plan?.at ?? 0;
+  return html`<section class="panel op-plan" aria-label="Plan" ref=${box}><div class="row"><h2 class="grow">Plan</h2>
+      ${steps.length ? html`<button type="button" class="btn op-small" disabled=${!!busy} onClick=${() => { setEditing(-1); put([], ''); }}>Clear</button>` : null}</div>
+    ${steps.length ? html`<ol class="op-plan-list">${steps.map((x, n) => html`<${PlanStep} key=${n} tries=${refused?.n || 0} x=${x} n=${n} last=${n === steps.length - 1} forms=${forms} locked=${!!busy} editing=${editing === n} edit=${setEditing} change=${change(n)} move=${move} remove=${(k) => { setEditing(-1); put(steps.filter((_, m) => m !== k)); }} />`)}</ol>`
+      : html`<p class="muted small" style="margin:0">Nothing planned. Tick “Show me a plan first” and ask for something, or put the steps together yourself.</p>`}
+    ${refused?.text ? html`<div class="msg bad" role="alert">Not changed. ${refused.text.charAt(0).toUpperCase() + refused.text.slice(1)}.</div>` : null}
+    <div class="row">
+      ${running ? html`<button type="button" class="btn" onClick=${() => send({ do: 'halt' })}>Stop, stay standing</button>`
+        : state === 'stopped' ? html`<button type="button" class="btn primary" disabled=${!!busy || down} onClick=${() => run(at)}>Do step ${at + 1} again</button>
+          ${at + 1 < steps.length ? html`<button type="button" class="btn" disabled=${!!busy || down} onClick=${() => run(at + 1)}>Skip it</button>` : null}
+          ${plan.new_ways_left ? html`<button type="button" class="btn" disabled=${!!busy || down || !models.length} onClick=${() => send({ do: 'plan_new_way', models })}>Ask for another way</button>` : null}
+          <button type="button" class="btn" disabled=${!!busy || down} onClick=${() => run(0)}>Start over</button>`
+          : steps.length ? html`<button type="button" class="btn primary" disabled=${!!busy || down} onClick=${() => run(0)}>${state === 'done' ? 'Run it again' : 'Run this plan'}</button>` : null}
+      <button type="button" class="btn" disabled=${!!busy || !forms.length || steps.length >= 30} onClick=${add}>Add a step</button></div>
+    ${steps.length ? html`<form class="row" onSubmit=${async (e) => { e.preventDefault(); if (name.trim() === (plan.name || '') || await put(steps)) send({ do: 'plan_save' }); }}>
+      <div class="field"><label for="op-plan-name">Name</label><input id="op-plan-name" type="text" maxlength="60" value=${name} disabled=${!!busy} onInput=${(e) => setName(e.target.value)} /></div>
+      <button class="btn" disabled=${!!busy || !name.trim()} style="align-self:flex-end">${saved ? 'Save again' : 'Save'}</button></form>` : null}
+    ${plans.plans.length ? html`<details open=${!steps.length}><summary>Saved plans (${plans.plans.length})</summary><ul class="op-notes">${plans.plans.map((p) => html`<li><span>${p.name}</span>${sure === p.id
+      ? html`<span class="row"><button type="button" class="btn op-small" onClick=${() => { send({ do: 'plan_delete', id: p.id }); setSure(null); }}>Delete it</button><button type="button" class="btn op-small" onClick=${() => setSure(null)}>Keep</button></span>`
+      : html`<span class="row"><button type="button" class="btn op-small" disabled=${!!busy} aria-label=${`Open ${p.name}`} onClick=${() => { setEditing(-1); send({ do: 'plan_open', id: p.id }); }}>Open</button><button type="button" class="btn op-small" aria-label=${`Delete ${p.name}`} onClick=${() => setSure(p.id)}>Delete</button></span>`}</li>`)}</ul></details>` : null}
+    ${plans.damaged.length ? html`<div class="msg bad">These saved plans cannot be used:<br />${plans.damaged.join('\n')}</div>` : null}</section>`;
 }
 
 export function Operate() {
@@ -132,6 +207,9 @@ export function Operate() {
   const [events, setEvents] = useState([]);
   const [duck, setDuck] = useState(null);
   const [memory, setMemory] = useState(null);
+  const [plan, setPlan] = useState(null);
+  const [refused, setRefused] = useState(null);
+  const [plans, setPlans] = useState({ plans: [], damaged: [] });
   const [local, setLocal] = useState([]);
   const [names, setNames] = useState({});
   const [walks, setWalks] = useState([]);
@@ -147,7 +225,7 @@ export function Operate() {
   const start = useCallback(async (policy) => {
     try {
       const s = await call('operate_open', { policy: policy || null });
-      setOpen(s); setLook((l) => l || s.look); setEvents(s.events); setDuck(s.duck); setMemory(s.memory);
+      setOpen(s); setLook((l) => l || s.look); setEvents(s.events); setDuck(s.duck); setMemory(s.memory); setPlan(s.plan || null); setPlans(s.plans?.plans ? s.plans : { plans: [], damaged: [] });
       setError(s.ended ? s.errors.join('\n') : null);
       return s;
     } catch (e) { setError(String(e)); return null; }
@@ -162,6 +240,9 @@ export function Operate() {
       // Not started again by itself: the page says why, with a button.
       else if (e.ev === 'ended') { setOpen((o) => ({ ...o, ended: true })); setError(e.errors.join('\n') || 'The simulated duck ended.'); }
       else if (e.ev === 'memory') setMemory(e.memory);
+      else if (e.ev === 'plan') { setPlan(e.plan); setRefused((r) => (r?.text ? { n: r.n } : r)); }
+      else if (e.ev === 'plan_refused') setRefused((r) => ({ text: e.text, n: (r?.n || 0) + 1 }));
+      else if (e.ev === 'plans') setPlans(e);
       else if (e.ev === 'local') setLocal(e.servers);
       else if (e.ev === 'models') setNames((n) => ({ ...n, [e.provider]: e }));
       else if (e.ev === 'new_talk') setEvents([]);
@@ -205,11 +286,11 @@ export function Operate() {
   if (!tauri) return html`<main><h1>Operate</h1><section class="panel"><h2>Open the desktop app</h2><p class="muted" style="margin:0">The simulated duck runs in the Geas desktop app, not in a browser.</p></section></main>`;
 
   const chosen = !!choice.model.trim() && (choice.provider !== 'local' || !!choice.url);
+  const models = !chosen ? [] : [{ provider: choice.provider, model: choice.model.trim(), url: choice.url },
+    ...(choice.provider !== 'local' && choice.spare ? [{ provider: 'local', model: choice.spare.name, url: choice.spare.url }] : [])];
   const say = async (t) => {
-    const s = { provider: choice.provider, model: choice.model.trim(), url: choice.url };
-    const models = [s, ...(choice.provider !== 'local' && choice.spare ? [{ provider: 'local', model: choice.spare.name, url: choice.spare.url }] : [])];
     // "stop" needs no model; whether it is one is for the program to say.
-    if (await send({ do: 'say', text: t, models: chosen ? models : [] })) setText('');
+    if (await send({ do: 'say', text: t, models, plan: !!choice.planFirst })) setText('');
     field.current?.focus();
   };
   const down = duck?.status === 'stopped' || duck?.status === 'fallen';
@@ -217,9 +298,10 @@ export function Operate() {
   const run = policy.split('/').slice(-2, -1)[0];
   const change = (v) => { const c = { ...choice, policy: v }; setChoice(c); keep(c); setOpen(null); setEvents([]); start(v); };
   return html`<main class="op">
-    <div><h1>Operate</h1><p class="lede">Type to a simulated duck. It picks a skill, does it, and Geas measures what really happened. No real robot moves from this screen.</p></div>
+    <div><h1>Operate</h1><p class="lede">Type to a simulated duck. It does what you ask, right away or after you have seen its plan, and Geas measures what really happened. No real robot moves from this screen.</p></div>
     ${error ? html`<div class="msg bad" role="alert" style="white-space:pre-wrap">${error}${open?.ended ? html` <button type="button" class="btn" onClick=${() => start(choice.policy)}>Start again</button>` : null}</div>` : null}
     <div class="op-cols">
+      <div class=${`op-main${plan?.steps?.length ? ' planned' : ''}`}>
       <section class="panel op-chat" aria-label="Conversation">
         <div class="row"><h2 class="grow">Conversation</h2><button type="button" class="btn" disabled=${!!busy || !items.length} onClick=${() => send({ do: 'new_talk' })}>New</button></div>
         <ol class="op-list" ref=${list} role="log">${items.length ? items.map((x) => html`<${Item} x=${x} answer=${(id, yes) => send({ do: 'offer', id, yes })} />`) : html`<li class="op-try">${chosen ? html`<p class="muted">Try one of these, or type your own.</p>` : html`<p>First choose who thinks for the duck: a model on this computer, or one in the cloud with your own key. <a href="#op-where" onClick=${(e) => { e.preventDefault(); const w = document.getElementById('op-where'); w?.scrollIntoView({ block: 'center' }); w?.focus(); }}>Choose a model</a></p>`}
@@ -229,8 +311,11 @@ export function Operate() {
           <label class="sr" for="op-text">Say something to the duck</label>
           <input id="op-text" ref=${field} type="text" autocomplete="off" maxlength="1000" value=${text} onInput=${(e) => setText(e.target.value)}
             placeholder=${!chosen ? 'Choose a model first' : busy ? 'Type stop to end this' : 'Ask the duck to do something'} />
-          <button class="btn primary" disabled=${!text.trim()}>Send</button></form>
+          <button class="btn primary" disabled=${!text.trim()}>Send</button>
+          <label class="check op-first"><input type="checkbox" checked=${!!choice.planFirst} onChange=${(e) => setChoice({ ...choice, planFirst: e.target.checked })} /><span>Show me a plan first</span></label></form>
       </section>
+        <${PlanPanel} plan=${plan} plans=${plans} forms=${open?.hello?.forms || []} busy=${busy} down=${down} models=${models} refused=${refused} send=${send} />
+      </div>
       <div class="op-side">
         <section class="panel op-duck" aria-label="The simulated duck">
           <canvas ref=${canvas} role="img" aria-label=${`Simulated duck. ${where(duck)}`}></canvas>
