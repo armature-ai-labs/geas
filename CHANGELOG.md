@@ -24,9 +24,9 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   Used by `geas memory`, not by the app or `geas operate` yet, and not in the release files. See memory/README.md.
 - `geas memory`: bring in a recording and ask when and where something was seen (`geas memory recall "a teddy bear" --in
   my-memory`, also `--first` and `--last`). It finds the likeliest pictures by words, opens each and looks before it says
-  yes, and otherwise says that it does not remember seeing one. When it is not very sure it says "I may have seen". On
-  your computer only. Early: no robot fills a memory by
-  itself yet. See docs/memory.md.
+  yes, and otherwise says that it does not remember seeing one. When it is not very sure it says "I may have seen".
+  `geas memory ask "What colour was the sofa?"` takes whole questions; a count is only given if two pictures agree. On your
+  computer only. Early: no robot fills a memory by itself yet. See docs/memory.md.
 - `geas-llm` sees: Qwen3.5's picture part (`--eyes`, a GGUF `mmproj` file or the original model file) takes pictures in a
   chat and answers how sure it is that something is in one (`/v1/look`). With SigLIP2 beside it (`--find`) it turns words
   and pictures into numbers that can be compared (`/v1/vectors`). Both checked against the originals in PyTorch.

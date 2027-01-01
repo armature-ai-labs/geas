@@ -38,6 +38,20 @@ impl Picture {
         Picture { wide, high, rgb }
     }
 
+    /// How sharp it is: how much neighbouring points differ. Only to compare pictures of much the same thing.
+    pub fn sharp(&self) -> f32 {
+        let wide = self.wide.min(320);
+        let p = self.resized(wide, (self.high * wide / self.wide).max(3), Smooth::Bilinear);
+        let grey: Vec<f32> = p.rgb.as_chunks::<3>().0.iter().map(|c| 0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32).collect();
+        let edges: Vec<f32> = (1..p.high - 1)
+            .flat_map(|y| (1..p.wide - 1).map(move |x| y * p.wide + x))
+            .map(|k| grey[k - 1] + grey[k + 1] + grey[k - p.wide] + grey[k + p.wide] - 4.0 * grey[k])
+            .collect();
+        let n = edges.len() as f32;
+        let mean = edges.iter().sum::<f32>() / n;
+        edges.iter().map(|e| (e - mean) * (e - mean)).sum::<f32>() / n
+    }
+
     /// Brightness from -1 to 1 of the square with this corner, colour by colour, `times` over.
     pub fn square(&self, x: usize, y: usize, side: usize, times: usize, out: &mut Vec<f32>) {
         for c in 0..3 {
@@ -106,6 +120,14 @@ mod tests {
                 assert_eq!(q.rgb, [10, 200, 255].repeat(w * h));
             }
         }
+    }
+
+    #[test]
+    fn a_blurred_picture_is_less_sharp() {
+        let p = Picture { wide: 64, high: 64, rgb: (0..64 * 64).flat_map(|k| [if (k / 8 + k / 512) % 2 == 0 { 0 } else { 255 }; 3]).collect() };
+        let blurred = p.resized(16, 16, Smooth::Bilinear).resized(64, 64, Smooth::Bilinear);
+        assert!(p.sharp() > 2.0 * blurred.sharp());
+        assert_eq!(Picture { wide: 9, high: 9, rgb: vec![7; 243] }.sharp(), 0.0);
     }
 
     #[test]

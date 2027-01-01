@@ -112,9 +112,12 @@ fn answer(engine: &mut Engine, name: &str, what: &str, m: &Value, s: &TcpStream,
             let Some(f) = engine.finder() else { return bad(400, "this was started without a model that finds pictures".into()) };
             let none = Vec::new();
             let words = m["words"].as_array().unwrap_or(&none).iter().map(|w| w.as_str().map(|w| f.words(w)).ok_or_else(|| "`words` must be a list of texts".to_string()));
-            let pictures = m["pictures"].as_array().unwrap_or(&none).iter().map(|p| file(p).and_then(|p| Picture::open(&p)).map(|p| f.picture(&p)));
+            let pictures = m["pictures"].as_array().unwrap_or(&none).iter().map(|p| file(p).and_then(|p| Picture::open(&p)).map(|p| (f.picture(&p), p.sharp())));
             match (words.collect::<Result<Vec<_>, _>>(), pictures.collect::<Result<Vec<_>, _>>()) {
-                (Ok(w), Ok(p)) => (200, json!({ "model": f.name, "words": w, "pictures": p })),
+                (Ok(w), Ok(p)) => {
+                    let (p, sharp): (Vec<_>, Vec<_>) = p.into_iter().unzip();
+                    (200, json!({ "model": f.name, "words": w, "pictures": p, "sharp": sharp }))
+                }
                 (Err(e), _) | (_, Err(e)) => bad(400, e),
             }
         }

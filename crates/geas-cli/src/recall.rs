@@ -25,6 +25,12 @@ const SAME: f64 = 3.0;
 const SURE: f64 = 0.5;
 /// From here on it says so without "may", and looks no further.
 const VERY: f64 = 0.9;
+/// Of the pictures this close around the best match, the sharpest is opened, if it fits nearly as well.
+const AROUND: f64 = 1.0;
+const NEARLY: f64 = 0.8;
+/// Pictures read for one detail, at most, and for a count, which must come out the same in two.
+const TELL: usize = 3;
+const COUNT: usize = 5;
 /// Steps to follow a thing back to when it came into view, or on to when it left.
 const FOLLOW: usize = 12;
 
@@ -46,6 +52,19 @@ pub enum Cmd {
         /// The last time it was seen
         #[arg(long, conflicts_with = "first")]
         last: bool,
+        /// How many pictures to open at most
+        #[arg(long, default_value_t = 6)]
+        looks: usize,
+        /// Answers as JSON
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        with: With,
+    },
+    /// Ask a whole question, for example: geas memory ask "What colour was the sofa?" --in my-memory
+    Ask {
+        /// Without it, one question on each line of the input
+        question: Option<String>,
         /// How many pictures to open at most
         #[arg(long, default_value_t = 6)]
         looks: usize,
@@ -115,6 +134,30 @@ pub trait Sight {
     fn words(&mut self, what: &str) -> R<(String, Vec<f32>)>;
     /// How sure it is, from 0 to 1, that `what` is in the picture.
     fn look(&mut self, picture: &str, what: &str) -> R<f64>;
+    /// A whole question as a search. None if it asks for nothing that can be seen.
+    fn search(&mut self, question: &str) -> R<Option<Search>>;
+    /// An answer to the question, read off the picture.
+    fn tell(&mut self, picture: &str, question: &str) -> R<String>;
+    /// How many, in the picture. None if it does not show all of them.
+    fn count(&mut self, picture: &str, question: &str) -> R<Option<u64>>;
+}
+
+/// What a question is after.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Wants {
+    Whether,
+    Where,
+    When,
+    /// How many.
+    Count,
+    /// Something only the picture can tell.
+    Detail,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Search {
+    pub what: String,
+    pub which: Which,
+    pub wants: Wants,
 }
 
 pub struct Engine {
@@ -130,6 +173,12 @@ impl Engine {
             None => Ok(v),
         }
     }
+    /// What the language model says about a picture.
+    fn read(&self, picture: &str, ask: &str) -> R<String> {
+        let parts = json!([{ "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{picture}") } }, { "type": "text", "text": ask }]);
+        let v = self.post("chat/completions", json!({ "messages": [{ "role": "user", "content": parts }], "temperature": 0, "max_tokens": 80 }))?;
+        v["choices"][0]["message"]["content"].as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or_else(|| "the model gave no answer".into())
+    }
     fn vector(&self, kind: &str, x: &str) -> R<(String, Vec<f32>)> {
         let v = self.post("vectors", json!({ kind: [x] }))?;
         let list = v[kind][0].as_array().ok_or("the model gave no vector")?.iter().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect();
@@ -142,6 +191,32 @@ impl Sight for Engine {
     }
     fn look(&mut self, picture: &str, what: &str) -> R<f64> {
         self.post("look", json!({ "picture": picture, "for": what }))?["sure"].as_f64().ok_or_else(|| "the model gave no answer".into())
+    }
+    fn search(&mut self, question: &str) -> R<Option<Search>> {
+        let tool = json!({ "type": "function", "function": { "name": "search_memory", "description": "Find one thing in the pictures the robot took",
+            "parameters": { "type": "object", "properties": {
+                "what": { "type": "string", "description": "The thing to find, as somebody would describe it who sees the picture, with a or an: \"a green bicycle next to a wall\". Keep what the question says about how it looks and what is near it. Leave out what the question wants to know. If it asks about a part or a row of something, name the larger thing with it." },
+                "which": { "type": "string", "enum": ["best", "first", "last"], "description": "first or last only if the question asks for the first or the last time, or when something began, appeared, ended or was last there. Otherwise best." },
+                "wants": { "type": "string", "enum": ["whether", "where", "when", "count", "detail"], "description": "whether: only if it was seen at all. where: the place. when: the time. count: how many. detail: anything else, such as its colour, what kind, open or closed." } },
+                "required": ["what", "which", "wants"] } } });
+        let m = [json!({ "role": "system", "content": "A robot took pictures on its way. A person asks the robot about them. Turn the question into one search: call search_memory once. Do not answer the question." }), json!({ "role": "user", "content": question })];
+        let v = self.post("chat/completions", json!({ "messages": m, "tools": [tool], "temperature": 0, "max_tokens": 200 }))?;
+        let args = v["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"].as_str().unwrap_or("");
+        let Ok(a) = serde_json::from_str::<Value>(args) else { return Ok(None) };
+        let what = a["what"].as_str().unwrap_or("").trim().trim_end_matches(['.', '?']).to_string();
+        if what.is_empty() {
+            return Ok(None);
+        }
+        let which = match a["which"].as_str() { Some("first") => Which::First, Some("last") => Which::Last, _ => Which::Best };
+        let wants = match a["wants"].as_str() { Some("whether") => Wants::Whether, Some("where") => Wants::Where, Some("when") => Wants::When, Some("count") => Wants::Count, _ => Wants::Detail };
+        Ok(Some(Search { what, which, wants }))
+    }
+    fn tell(&mut self, picture: &str, question: &str) -> R<String> {
+        self.read(picture, &format!("You are a robot and took this picture. A person asks you: {question}\nAnswer in one short sentence, from what can be seen in the picture. Only if the picture does not show it at all, say: I can't tell."))
+    }
+    fn count(&mut self, picture: &str, question: &str) -> R<Option<u64>> {
+        let s = self.read(picture, &format!("You are a robot and took this picture. A person asks you: {question}\nCount them one by one in the picture. If some are cut off by the edge of the picture, or hidden, or it does not show them, say: I can't tell. Otherwise answer with the number alone, in digits."))?;
+        Ok(s.split(|c: char| !c.is_ascii_digit()).find_map(|n| n.parse().ok()))
     }
 }
 
@@ -168,6 +243,14 @@ pub fn recall(store: &mut Store, sight: &mut dyn Sight, what: &str, which: Which
     for m in found.as_array().into_iter().flatten().filter(|m| m["picture_bytes"].as_u64() > Some(0)) {
         if tried.len() < looks && tried.iter().all(|t| (time(t) - time(m)).abs() > SAME || t["map"] != m["map"]) {
             tried.push(m.clone());
+        }
+    }
+    // Of the same moment, the sharpest. A memory made before pictures were measured has no numbers: then the best match.
+    let (score, sharp) = (|m: &Value| m["score"].as_f64().unwrap_or(0.0), |m: &Value| m["facts"]["sharp"].as_f64().unwrap_or(0.0));
+    for m in tried.iter_mut() {
+        let near = found.as_array().into_iter().flatten().filter(|n| n["map"] == m["map"] && n["picture_bytes"].as_u64() > Some(0) && (time(n) - time(m)).abs() <= AROUND && score(n) >= NEARLY * score(m));
+        if let Some(n) = near.max_by(|a, b| sharp(a).total_cmp(&sharp(b))).filter(|n| sharp(n) > sharp(m)) {
+            *m = n.clone();
         }
     }
     match which {
@@ -222,6 +305,84 @@ pub fn recall(store: &mut Store, sight: &mut dyn Sight, what: &str, which: Which
         Some((sure, m)) => json!({ "seen": true, "maybe": sure < VERY, "what": what, "moment": m, "sure": sure, "looked": looked, "of": of }),
         None => json!({ "seen": false, "what": what, "looked": looked, "of": of }),
     })
+}
+
+/// The pictures of the same moment: the one that was found, then the others, the sharpest first. The thing may be cut off or turned away in one.
+fn same_moment(store: &mut Store, m: &Value) -> R<Vec<Value>> {
+    let t = m["time"].as_f64().unwrap_or(0.0);
+    let mut look = json!({ "do": "recall", "since": t - SAME, "until": t + SAME, "limit": 100_000 });
+    if m["map"].is_string() {
+        look["map"] = m["map"].clone();
+    }
+    let near = store.ask(look)?["found"].take();
+    let sharp = |m: &Value| m["facts"]["sharp"].as_f64().unwrap_or(0.0);
+    let mut near: Vec<Value> = near.as_array().into_iter().flatten().filter(|n| n["id"] != m["id"] && n["picture_bytes"].as_u64() > Some(0)).cloned().collect();
+    near.sort_by(|a, b| sharp(b).total_cmp(&sharp(a)));
+    near.insert(0, m.clone());
+    Ok(near)
+}
+
+/// What the pictures say, and the moments it was read from. `None` if they do not show it.
+fn told(store: &mut Store, sight: &mut dyn Sight, question: &str, m: &Value) -> R<(Option<String>, Vec<Value>)> {
+    for m in same_moment(store, m)?.into_iter().take(TELL) {
+        let p = store.ask(json!({ "do": "picture", "id": m["id"] }))?;
+        let said = sight.tell(p["picture"].as_str().unwrap_or(""), question)?;
+        if !said.to_lowercase().replace('\u{2019}', "'").contains("can't tell") {
+            return Ok((Some(said), vec![m["id"].clone()]));
+        }
+    }
+    Ok((None, Vec::new()))
+}
+
+/// Models guess at numbers, so one picture is not believed: two have to give the same.
+fn counted(store: &mut Store, sight: &mut dyn Sight, question: &str, m: &Value) -> R<(Option<String>, Vec<Value>)> {
+    let mut counts: Vec<(u64, Value)> = Vec::new();
+    for m in same_moment(store, m)?.into_iter().take(COUNT) {
+        let p = store.ask(json!({ "do": "picture", "id": m["id"] }))?;
+        let Some(n) = sight.count(p["picture"].as_str().unwrap_or(""), question)? else { continue };
+        if let Some((_, other)) = counts.iter().find(|c| c.0 == n) {
+            return Ok((Some(format!("I counted {n}, in two pictures.")), vec![other.clone(), m["id"].clone()]));
+        }
+        counts.push((n, m["id"].clone()));
+    }
+    let said: Vec<String> = counts.iter().map(|c| c.0.to_string()).collect();
+    let told = match said.as_slice() {
+        [] => None,
+        [n] => Some(format!("I am not sure how many. I counted {n}, but only in one picture.")),
+        [n @ .., last] => Some(format!("I am not sure how many. I counted {} and {last}, in different pictures.", n.join(", "))),
+    };
+    Ok((told, counts.into_iter().map(|c| c.1).collect()))
+}
+
+/// As `recall`, with `question`, `wants`, `told` (a detail or a count), `told_from` (the moments it was read from) and `answer`, a sentence.
+pub fn answer(store: &mut Store, sight: &mut dyn Sight, question: &str, looks: usize) -> R<Value> {
+    let question: String = question.trim().chars().take(1000).collect();
+    if question.is_empty() {
+        return Err("ask something".into());
+    }
+    let Some(s) = sight.search(&question)? else {
+        return Ok(json!({ "seen": false, "question": question, "looked": 0, "answer": "I could not turn this into something to look for. Ask about a thing I may have seen." }));
+    };
+    let mut v = recall(store, sight, &s.what, s.which, looks)?;
+    // Place and time are what was measured. The model never says them.
+    let mut a = said(&v);
+    if matches!(s.wants, Wants::Detail | Wants::Count) && v["seen"] == true {
+        let read = if s.wants == Wants::Count { counted } else { told };
+        let (told, from) = read(store, sight, &question, &v["moment"])?;
+        a = match &told {
+            None => format!("{a} I can't tell more from the pictures."),
+            // Asked for the colour of a piano, a model names one, whatever it looks at.
+            Some(told) if v["maybe"] == true => format!("{a} If that is it: {told}"),
+            Some(told) => format!("{told} {a}"),
+        };
+        v["told"] = json!(told);
+        v["told_from"] = json!(from);
+    }
+    v["question"] = json!(question);
+    v["which"] = json!(format!("{:?}", s.which).to_lowercase());
+    v["wants"] = json!(format!("{:?}", s.wants).to_lowercase());
+    v["answer"] = json!(a);
+    Ok(v)
 }
 
 fn said(v: &Value) -> String {
@@ -283,22 +444,37 @@ pub fn run(root: &Path, cmd: Cmd) -> R<bool> {
                 if json { println!("{v}") } else { println!("{}", said(&v)) }
                 Ok(v["seen"] == true)
             };
-            if let Some(w) = what {
-                return one(&w, which);
-            }
-            for l in std::io::stdin().lock().lines().map_while(Result::ok).filter(|l| !l.trim().is_empty()) {
-                // A line may say itself which one it wants.
-                let (w, which) = match l.split_once('\t') {
-                    Some(("first", w)) => (w, Which::First),
-                    Some(("last", w)) => (w, Which::Last),
-                    Some(("best", w)) => (w, Which::Best),
-                    _ => (l.as_str(), which),
-                };
-                one(w, which)?;
-            }
-            Ok(true)
+            // A line may say itself which one it wants.
+            each(what, |l| match l.split_once('\t') {
+                Some(("first", w)) => one(w, Which::First),
+                Some(("last", w)) => one(w, Which::Last),
+                Some(("best", w)) => one(w, Which::Best),
+                _ => one(l, which),
+            })
+        }
+        Cmd::Ask { question, looks, json, with } => {
+            let mut store = Store::open(&with.memory)?;
+            let mut e = engine(root, &with)?;
+            each(question, |q| {
+                let t = Instant::now();
+                let mut v = answer(&mut store, &mut e, q, looks)?;
+                v["ms"] = json!(t.elapsed().as_millis() as u64);
+                if json { println!("{v}") } else { println!("{}", v["answer"].as_str().unwrap_or("")) }
+                Ok(v["seen"] == true)
+            })
         }
     }
+}
+
+/// Asks one question, or those on the lines of the input.
+fn each(one: Option<String>, mut f: impl FnMut(&str) -> R<bool>) -> R<bool> {
+    if let Some(q) = one {
+        return f(&q);
+    }
+    for l in std::io::stdin().lock().lines().map_while(Result::ok).filter(|l| !l.trim().is_empty()) {
+        f(&l)?;
+    }
+    Ok(true)
 }
 
 /// The recording is taken to have just ended.
@@ -315,8 +491,8 @@ fn import(root: &Path, recording: &Path, with: &With) -> R<()> {
     for v in &all {
         let Some(p) = v["picture"].as_str() else { continue };
         let p = BASE64_STANDARD.encode(std::fs::read(recording.join(p)).map_err(|e| format!("{p}: {e}"))?);
-        let (model, vector) = e.vector("pictures", &p)?;
-        let mut m = json!({ "do": "add", "time": begin + t(v)?, "map": name, "kind": "view", "facts": { "t": t(v)? }, "picture": p, "vector": vector, "vector_model": model });
+        let r = e.post("vectors", json!({ "pictures": [p] }))?;
+        let mut m = json!({ "do": "add", "time": begin + t(v)?, "map": name, "kind": "view", "facts": { "t": t(v)?, "sharp": r["sharp"][0] }, "picture": p, "vector": r["pictures"][0], "vector_model": r["model"] });
         if let (Some(x), Some(y)) = (v["x"].as_f64(), v["y"].as_f64()) {
             m["place"] = json!([x, y, 0.0]);
         }
@@ -341,6 +517,17 @@ mod tests {
             self.0 += 1;
             let p = String::from_utf8(BASE64_STANDARD.decode(picture).unwrap()).unwrap();
             Ok(if p.contains(what) { 0.9 } else { 0.1 })
+        }
+        fn search(&mut self, question: &str) -> R<Option<Search>> {
+            let what = if question.contains("cup") { "cup" } else { "piano" };
+            let wants = if question.starts_with("How many") { Wants::Count } else { Wants::Detail };
+            Ok((question != "Why?").then(|| Search { what: what.into(), which: Which::First, wants }))
+        }
+        fn tell(&mut self, picture: &str, _: &str) -> R<String> {
+            Ok(format!("It is in {}.", String::from_utf8(BASE64_STANDARD.decode(picture).unwrap()).unwrap()))
+        }
+        fn count(&mut self, picture: &str, _: &str) -> R<Option<u64>> {
+            Ok(String::from_utf8(BASE64_STANDARD.decode(picture).unwrap()).unwrap().split(' ').find_map(|n| n.parse().ok()))
         }
     }
 
@@ -376,7 +563,29 @@ mod tests {
         assert_eq!(recall(&mut s, &mut w, "cup", Which::Best, 6).unwrap()["looked"], 2);
         assert!(recall(&mut s, &mut w, "  ", Which::Best, 6).is_err());
         assert!(said(&json!({ "seen": true, "maybe": true, "what": "a bed", "moment": { "time": t0 } })).starts_with("I may have seen a bed on"));
+        // A whole question: told from the picture that was found, and never told when nothing was.
+        let v = answer(&mut s, &mut w, "What colour was the cup?", 6).unwrap();
+        assert!(v["answer"].as_str().unwrap().starts_with("It is in cup. I saw cup on"), "{v}");
+        let v = answer(&mut s, &mut w, "What colour was the piano?", 6).unwrap();
+        assert!(v["told"].is_null() && v["answer"].as_str().unwrap().starts_with("I don't remember seeing piano"));
+        assert!(answer(&mut s, &mut w, "Why?", 6).unwrap()["answer"].as_str().unwrap().starts_with("I could not turn"));
+        // Two pictures of one moment: the sharp one is opened, although the other fits a little better.
+        for (t, like, sharp, p) in [(100.0, 0.99, 5.0, "blur"), (100.5, 0.97, 50.0, "cup sharp"), (101.5, 0.3, 90.0, "wall")] {
+            s.ask(json!({ "do": "add", "time": t0 + t, "map": "room", "vector": [like, 1.0 - like], "vector_model": "test", "facts": { "sharp": sharp }, "picture": BASE64_STANDARD.encode(p) })).unwrap();
+        }
+        assert_eq!(recall(&mut s, &mut w, "cup", Which::Last, 6).unwrap()["moment"]["time"], json!(t0 + 100.5));
+        // A number counts once two pictures of the moment give the same.
         drop(s);
+        for (at, pictures, want) in [(0.0, ["cup 9", "cup 7", "cup 7"], "I counted 7, in two pictures. I saw"), (100.0, ["cup 9", "cup 7", "cup"], "I am not sure how many. I counted 9 and 7, in different")] {
+            std::fs::remove_dir_all(&d).unwrap();
+            let mut s = Store::open(&d).unwrap();
+            for (k, p) in pictures.into_iter().enumerate() {
+                let sharp = 9.0 - k as f64;
+                s.ask(json!({ "do": "add", "time": t0 + at + k as f64, "vector": [1.0, 0.0], "vector_model": "test", "facts": { "sharp": sharp }, "picture": BASE64_STANDARD.encode(p) })).unwrap();
+            }
+            let v = answer(&mut s, &mut w, "How many dots had the cup?", 6).unwrap();
+            assert!(v["answer"].as_str().unwrap().starts_with(want), "{v}");
+        }
         std::fs::remove_dir_all(d).unwrap();
     }
 }
