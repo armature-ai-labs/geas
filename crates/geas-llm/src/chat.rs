@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A conversation as the text Qwen3.5 was trained on: its own template (chat_template.jinja), for text and skill
-//! calls, without the thinking part. Markers are put in as tokens here and nowhere else, so nothing a person, a
+//! calls, without the thinking part, and with pictures. Markers are put in as tokens here and nowhere else, so nothing a person, a
 //! note or a skill says can pass for one.
 
+use base64::prelude::{Engine, BASE64_STANDARD};
 use serde_json::Value;
 
 use crate::tokenizer::Tokenizer;
@@ -14,6 +15,13 @@ struct Writer<'a> {
     t: &'a Tokenizer,
     plain: String,
     out: Vec<u32>,
+    pictures: Vec<Vec<u8>>,
+}
+
+/// A piece of what somebody said.
+enum Bit {
+    Text(String),
+    Picture(Vec<u8>),
 }
 
 impl Writer<'_> {
@@ -45,6 +53,17 @@ impl Writer<'_> {
     }
     fn theirs(&mut self, s: &str) {
         self.plain += s;
+    }
+    fn bits(&mut self, bits: Vec<Bit>) {
+        for b in bits {
+            match b {
+                Bit::Text(s) => self.theirs(&s),
+                Bit::Picture(p) => {
+                    self.ours("<|vision_start|><|image_pad|><|vision_end|>");
+                    self.pictures.push(p);
+                }
+            }
+        }
     }
 }
 
@@ -82,18 +101,45 @@ fn json_text(v: &Value, out: &mut String) {
     }
 }
 
-/// `messages` and `tools` in OpenAI's format. Ends where the model's answer begins.
+/// A picture as chat programs send it: `data:image/jpeg;base64,...`. An address is never fetched.
+fn picture(p: &Value) -> Result<Bit, String> {
+    let u = p["image_url"]["url"].as_str().or(p["image_url"].as_str()).unwrap_or("");
+    let data = u.strip_prefix("data:image/").and_then(|u| u.split_once(";base64,")).ok_or("a picture must be inside the message, as data:image/...;base64,")?;
+    BASE64_STANDARD.decode(data.1).map(Bit::Picture).map_err(|_| "a picture in the message is damaged".to_string())
+}
+
+/// Text only, as token numbers.
 pub fn tokens(t: &Tokenizer, messages: &[Value], tools: &[Value]) -> Result<Vec<u32>, String> {
+    let (tokens, pictures) = read(t, messages, tools)?;
+    if pictures.is_empty() { Ok(tokens) } else { Err("there are pictures in this".into()) }
+}
+
+/// `messages` and `tools` in OpenAI's format. Ends where the model's answer begins. Every picture is one
+/// `<|image_pad|>` in the tokens, in the order of the list.
+pub fn read(t: &Tokenizer, messages: &[Value], tools: &[Value]) -> Result<(Vec<u32>, Vec<Vec<u8>>), String> {
     let role = |m: &Value| m["role"].as_str().unwrap_or("").to_string();
     let content = |m: &Value| match &m["content"] {
         Value::String(s) => Ok(s.trim().to_string()),
         Value::Null => Ok(String::new()),
-        // Parts: only the text ones for now.
         Value::Array(parts) if parts.iter().all(|p| p["text"].is_string()) => Ok(parts.iter().filter_map(|p| p["text"].as_str()).collect::<String>().trim().to_string()),
-        _ => Err("this engine reads text only, no pictures yet".to_string()),
+        _ => Err("this can only have text in it".to_string()),
+    };
+    let mixed = |m: &Value| match &m["content"] {
+        Value::Array(parts) if parts.iter().any(|p| p["type"] == "image_url") => {
+            let last = parts.len() - 1;
+            let bit = |(n, p): (usize, &Value)| match p["text"].as_str() {
+                Some(s) => {
+                    let s = if n == 0 { s.trim_start() } else { s };
+                    Ok(Bit::Text(if n == last { s.trim_end() } else { s }.to_string()))
+                }
+                None => picture(p),
+            };
+            parts.iter().enumerate().map(bit).collect()
+        }
+        _ => content(m).map(|s| vec![Bit::Text(s)]),
     };
     let asked = messages.iter().rposition(|m| role(m) == "user").ok_or("nobody has asked anything yet")?;
-    let mut w = Writer { t, plain: String::new(), out: Vec::new() };
+    let mut w = Writer { t, plain: String::new(), out: Vec::new(), pictures: Vec::new() };
     let system = messages.first().filter(|m| role(m) == "system").map(content).transpose()?.unwrap_or_default();
     if !tools.is_empty() {
         w.ours("<|im_start|>system\n# Tools\n\nYou have access to the following functions:\n\n<tools>");
@@ -115,15 +161,15 @@ pub fn tokens(t: &Tokenizer, messages: &[Value], tools: &[Value]) -> Result<Vec<
         w.ours("<|im_end|>\n");
     }
     for (n, m) in messages.iter().enumerate() {
-        let text = content(m)?;
         match role(m).as_str() {
             "system" if n == 0 => {}
             "user" => {
                 w.ours("<|im_start|>user\n");
-                w.theirs(&text);
+                w.bits(mixed(m)?);
                 w.ours("<|im_end|>\n");
             }
             "assistant" => {
+                let text = content(m)?;
                 w.ours("<|im_start|>assistant\n");
                 if n > asked {
                     w.ours("<think>\n\n</think>\n\n");
@@ -149,7 +195,7 @@ pub fn tokens(t: &Tokenizer, messages: &[Value], tools: &[Value]) -> Result<Vec<
                     w.ours("<|im_start|>user");
                 }
                 w.ours("\n<tool_response>\n");
-                w.theirs(&text);
+                w.bits(mixed(m)?);
                 w.ours("\n</tool_response>");
                 if !side(Some(n + 1)) {
                     w.ours("<|im_end|>\n");
@@ -160,5 +206,5 @@ pub fn tokens(t: &Tokenizer, messages: &[Value], tools: &[Value]) -> Result<Vec<
     }
     w.ours("<|im_start|>assistant\n<think>\n\n</think>\n\n");
     w.flush();
-    Ok(w.out)
+    Ok((w.out, w.pictures))
 }

@@ -6,8 +6,11 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 
+use crate::eyes::Eyes;
 use crate::guide::{self, Fit, Skill};
 use crate::model::Llm;
+use crate::picture::Picture;
+use crate::siglip::Siglip;
 use crate::tokenizer::Tokenizer;
 use crate::chat;
 use geas_vla::gguf::{Gguf, LoadError};
@@ -16,8 +19,19 @@ use geas_vla::gguf::{Gguf, LoadError};
 const POINTS: usize = 6;
 /// The likeliest words a warmer answer picks from.
 const PICK: usize = 40;
+/// Most words that text and pictures together can have, when there is a picture.
+const SEEING: usize = 4096;
+/// Most points of a picture: 1024 make one word.
+const SHARP: usize = 786_432;
+/// For a yes or no about it, less is enough, and quicker.
+const GLANCE: usize = 230_400;
 
 pub struct Engine {
+    /// Before the models' own weights, which hold on to the device.
+    eyes: Option<Eyes>,
+    finder: Option<Siglip>,
+    /// Reads what has pictures in it, so that the conversation in `llm` is still there afterwards.
+    aside: Option<Llm>,
     llm: Llm,
     t: Tokenizer,
     /// What the model holds now.
@@ -35,6 +49,7 @@ struct Marks {
     stop: u32,
     call: u32,
     think: u32,
+    picture: Option<u32>,
 }
 
 #[derive(Debug, Default)]
@@ -70,8 +85,99 @@ impl Engine {
     pub fn load(path: &Path, room: usize, cpu: bool) -> Result<Self, LoadError> {
         let t = Tokenizer::load(&Gguf::head(path)?)?;
         let m = |s: &str| t.special(s).ok_or_else(|| LoadError(format!("the tokenizer has no {s}")));
-        let marks = Marks { start: m("<|im_start|>")?, end: m("<|im_end|>")?, stop: m("<|endoftext|>")?, call: m("<tool_call>")?, think: m("<think>")? };
-        Ok(Self { llm: Llm::load(path, room, POINTS, cpu)?, t, held: Vec::new(), points: vec![None; POINTS], clock: 0, marks, random: 0x9e3779b97f4a7c15 })
+        let marks = Marks { start: m("<|im_start|>")?, end: m("<|im_end|>")?, stop: m("<|endoftext|>")?, call: m("<tool_call>")?, think: m("<think>")?, picture: t.special("<|image_pad|>") };
+        Ok(Self { eyes: None, finder: None, aside: None, llm: Llm::load(path, room, POINTS, cpu)?, t, held: Vec::new(), points: vec![None; POINTS], clock: 0, marks, random: 0x9e3779b97f4a7c15 })
+    }
+
+    /// Lets it see: the `mmproj` file of this model, or its original file.
+    pub fn open_eyes(&mut self, path: &Path) -> Result<(), LoadError> {
+        let e = Eyes::load(path, self.llm.be.clone())?;
+        if e.width() != self.llm.width() || self.marks.picture.is_none() {
+            return Err(LoadError(format!("{} belongs to another model: this one is {} wide, and it gives {}", path.display(), self.llm.width(), e.width())));
+        }
+        self.eyes = Some(e);
+        Ok(())
+    }
+    /// Lets it find pictures by words: the folder of a SigLIP2 model.
+    pub fn open_finder(&mut self, folder: &Path) -> Result<(), LoadError> {
+        self.finder = Some(Siglip::load(folder, self.llm.be.clone())?);
+        Ok(())
+    }
+    pub fn finder(&self) -> Option<&Siglip> {
+        self.finder.as_ref()
+    }
+    pub fn can_see(&self) -> bool {
+        self.eyes.is_some()
+    }
+
+    /// How sure it is, from 0 to 1, that `what` ("a teddy bear") is in the picture.
+    pub fn look(&mut self, picture: &[u8], what: &str) -> Result<f32, Fail> {
+        let what: String = what.chars().take(300).collect();
+        let parts = json!([{ "type": "image_url", "image_url": { "url": "data:image/x;base64," } },
+            { "type": "text", "text": format!("Is there {} in this picture? Answer yes only if you can clearly see it. Answer with one word, yes or no.", what.trim()) }]);
+        let (tokens, _) = chat::read(&self.t, &[json!({ "role": "user", "content": parts })], &[]).map_err(Fail::Refused)?;
+        let p = Picture::open(picture).map_err(Fail::Refused)?;
+        let next = self.beside(|me| me.read_seeing(&tokens, &[p], GLANCE, &mut || true))??;
+        let share = |words: [&str; 3]| {
+            let id = |w: &str| {
+                let mut v = Vec::new();
+                self.t.encode(w, &mut v);
+                v[0] as usize
+            };
+            words.map(|w| next[id(w)])
+        };
+        let (yes, no) = (share(["Yes", "yes", "YES"]), share(["No", "no", "NO"]));
+        let most = yes.iter().chain(&no).copied().fold(f32::MIN, f32::max);
+        let sum = |x: [f32; 3]| x.iter().map(|x| (x - most).exp()).sum::<f32>();
+        Ok(sum(yes) / (sum(yes) + sum(no)))
+    }
+
+    /// Does something with an empty model and comes back to the conversation.
+    fn beside<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Result<R, Fail> {
+        let mut other = match self.aside.take() {
+            Some(l) => l,
+            None => self.llm.beside(SEEING, 0).map_err(|e| Fail::Refused(e.0))?,
+        };
+        other.clear();
+        let (mut held, mut points) = (Vec::new(), Vec::new());
+        let mut swap = |me: &mut Self| {
+            std::mem::swap(&mut me.llm, &mut other);
+            std::mem::swap(&mut me.held, &mut held);
+            std::mem::swap(&mut me.points, &mut points);
+        };
+        swap(self);
+        let r = f(self);
+        swap(self);
+        self.aside = Some(other);
+        Ok(r)
+    }
+
+    /// Reads a prompt with pictures in it, from the start.
+    fn read_seeing(&mut self, prompt: &[u32], pictures: &[Picture], most: usize, go: &mut impl FnMut() -> bool) -> Result<Vec<f32>, Fail> {
+        let mut pictures = pictures.iter();
+        let mut next = Vec::new();
+        let mark = self.marks.picture;
+        for part in prompt.split_inclusive(|t| Some(*t) == mark) {
+            let (words, seeing) = match part.split_last() {
+                Some((l, before)) if Some(*l) == mark => (before, pictures.next()),
+                _ => (part, None),
+            };
+            if !words.is_empty() {
+                next = self.read_on(words, go)?;
+            }
+            if let Some(p) = seeing {
+                if !go() {
+                    return Err(Fail::Stopped);
+                }
+                let e = self.eyes.as_ref().ok_or_else(|| Fail::Refused("this model was started without its picture part".into()))?;
+                let s = e.see(p, most).map_err(Fail::Refused)?;
+                if self.llm.at + s.wide * s.high + 64 > self.llm.room {
+                    return Err(Fail::Refused("there is too much in this message: send fewer pictures".into()));
+                }
+                self.llm.read_picture(&s.rows, s.wide, s.high);
+            }
+        }
+        Ok(next)
     }
 
     pub fn tokenizer(&self) -> &Tokenizer {
@@ -86,18 +192,32 @@ impl Engine {
 
     /// `go` is asked before every word; false stops at once.
     pub fn answer(&mut self, a: &Ask, mut go: impl FnMut() -> bool) -> Result<Answer, Fail> {
-        let prompt = chat::tokens(&self.t, a.messages, a.tools).map_err(Fail::Refused)?;
+        let (prompt, pictures) = chat::read(&self.t, a.messages, a.tools).map_err(Fail::Refused)?;
+        if pictures.is_empty() {
+            return self.say(a, &prompt, &[], &mut go);
+        }
+        let pictures = pictures.iter().map(|p| Picture::open(p)).collect::<Result<Vec<_>, _>>().map_err(Fail::Refused)?;
+        self.beside(|me| me.say(a, &prompt, &pictures, &mut go))?
+    }
+
+    fn say(&mut self, a: &Ask, prompt: &[u32], pictures: &[Picture], mut go: &mut impl FnMut() -> bool) -> Result<Answer, Fail> {
         if prompt.len() + 64 > self.llm.room {
             return Err(Fail::Refused(format!("this conversation is {} words long and the model holds {}. Start a new one", prompt.len(), self.llm.room)));
         }
         let skills: Vec<Skill> = a.tools.iter().filter_map(Skill::read).collect();
         let mut out = Answer { words_in: prompt.len(), ..Answer::default() };
         let t = Instant::now();
-        out.held = self.go_back(&prompt);
-        let mut next = self.read_prompt(&prompt, &mut go)?;
+        let mut next = if pictures.is_empty() {
+            out.held = self.go_back(prompt);
+            self.read_prompt(prompt, &mut go)?
+        } else {
+            let next = self.read_seeing(prompt, pictures, SHARP, &mut go)?;
+            out.words_in = self.llm.at;
+            next
+        };
         out.read_ms = ms(t);
         let t = Instant::now();
-        let most = a.most.min(self.llm.room - prompt.len());
+        let most = a.most.min(self.llm.room - out.words_in);
         let mut said = Vec::new();
         // The call being written: its text so far.
         let mut call: Option<Vec<u8>> = None;

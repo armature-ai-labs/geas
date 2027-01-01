@@ -161,6 +161,18 @@ impl Staged {
             },
         }
     }
+    /// Whether `backend` can do every step; otherwise the first that it cannot.
+    pub fn check(&self, backend: sys::ggml_backend_t) -> Result<(), String> {
+        unsafe {
+            for k in 0..sys::ggml_graph_n_nodes(self.gf) {
+                let t = sys::ggml_graph_node(self.gf, k);
+                if !sys::ggml_backend_supports_op(backend, t) {
+                    return Err(format!("step {k}, {:?}", CStr::from_ptr(sys::ggml_op_desc(t))));
+                }
+            }
+        }
+        Ok(())
+    }
     pub fn compute(&self, backend: sys::ggml_backend_t) {
         let st = unsafe {
             if !self.sched.is_null() { sys::ggml_backend_sched_graph_compute(self.sched, self.gf) } else { sys::ggml_backend_graph_compute(backend, self.gf) }

@@ -13,3 +13,4 @@ vulkan = ["geas-ggml-sys/vulkan"]
 
 [dependencies]
 geas-ggml-sys = { path = "../geas-ggml-sys" }
+serde_json = "1"

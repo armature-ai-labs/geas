@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `geas-llm MODEL.gguf [--port 0] [--room 8192] [--cpu]`: serves the model to programs on this computer.
+//! `geas-llm MODEL.gguf [--eyes MMPROJ] [--find SIGLIP2-FOLDER] [--port 0] [--room 8192] [--cpu]`: serves the model
+//! to programs on this computer. With `--eyes` it sees pictures, with `--find` it finds them by words.
 //! `geas-llm --list FOLDER`: the model files in it that this engine can run.
 //! Prints one line of JSON when it is ready. It ends when its standard input closes, so it never outlives Geas.
 
@@ -23,12 +24,18 @@ fn main() {
         return println!("{}", serde_json::json!(found.into_iter().map(|f| f.1).collect::<Vec<_>>()));
     }
     let Some(path) = a.first().filter(|p| !p.starts_with('-')).map(PathBuf::from) else {
-        quit("usage: geas-llm MODEL.gguf [--port 0] [--room 8192] [--cpu] [--stay]");
+        quit("usage: geas-llm MODEL.gguf [--eyes MMPROJ] [--find SIGLIP2-FOLDER] [--port 0] [--room 8192] [--cpu] [--stay]");
     };
     let begun = Instant::now();
-    let engine = Engine::load(&path, number("--room", 8192), a.iter().any(|x| x == "--cpu")).unwrap_or_else(|e| quit(&e.to_string()));
+    let mut engine = Engine::load(&path, number("--room", 8192), a.iter().any(|x| x == "--cpu")).unwrap_or_else(|e| quit(&e.to_string()));
+    for (k, r) in [("--eyes", after("--eyes").map(|p| engine.open_eyes(Path::new(&p)))), ("--find", after("--find").map(|p| engine.open_finder(Path::new(&p))))] {
+        if let Some(Err(e)) = r {
+            quit(&format!("{k}: {e}"));
+        }
+    }
     let name = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let device = engine.device().to_string();
+    let (sees, finds) = (engine.can_see(), engine.finder().map(|f| f.name.clone()));
     if !a.iter().any(|x| x == "--stay") {
         std::thread::spawn(|| {
             let _ = std::io::stdin().read_to_end(&mut Vec::new());
@@ -37,7 +44,7 @@ fn main() {
     }
     let told = name.clone();
     let r = http::serve(engine, &name, number("--port", 0) as u16, move |port| {
-        println!("{}", serde_json::json!({ "ready": true, "url": format!("http://127.0.0.1:{port}/v1"), "model": told, "device": device, "load_seconds": begun.elapsed().as_secs_f32() }));
+        println!("{}", serde_json::json!({ "ready": true, "url": format!("http://127.0.0.1:{port}/v1"), "model": told, "device": device, "sees": sees, "finds": finds, "load_seconds": begun.elapsed().as_secs_f32() }));
     });
     if let Err(e) = r {
         quit(&format!("could not listen: {e}"));

@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 mod cloud;
 mod mcp;
 mod operate;
+mod recall;
 mod robots;
 mod sim;
 mod tasks;
@@ -119,6 +120,12 @@ enum Cmd {
         /// Requests and events as JSON lines, for the app
         #[arg(long, hide = true)]
         json: bool,
+    },
+    /// What a robot saw: bring in a recording, and ask when and where something was seen. It opens the pictures it
+    /// finds and looks before it says yes
+    Memory {
+        #[command(subcommand)]
+        cmd: recall::Cmd,
     },
     /// List training runs with their progress
     Runs {
@@ -430,6 +437,17 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Cmd::Memory { cmd } = cli.cmd {
+        return match find_root(cli.root).and_then(|root| recall::run(&root, cmd).map_err(|e| anyhow::anyhow!(e))) {
+            Ok(true) => ExitCode::SUCCESS,
+            // Not seen: as grep says it.
+            Ok(false) => ExitCode::from(1),
+            Err(e) => {
+                eprintln!("geas: {e:#}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let result = find_root(cli.root.clone()).and_then(|root| match cli.cmd {
         Cmd::Train(a) => train(&root, a),
         Cmd::Eval(a) => eval(&root, a),
@@ -439,7 +457,7 @@ fn main() -> ExitCode {
         Cmd::Runs { limit } => runs(&root, limit),
         Cmd::Doctor => doctor(&root),
         Cmd::New { name, from } => tasks::new(&root, &name, &from),
-        Cmd::Init { .. } | Cmd::Robots { .. } | Cmd::Tasks { .. } | Cmd::Mcp { .. } | Cmd::Operate { .. } => unreachable!(),
+        Cmd::Init { .. } | Cmd::Robots { .. } | Cmd::Tasks { .. } | Cmd::Mcp { .. } | Cmd::Memory { .. } | Cmd::Operate { .. } => unreachable!(),
         Cmd::Serve { args } => serve(&root, args),
         Cmd::Cloud { cmd } => match cmd {
             CloudCmd::Login { token_stdin: true } => cloud::login_stdin(),

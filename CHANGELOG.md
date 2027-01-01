@@ -21,7 +21,14 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 - The storage part of a robot memory, `geas-memory` (folder `memory/`): moments with a time, a place, a picture, text and a
   vector, kept as Lance files that Python can read, or as plain files. A crash loses nothing that was stored, and what is
   forgotten is gone from its files. A Rust library and a small program for any language; it uses nothing else of Geas.
-  Not used by the app or `geas operate` yet, and not in the release files. See memory/README.md.
+  Used by `geas memory`, not by the app or `geas operate` yet, and not in the release files. See memory/README.md.
+- `geas memory`: bring in a recording and ask when and where something was seen (`geas memory recall "a teddy bear" --in
+  my-memory`, also `--first` and `--last`). It finds the likeliest pictures by words, opens each and looks before it says
+  yes, and otherwise says that it does not remember seeing one. On your computer only. Early: no robot fills a memory by
+  itself yet. See docs/memory.md.
+- `geas-llm` sees: Qwen3.5's picture part (`--eyes`, a GGUF `mmproj` file or the original model file) takes pictures in a
+  chat and answers how sure it is that something is in one (`/v1/look`). With SigLIP2 beside it (`--find`) it turns words
+  and pictures into numbers that can be compared (`/v1/vectors`). Both checked against the originals in PyTorch.
 - Operate can show a plan before anything moves: a list of steps you can change, reorder, run, stop and save. A plan runs
   without a language model, every step is measured, and it stops at the first that does not work out. Then you can
   repeat or skip that step, start over, or have the rest planned another way (twice at most). `geas operate --plan

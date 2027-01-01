@@ -6,8 +6,8 @@ computer, and when you forget something it is gone from those files.
 It is part of [Geas](../README.md) but uses nothing from it, and it knows nothing about any particular robot. You can use
 it on its own.
 
-**Early.** It is the storage part only, with no screen and no model. It is not used by the Geas app yet and is not in a
-release. Tested on macOS and Linux.
+**Early.** It is the storage part only, with no screen and no model; `geas memory` adds those that look
+([docs/memory.md](../docs/memory.md)). It is not used by the Geas app yet and is not in a release. Tested on macOS and Linux.
 
 ## What is in it
 

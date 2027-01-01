@@ -15,3 +15,6 @@ vulkan = ["geas-vla/vulkan"]
 geas-ggml-sys = { path = "../geas-ggml-sys" }
 geas-vla = { path = "../geas-vla" }
 serde_json = "1"
+base64 = "0.22"
+# Only to open pictures.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
