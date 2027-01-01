@@ -287,3 +287,20 @@ What is left:
 
 `python/transfer_check.py --task velocity-real` on A: PASS (1,024 episodes; falls 5 on CPU MuJoCo, 3 on Geas GPU
 physics; falls in one engine only 2 / 0, p = 0.5).
+
+## Two walking policies from two standing poses (1 Jan 2027)
+
+`python/command_response.py --per 64` (1,600 robots, 18 s, CPU MuJoCo, HD-1910, randomisation and pushes on), each
+policy in its own pose. ZeroPose v2 is Priyanka Gupta's, trained in try-microduck at 6a2afca (mjlab,
+4,096 robots, 9,600 iterations); policy A is Geas's own (`velocity-real`, 26 Dec 2026).
+
+| | ZeroPose v2 (`velocity-straight`) | Policy A (`velocity-real`) |
+|---|---|---|
+| Hip yaw when standing still, left and right | +9.1 and -12.2 degrees | -0.1 and +0.3 degrees |
+| Within 3 degrees of a joint's stop | never | hip roll, up to 0.2% of the time |
+| Hip yaw targets past the limit, left and right | 0.06% and 0.02% | 1.21% and 1.09% |
+| Share of the asked speed: forward, sideways, turn on the spot | 74%, 24%, 95% | 97%, 63%, 79% |
+| Falls per robot-minute, mixed commands, 3 seeds of 512 robots x 30 s | 0.10, 0.07, 0.10 | 0.02, 0.02, 0.04 |
+
+ZeroPose v2 keeps its hips well away from their 30 degree stops, which is what it was retrained for. Simulation only.
+It does not say which one walks better on a real duck: the simulated neck holds the bent-knee pose, the real one sagged.

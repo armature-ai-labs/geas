@@ -11,7 +11,7 @@ contract before a policy enters the 50 Hz loop. This writes a generic "hd1910-v1
   input  obs[1,61]: gyro 3, projected gravity 3, joint pos - home 14, joint vel 14, last action 14,
                     twist 3, head command 4, body command 6 (x, y, z, roll, pitch, yaw)
   output actions[1,14]: joint target = home + 1.0 * action, no action EMA, normaliser inside ONNX
-  joints: robotd order (left leg, neck and head, right leg), home pose and BAM file identical to
+  joints: robotd order (left leg, neck and head, right leg), home pose from the task, BAM file identical to
           the replica task geas-core reproduces (Mjlab-*-MicroDuck-HD1910 @ microduck-replica 034bb0c)
 
 Every check Studio's importer makes is repeated here before the zip is written. With
@@ -35,7 +35,6 @@ ROOT = Path(__file__).resolve().parents[1]
 JOINTS = ("left_hip_yaw", "left_hip_roll", "left_hip_pitch", "left_knee", "left_ankle",
           "neck_pitch", "head_pitch", "head_yaw", "head_roll", "right_hip_yaw",
           "right_hip_roll", "right_hip_pitch", "right_knee", "right_ankle")
-HOME = (0.0, -0.0873, -0.4579, -0.0049, 0.4530, 0.3491, 0.3491, 0.0, 0.0, 0.0, 0.0873, 0.4579, 0.0049, -0.4530)
 BAM_SHA256 = "ef2d51adfb1cc0831b9b02ca19aa9176fceecdf725148d084378d7d9a64afceb"  # hd1910/1910_m6.json
 KP_FW = 5.0  # geas-core BamCfg for the Feetech HD-1910 (STS3215 controller)
 DEG = 3.141592653589793 / 180.0
@@ -58,6 +57,7 @@ def build(onnx: Path, task: str, checkpoint: str, name: str):
     info = task_info(task)
     spec, start, end = KINDS[info["kind"]], info["commands_start"], info["commands_end"]
     twist = {"lin_vel_x": start["forward"], "lin_vel_y": start["sideways"], "ang_vel_z": start["turn"]}
+    home = info["home"]  # robotd takes the standing pose from the walk model's contract
     data = onnx.read_bytes()
     if onnx.with_name(onnx.name + ".data").exists():
         raise SystemExit(f"{onnx} keeps its weights in a side file; re-export with geas export")
@@ -79,12 +79,12 @@ def build(onnx: Path, task: str, checkpoint: str, name: str):
             "formula": "q_target = home + training_action_scale * (inference_scale * policy_output)",
             "robot_applied": False},
         "model": {
-            "joints": [{"name": n, "home_rad": h} for n, h in zip(JOINTS, HOME)],
+            "joints": [{"name": n, "home_rad": h} for n, h in zip(JOINTS, home)],
             "actuators": [{"kp_fw": KP_FW, "parameter_file": {"name": "hd1910_m6.json", "sha256": BAM_SHA256}}],
         },
         "onnx_metadata": {
             "joint_names": ",".join(JOINTS),
-            "default_joint_pos": ",".join(f"{h:.3f}" for h in HOME),
+            "default_joint_pos": ",".join(f"{h:.3f}" for h in home),
             "observation_names": "base_ang_vel,projected_gravity,joint_pos,joint_vel,actions,command,head_command,body_command",
             "command_names": "twist,head_pose,body_pose",
             "action_scale": "1.0",

@@ -18,9 +18,10 @@ import tomllib
 
 import numpy as np
 
-from geas_task import add_task_arg
+from geas_task import add_task_arg, task_info
 from gpu_replay import ANG, CMD, LIN, NJ, ROOT, Policy, make_env
 
+NEAR = np.radians(3)  # this close to a limit counts as leaning on the stop
 GRID = {
     "turn": [-1.0, -0.8, -0.5, -0.25, 0.25, 0.5, 0.8, 1.0],         # on the spot
     "walk+turn": [-0.8, -0.5, -0.25, 0.25, 0.5, 0.8],              # while walking at 0.2 m/s
@@ -45,11 +46,12 @@ def measure(ckpt: str, a) -> dict:
     set_commands = env._lib.ae_set_commands
     set_commands.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_double)]
     ptr = want.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-    home = np.array([j["home"] for j in JOINTS])
+    home = np.array(task_info(a.task)["home"])  # what this policy's actions and joint readings count from
     lo, hi = np.array([j["min"] for j in JOINTS]), np.array([j["max"] for j in JOINTS])
     got, count, age = np.zeros((n, 3)), np.zeros(n), np.zeros(n)
     falls = np.zeros(n)
-    t_out, q_out, t_max = np.zeros(NJ), np.zeros(NJ), np.zeros(NJ)
+    t_out, q_out, t_max, near = np.zeros(NJ), np.zeros(NJ), np.zeros(NJ), np.zeros(NJ)
+    still, still_n = np.zeros((a.per, NJ)), np.zeros(a.per)  # joint angles of the robots asked to stand still
     set_commands(env._h, ptr)
     env.step(np.zeros((n, NJ), np.float32))  # the observations now carry the commands
     for _ in range(a.ticks):
@@ -69,6 +71,10 @@ def measure(ckpt: str, a) -> dict:
         t_max = np.maximum(t_max, over.max(axis=0))
         q = home + c[:, 9:9 + NJ]
         q_out += ((q < lo - 1e-3) | (q > hi + 1e-3)).sum(axis=0)
+        near += ((q < lo + NEAR) | (q > hi - NEAR)).sum(axis=0)
+        ok = age[:a.per] > 100
+        still[ok] += q[:a.per][ok]
+        still_n += ok
     env.close()
     mean = got / np.maximum(count, 1)[:, None]
     rows = []
@@ -79,9 +85,13 @@ def measure(ckpt: str, a) -> dict:
         rows.append({"command": k, "asked": v, "got": [round(float(x), 3) for x in m], "stuck_pct": round(100 * stuck),
                      "falls_per_min": round(float(falls[s].sum() / (a.per * a.ticks * 0.02 / 60)), 3)})
     total = n * a.ticks
+    stand = still / np.maximum(still_n, 1)[:, None]
     limits = {j["name"]: {"target_outside_pct": round(100 * float(t_out[i]) / total, 3),
                           "target_past_by_deg": round(float(np.degrees(max(t_max[i], 0))), 1),
-                          "joint_outside_pct": round(100 * float(q_out[i]) / total, 3)} for i, j in enumerate(JOINTS)}
+                          "joint_outside_pct": round(100 * float(q_out[i]) / total, 3),
+                          "joint_near_stop_pct": round(100 * float(near[i]) / total, 3),
+                          "standing_deg": round(float(np.degrees(stand[:, i].mean())), 1),
+                          "standing_worst_deg": round(float(np.degrees(np.abs(stand[:, i]).max())), 1)} for i, j in enumerate(JOINTS)}
     ratio = {k: round(float(np.mean([r["got"][AXIS[k]] / r["asked"] for r in rows if r["command"] == k])), 3) for k in GRID}
     return {"ckpt": ckpt, "task": a.task, "ratio": ratio, "falls_per_min": round(float(falls.sum() / (total * 0.02 / 60)), 3),
             "commands": rows, "limits": limits}
@@ -110,6 +120,9 @@ def main():
         bad = {k: v for k, v in r["limits"].items() if v["target_outside_pct"] or v["joint_outside_pct"]}
         for k, v in bad.items():
             print(f"  {k:16} target outside {v['target_outside_pct']:6.2f}% of the time (by up to {v['target_past_by_deg']:.0f} deg), joint outside {v['joint_outside_pct']:.2f}%")
+        print("  standing still, hip yaw: " + ", ".join(f"{s} {r['limits'][s + '_hip_yaw']['standing_deg']:+.1f} deg (worst robot {r['limits'][s + '_hip_yaw']['standing_worst_deg']:.1f})" for s in ("left", "right")))
+        close = {k: v["joint_near_stop_pct"] for k, v in r["limits"].items() if v["joint_near_stop_pct"] >= 0.05}
+        print("  within 3 deg of a stop: " + (", ".join(f"{k} {v:.1f}%" for k, v in close.items()) or "never"))
         if a.json:
             with open(a.json, "w") as f:
                 json.dump(out, f, indent=1)

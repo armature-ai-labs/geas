@@ -14,6 +14,8 @@ pub struct Duck {
     env: BatchEnv,
     policy: Policy,
     qpos: Vec<f64>,
+    /// Joint positions it stands in, in the profile's order.
+    home: Vec<f64>,
     /// Where it started: x, y, yaw. States are reported relative to this.
     start: [f64; 3],
     fallen: bool,
@@ -36,9 +38,17 @@ pub struct DuckState {
 }
 
 impl Duck {
-    /// `robot_dir`: the replica's `mjlab_microduck/robot` folder. `servo`: "hd1910" or "xl330".
-    pub fn new(robot_dir: &Path, params: &Path, servo: &str, policy: Policy) -> Result<Self, String> {
-        let cfg = TaskCfg { episode_ticks: u32::MAX, push_vel: 0.0, real_limits: true, ..TaskCfg::for_kind(TaskKind::Velocity) };
+    /// `robot_dir`: the replica's `mjlab_microduck/robot` folder. `servo`: "hd1910" or "xl330". `straight_legs`:
+    /// the standing pose of the task the policy was trained with ([`TaskCfg::straight_legs`]).
+    pub fn new(robot_dir: &Path, params: &Path, servo: &str, straight_legs: bool, policy: Policy) -> Result<Self, String> {
+        let cfg = TaskCfg {
+            episode_ticks: u32::MAX,
+            push_vel: 0.0,
+            real_limits: true,
+            straight_legs,
+            ..TaskCfg::for_kind(TaskKind::Velocity)
+        };
+        let home = HOME.iter().map(|h| cfg.home(h.0)).collect();
         let env = BatchEnv::new(
             &robot_dir.join("microduck/scene_walk.xml").to_string_lossy(),
             M6Params::from_json_file(&params.to_string_lossy())?,
@@ -55,7 +65,7 @@ impl Duck {
             ));
         }
         let qpos = vec![0.0; env.nq()];
-        let mut d = Self { env, policy, qpos, start: [0.0; 3], fallen: false, state: DuckState::default() };
+        let mut d = Self { env, policy, qpos, home, start: [0.0; 3], fallen: false, state: DuckState::default() };
         d.reset();
         Ok(d)
     }
@@ -116,7 +126,7 @@ impl Duck {
             yaw: turn.sin().atan2(turn.cos()),
             tilt: (1.0 - 2.0 * (x * x + y * y)).clamp(-1.0, 1.0).acos(),
             speed: [critic[0] as f64, critic[1] as f64],
-            joints: HOME.iter().enumerate().map(|(j, h)| critic[9 + j] as f64 + h.1).collect(),
+            joints: self.home.iter().enumerate().map(|(j, h)| critic[9 + j] as f64 + h).collect(),
         };
     }
 }
@@ -130,16 +140,34 @@ mod tests {
         Policy::constant(61, vec![0.8; 14])
     }
 
-    #[test]
-    fn a_fallen_duck_stays_down_until_reset() {
+    fn robot() -> Option<std::path::PathBuf> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let robot = root.join("third_party/microduck-replica/software/training/src/mjlab_microduck/robot");
         if !robot.is_dir() {
             assert!(std::env::var_os("CI").is_none(), "CI must fetch the microDuck model");
             eprintln!("skipped: the microDuck model is not here (run scripts/setup.sh)");
-            return;
+            return None;
         }
-        let mut d = Duck::new(&robot, &robot.join("hd1910/1910_m6.json"), "hd1910", frozen_legs()).unwrap();
+        Some(robot)
+    }
+
+    /// The pose it starts in, what its joint readings count from and what an action of zero asks for are the same.
+    #[test]
+    fn it_stands_in_the_pose_its_policy_was_trained_with() {
+        let Some(robot) = robot() else { return };
+        for straight in [false, true] {
+            let mut d = Duck::new(&robot, &robot.join("hd1910/1910_m6.json"), "hd1910", straight, Policy::constant(61, vec![0.0; 14])).unwrap();
+            let off = |d: &Duck| HOME.iter().zip(&d.state().joints).map(|(h, q)| (q - if straight { 0.0 } else { h.1 }).abs()).fold(0.0, f64::max);
+            assert!(off(&d) < 1e-6, "{straight}: {:?}", d.state());
+            (0..5).for_each(|_| d.tick());
+            assert!(off(&d) < 0.15, "{straight}: {:?}", d.state());
+        }
+    }
+
+    #[test]
+    fn a_fallen_duck_stays_down_until_reset() {
+        let Some(robot) = robot() else { return };
+        let mut d = Duck::new(&robot, &robot.join("hd1910/1910_m6.json"), "hd1910", false, frozen_legs()).unwrap();
         let start = d.state().clone();
         assert!(start.x.abs() < 1e-9 && start.y.abs() < 1e-9 && start.yaw.abs() < 1e-9, "{start:?}");
         let ticks = (0..500).take_while(|_| { d.tick(); !d.fallen() }).count();

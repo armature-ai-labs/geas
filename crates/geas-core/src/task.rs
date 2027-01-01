@@ -164,6 +164,9 @@ pub struct TaskCfg {
     /// count the limit penalty from there. The model's joint stops stay where they are: the real
     /// limit is in the controller, there is nothing to lean on.
     pub real_limits: bool,
+    /// Stand with every joint at zero (straight legs, level head) instead of [`HOME`]. Actions and joint readings
+    /// count from the standing pose, so a policy only works with the one it was trained with.
+    pub straight_legs: bool,
     // command ranges
     pub lin_vel_x: (f64, f64),
     pub lin_vel_y: (f64, f64),
@@ -249,7 +252,7 @@ const SU_ZERO: StandUpCfg = StandUpCfg {
 };
 const ZERO: TaskCfg = TaskCfg {
     kind: TaskKind::Velocity, su: SU_ZERO, body_zero_prob: 0.0, timestep: 0.0, decimation: 0, episode_ticks:
-    0, soft_limit_factor: 0.0, real_limits: false, lin_vel_x: (0.0, 0.0), lin_vel_y: (0.0, 0.0), ang_vel_z:
+    0, soft_limit_factor: 0.0, real_limits: false, straight_legs: false, lin_vel_x: (0.0, 0.0), lin_vel_y: (0.0, 0.0), ang_vel_z:
     (0.0, 0.0), twist_resample_s: (0.0, 0.0), rel_standing: 0.0, rel_turn_in_place: 0.0, rel_forward: 0.0,
     rel_slow: 0.0, slow_scale: 0.0, min_twist: 0.0, head_ranges: [(0.0, 0.0); 4], head_resample_s: (0.0,
     0.0), body_ranges: [(0.0, 0.0); 6], body_resample_s: (0.0, 0.0), noise_ang_vel: 0.0, noise_gravity: 0.0,
@@ -274,6 +277,14 @@ impl Default for TaskCfg {
 }
 
 impl TaskCfg {
+    /// Where a joint stands (rad): what actions and joint readings count from.
+    pub fn home(&self, joint: &str) -> f64 {
+        if self.straight_legs {
+            return 0.0;
+        }
+        HOME.iter().find(|h| h.0 == joint).map_or(0.0, |h| h.1)
+    }
+
     /// A built-in task by name, such as "velocity" or "standup"; see `task_file` for tasks in files.
     pub fn for_name(name: &str) -> Option<Self> {
         TaskFile::builtin(name).map(|t| t.cfg)

@@ -892,24 +892,23 @@ fn mcp_server(root: Option<PathBuf>, policy: Option<PathBuf>, motor: Option<Stri
         eprintln!("geas: skipped {folder}: {why}");
     }
     let duck = root.ok_or_else(|| "it needs a Geas workspace (run geas init)".to_string()).and_then(|root| {
-        let (policy, servo) = match policy {
-            Some(p) => {
-                let (task, servo) = task_motor(&p, None, motor).map_err(|e| format!("{e:#}"))?;
-                if !tasks::is_walk(&task) {
-                    return Err(format!("{} is a {} policy, not a walking one", p.display(), task_name(&task)));
-                }
-                (p, servo)
-            }
+        let policy = match policy {
+            Some(p) => p,
             None => mcp::newest_walk(&root, |p| task_motor(p, None, motor.clone()).ok())
                 .ok_or("no walking checkpoint under runs/: train one (geas train configs/hd1910-walk-gpu.toml) or give --policy")?,
         };
+        let (task, servo) = task_motor(&policy, None, motor.clone()).map_err(|e| format!("{e:#}"))?;
+        let task = TaskFile::load(&task)?;
+        if task.cfg.kind != geas_core::task::TaskKind::Velocity {
+            return Err(format!("{} is a {} policy, not a walking one", policy.display(), task.name));
+        }
         let robot_dir = root.join(ROBOTS);
         if !robot_dir.is_dir() {
             return Err("the robot model is not here: run scripts/setup.sh".into());
         }
         let params = if servo == "xl330" { root.join("params/xl330_m6.json") } else { robot_dir.join("hd1910/1910_m6.json") };
         eprintln!("geas: simulated microDuck walks with {} ({servo})", policy.display());
-        Ok(mcp::DuckFiles { robot_dir, params, servo, policy })
+        Ok(mcp::DuckFiles { robot_dir, params, servo, straight_legs: task.cfg.straight_legs, policy })
     });
     if let Err(why) = &duck {
         eprintln!("geas: no simulated microDuck: {why}");
