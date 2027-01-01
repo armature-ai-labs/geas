@@ -1,0 +1,42 @@
+# The robot memory (memory/). Its own Cargo workspace, so that the rest of Geas does not have to build Lance.
+name: memory
+
+on:
+  push:
+    branches: [main]
+    paths: ["memory/**", ".github/workflows/memory.yml"]
+  pull_request:
+    paths: ["memory/**", ".github/workflows/memory.yml"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    working-directory: memory
+
+jobs:
+  test:
+    name: memory (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: memory -> target
+      - run: cargo fmt --check
+      - name: Without Lance
+        run: cargo test --locked --no-default-features
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
