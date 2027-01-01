@@ -10,7 +10,8 @@ has no screen for it.
 1. Your words and every stored picture are turned into numbers that can be compared ([SigLIP2](https://huggingface.co/google/siglip2-base-patch16-224)).
    That finds the likeliest pictures. It always finds some, also of things that were never there.
 2. So each of them is opened, and a language model that can see (Qwen3.5) is asked whether the thing is in it.
-3. If it is in none of them, the answer is that it does not remember seeing one.
+3. If it is in none of them, the answer is that it does not remember seeing one. If the model is less than 90% sure, the
+   answer says "I may have seen".
 
 `--first` and `--last` then go on to the pictures around it, until the thing is out of view.
 
@@ -41,7 +42,7 @@ geas memory recall "a red toolbox" --in my-memory --last
 ```
 
 ```
-I saw a teddy bear on 1 Jan 2027, 20:51:40, 204 s into the recording. I was at -1.9, 7.2 m on the map "bigoffice". (moment 1798816..., 95% sure, 6 pictures opened)
+I saw a teddy bear on 1 Jan 2027, 20:51:40, 204 s into the recording. I was at -1.9, 7.2 m on the map "bigoffice". (moment 1798816..., 93% sure, 1 picture opened)
 I don't remember seeing an elephant. I opened the 6 likeliest of 411 moments.
 ```
 
@@ -51,28 +52,39 @@ To look into a memory, take something out or forget it, use the `geas-memory` pr
 
 ## How good it is
 
-Measured on 1 January 2027 on an M2 Max, with the **smallest** model, Qwen3.5 0.8B, looking.
+Measured on 1 January 2027 on an M2 Max. The walk is a robot dog's, through an office and a shop, 411 pictures, much of it
+dark or blurred.
 
-| On a robot dog's walk through an office and shop, 411 pictures | Search alone | With looking |
+| Who looks | 0.8B | 9B |
 |---|---|---|
-| 20 things that are in it: right | not measured here | 15, and 2 "don't remember" |
-| 10 things that are not: still says it saw them | 10 | 4 |
+| 20 things that are in it: right | 15 | 15 |
+| of those, without "may" | 13 | 11 |
+| wrong place, in all / without "may" | 3 / 2 | 2 / **0** |
+| 10 things that are not in it: says it saw them, in all / without "may" | 4 / 2 | 1 / **0** |
+| 9 harder questions on three recordings: right | 7 | 8 |
+| One picture | 0.16 s | 1.2 s |
+| A thing it is very sure of | 0.2 s | 1.3 s |
+| A thing that is not there | 1 s | 7.5 s |
 
-On the 267 pictures that DimOS picks from the same walk: search alone 15 right and 10 invented, with looking 18 and 2. Of
-9 harder questions on three recordings, written by another AI (OpenAI's Codex), it answered 7. These are small tests and
-not blind: the builder wrote the first 30 questions, had read the 9, and put what to look for into words by hand. Nothing
-was tuned on them. A hidden set waits for the final test.
+So with the 9B, "I saw" could be trusted in this test, and "I may have seen" is for a person to check: `--json` names the
+moment, and `geas-memory` gives its picture. A search alone, without looking, says that it saw all 10 of the things that
+were never there.
 
-About 1 second for a question, 0.16 s for each picture opened. Bringing in a picture takes 0.035 s.
+These are small tests and not blind: the builder wrote the first 30 questions, had read the 9 (by OpenAI's Codex), and put
+what to look for into words by hand. Where "may" begins (90% sure) was chosen before this run, but after seeing how sure
+it had been of two wrong answers. A hidden set waits for the final test.
 
-Checked against the originals in PyTorch: SigLIP2's numbers for 30 pictures point the same way to 4 decimals (cosine at
-least 0.9999), and Qwen3.5 0.8B is as sure as the original, to within 0.006, on 6 questions about one picture.
+Bringing in a picture takes 0.035 s.
+
+Checked against others: SigLIP2's numbers for 30 pictures point the same way as in PyTorch (cosine at least 0.9999);
+Qwen3.5 0.8B is as sure as in PyTorch to within 0.006 (6 looks), and the 9B as sure as in llama.cpp to within 0.0024 (45
+looks), at the same speed.
 
 ## Good to know
 
 - The place is where the **robot** was, not where the thing was.
 - "I don't remember seeing" is not "it was not there". It opens 6 pictures (`--looks`), not all of them.
-- It can still be wrong both ways, more often with a small model. It says how sure it is.
+- It can still be wrong both ways, more often with the small model. It says how sure it is.
 - Pictures never leave the computer. An address of a picture in a message is refused, not fetched.
 - Looking at a picture does not disturb a conversation that the same model is having.
 - Only Qwen3.5 and the base size of SigLIP2 were tested.
