@@ -84,6 +84,7 @@ config, the exact command and the workspace commit to `<run>/geas.toml`.
 | `crates/` | Geas itself: GPU physics, training, the CLI, `geas serve` and the robot models in Rust on ggml |
 | `apps/geas/` | The Geas desktop app, built from Armature Studio (moved here with its history on 20 Dec 2026): robots, calibration and stopping, training, runs, deploying and serving, model routing; Mac, Windows and Linux |
 | `commutator/` | [Commutator](commutator/README.md), the model router: which model handles each robot request, where it runs and what it falls back to. Its own Cargo workspace (moved here with its history on 20 Dec 2026) |
+| `memory/` | [geas-memory](memory/README.md), a robot's memory of what it saw, where and when, in files you own. Uses nothing else of Geas, so it can be used on its own. Early: not in the app or a release yet. Its own Cargo workspace |
 
 ## Docs
 

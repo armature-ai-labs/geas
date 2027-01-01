@@ -18,6 +18,10 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   Operate runs it, with no Ollama or other program. In Rust on ggml. It gives the same predictions as the original model
   in PyTorch, keeps every skill call in a valid form, and reads only what is new in a conversation. Qwen3.5 text models
   only. Results and limits: docs/operate.md.
+- The storage part of a robot memory, `geas-memory` (folder `memory/`): moments with a time, a place, a picture, text and a
+  vector, kept as Lance files that Python can read, or as plain files. A crash loses nothing that was stored, and what is
+  forgotten is gone from its files. A Rust library and a small program for any language; it uses nothing else of Geas.
+  Not used by the app or `geas operate` yet, and not in the release files. See memory/README.md.
 - Operate can show a plan before anything moves: a list of steps you can change, reorder, run, stop and save. A plan runs
   without a language model, every step is measured, and it stops at the first that does not work out. Then you can
   repeat or skip that step, start over, or have the rest planned another way (twice at most). `geas operate --plan

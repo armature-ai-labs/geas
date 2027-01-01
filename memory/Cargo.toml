@@ -1,0 +1,43 @@
+# A workspace of its own, so that the rest of Geas does not have to build Lance.
+[workspace]
+
+[package]
+name = "geas-memory"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "Apache-2.0"
+description = "A robot's memory of what it saw, where and when: pictures, places and text in files you own, and really gone when you forget them"
+repository = "https://github.com/armature-ai-labs/geas"
+publish = false
+
+[features]
+default = ["lance"]
+# Without it only plain files are left, and hardly any dependencies.
+lance = ["dep:lance-file", "dep:lance-io", "dep:lance-core", "dep:lance-encoding", "dep:arrow-array", "dep:arrow-schema", "dep:arrow-buffer", "dep:tokio", "dep:futures", "dep:object_store"]
+
+[dependencies]
+base64 = "0.22"
+crc32fast = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The file format only, not Lance's table engine (crate `lance`). One exact version: our files must stay readable.
+lance-file = { version = "=15.0.0", optional = true }
+lance-io = { version = "=15.0.0", default-features = false, optional = true }
+lance-core = { version = "=15.0.0", optional = true }
+lance-encoding = { version = "=15.0.0", optional = true }
+arrow-array = { version = "59", optional = true }
+arrow-schema = { version = "59", optional = true }
+arrow-buffer = { version = "59", optional = true }
+tokio = { version = "1", features = ["rt"], optional = true }
+futures = { version = "0.3", optional = true }
+object_store = { version = "0.14", optional = true }
+
+[[example]]
+name = "measure"
+required-features = ["lance"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
