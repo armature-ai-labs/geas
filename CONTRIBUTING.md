@@ -33,6 +33,7 @@ cargo test --release --workspace --locked            # engine, from the repo roo
 (cd apps/geas/service && cargo test --locked)                      # app service
 (cd apps/geas/core && cargo test --locked --release)              # app core
 (cd commutator && cargo test --workspace)                         # Commutator
+(cd memory && cargo test --locked)                                # robot memory
 ```
 
 Keep pull requests focused, explain what changed and why, and add tests for behaviour changes. Anything that touches stopping a robot, joint limits or safety needs a test that shows the behaviour.

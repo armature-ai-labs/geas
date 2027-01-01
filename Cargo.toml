@@ -2,7 +2,7 @@
 resolver = "2"
 members = ["crates/geas-bench", "crates/geas-cli", "crates/geas-core", "crates/geas-ggml-sys", "crates/geas-gpu", "crates/geas-llm", "crates/geas-robot", "crates/geas-vla", "crates/geas-vla-py"]
 # Workspaces of their own; without this Cargo looks for their shared settings here.
-exclude = ["apps", "commutator"]
+exclude = ["apps", "commutator", "memory"]
 
 # Fitting a servo model tries thousands of simulations.
 [profile.dev.package.geas-robot]
