@@ -75,6 +75,18 @@ model). Not measured on a real duck yet.
 Not there yet. A slow scripted move from standing to sitting fell over in the simulation with every pose tried, because nothing
 balances the duck on the way down. It needs a learned skill, such as the sit-down that bent-leg ducks have.
 
+### The servos' own limit
+
+Each HD-1910 switches itself off at 80 °C; that is the factory setting, and its cut-offs for overload and current are off. Set the heat
+limit to 70 °C, as the last backup behind Geas's 55 and 65 °C. Not lower: a servo that cuts off alone leaves one joint limp
+while the others push. Motors off and the duck held, from the Mac:
+
+```
+ssh radxa@duck-xxxx.local python3 - --set 70 < scripts/duck_servo_heat.py
+```
+
+Without `--set 70` it only reads. It is saved in the servos, so do it again after replacing one.
+
 ## Battery and power
 
 Nothing on the duck measures its charge. The servos report voltage in steps of 0.1 V, and every percentage is a guess from
