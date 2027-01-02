@@ -500,7 +500,7 @@ impl Link {
         if !self.guard.is("torque", &json!(false)) {
             return Err("Its motors have to be off first.".into());
         }
-        if !self.guard.is("where", &json!("straight")) {
+        if !self.guard.is("fits", &json!(true)) {
             return Err("Straighten its legs first and keep holding them.".into());
         }
         let csrf = lock(&self.shown).csrf.clone();

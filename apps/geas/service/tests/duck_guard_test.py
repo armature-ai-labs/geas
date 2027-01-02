@@ -298,6 +298,9 @@ class Guarded(unittest.TestCase):
     def test_bent_legs_may_stand_up(self):
         self.duck.legs = 40
         self.until(lambda: self.state.get("where") == "bent" and self.state["no"]["stand"] is None, 8, "bent")
+        self.assertFalse(self.state["fits"])
+        self.duck.legs = 23  # 14° on average
+        self.until(lambda: self.state["fits"] and self.state["where"] == "bent", what="straight enough to be seen standing")
 
     def test_half_a_battery_stands_but_does_not_walk(self):
         self.duck.volts = 7.5

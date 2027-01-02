@@ -19,7 +19,10 @@ DRIVING = ("walk", "stand")  # robotd's words for a walk in control
 START_TILT = 20.0
 CUT_TILT = 35.0  # past this, holding a pose is no use any more
 LOOSE_TILT = 60.0  # while the duck sits down or gets up
-STRAIGHT, STRAIGHT_WORST, FOLDED = 19.0, 50.0, 75.0  # leg joints, away from the standing pose
+# Leg joints, away from the standing pose: on average and the worst one.
+STRAIGHT, FOLDED = (10.0, 20.0), 75.0
+# The control program calls the duck sitting when this average is over 17° (0.30 rad) as it starts.
+SEES_STANDING = (15.0, 50.0)
 #            tilt, hip twist, hip twist asked for, hip swing in 0.5 s
 BALANCE = (20.0, 22.0, 40.0, 20.0)
 WALK = (15.0, 33.0, 100.0, 28.0)
@@ -239,7 +242,7 @@ class Guard:
         if len(d) != 10:
             return None, None, None
         mean, worst = sum(map(abs, d.values())) / 10, max(d, key=lambda k: abs(d[k]))
-        where = "folded" if abs(d[worst]) > FOLDED else "straight" if mean <= STRAIGHT and abs(d[worst]) <= STRAIGHT_WORST else "bent"
+        where = "folded" if abs(d[worst]) > FOLDED else "straight" if mean <= STRAIGHT[0] and abs(d[worst]) <= STRAIGHT[1] else "bent"
         return where, mean, (worst, d[worst])
 
     def heat(self, level, under=0.0):
@@ -606,7 +609,7 @@ class Guard:
         v, now = self.slow.v, time.monotonic()
         where, mean, worst = self.position()
         heat = sorted(((c, k, HOT.get(k, HOT_REST)[0]) for k, c in (v.get("hot_seen") or {}).items()), key=lambda x: x[2] - x[0])[:1]
-        say(t="state", phase=self.phase, kind=self.kind, reading=self.reading(), where=where, mean=mean and round(mean, 1),
+        say(t="state", phase=self.phase, kind=self.kind, reading=self.reading(), where=where, fits=mean is not None and mean <= SEES_STANDING[0] and abs(worst[1]) <= SEES_STANDING[1], mean=mean and round(mean, 1),
             legs={k: round(x) for k, x in self.legs().items()}, worst=worst and [nice(worst[0]), round(worst[1])], tilt=self.tilt and round(self.tilt, 1),
             torque=v.get("torque"), sitting=v.get("sitting"), power=v.get("power"), volts=v.get("volts"), walk=v.get("walk"), lost=v.get("share"), lost_most=v.get("lost_most"),
             warmest=heat and {"name": nice(heat[0][1]), "c": heat[0][0], "limit": heat[0][2]} or None,

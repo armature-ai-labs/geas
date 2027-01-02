@@ -20,11 +20,12 @@ With the motors off, the page shows where the legs are, measured from the standi
 |---|---|---|
 | Sitting | a joint is more than 75° away | straighten them by hand |
 | Neutral | in between | hold the duck in the air and press Stand up: the legs straighten over two seconds |
-| Standing | 19° away or less on average | press Stand up |
+| Standing | 10° away or less on average | press Stand up |
 
 The duck's control program decides once, when it starts, whether the duck is sitting. Switched on with folded legs, it goes
 on thinking so, even after you straighten them, and then Stand up could start an old sit-to-stand move. Geas reads this
-from its log, refuses to stand the duck up, and restarts the control program when the legs have been straight for two seconds.
+from its log, refuses to stand the duck up, and restarts the control program when the legs have
+been close to straight (15° away on average) for two seconds.
 
 ## Commands
 

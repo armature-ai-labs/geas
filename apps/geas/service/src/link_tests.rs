@@ -137,7 +137,7 @@ impl Duck {
 const GUARD: &str = r#"#!/bin/sh
 read -r code
 phase=standing
-say() { echo "{\"t\":\"state\",\"phase\":\"$phase\",\"torque\":false,\"where\":\"straight\",\"walk\":{\"straight\":true},\"no\":{}}"; }
+say() { echo "{\"t\":\"state\",\"phase\":\"$phase\",\"torque\":false,\"fits\":true,\"walk\":{\"straight\":true},\"no\":{}}"; }
 while read -r l; do
   case "$l" in
     *hb*) ;;

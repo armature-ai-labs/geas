@@ -173,7 +173,7 @@ function Start({ duck, api, sees }) {
   const [still, setStill] = useState(false);
   const where = sees.where;
   // Straight for two seconds, so that the restart does not catch the legs on their way.
-  useEffect(() => { setStill(false); if (where !== 'straight') return undefined; const t = setTimeout(() => setStill(true), 2000); return () => clearTimeout(t); }, [where]);
+  useEffect(() => { setStill(false); if (!sees.fits) return undefined; const t = setTimeout(() => setStill(true), 2000); return () => clearTimeout(t); }, [sees.fits]);
   const look = async () => {
     setBusy(true);
     setMsg({ t: 'Starting its control program again. Keep the legs straight for about 20 seconds…' });
@@ -188,7 +188,7 @@ function Start({ duck, api, sees }) {
     ${!where ? html`<p class="muted" style="margin:0">Reading its leg joints…</p>` : wrong ? html`
       <p style="margin:0">It was switched on with its legs folded, so its control program thinks it is sitting. Standing up from that is not safe. Three steps put it right:</p>
       <ol class="d-steps"><li>Hold the duck by its body, with its feet in the air or its stand under it. Its motors are off.</li>
-        <li>Straighten both legs by hand. Never force a joint. ${where === 'straight' ? html`<b class="good">Straight now.</b>` : html`Now ${Math.round(sees.mean)}° away on average; 19° or less is right.${far.length ? ` Furthest: ${far.map(([k, v]) => `${k.replace(/_/g, ' ')} ${Math.abs(v)}°`).join(', ')}.` : ''}`}</li>
+        <li>Straighten both legs by hand. Never force a joint. ${sees.fits ? html`<b class="good">Straight enough now.</b>` : html`Now ${Math.round(sees.mean)}° away on average; 15° or less is right.${far.length ? ` Furthest: ${far.map(([k, v]) => `${k.replace(/_/g, ' ')} ${Math.abs(v)}°`).join(', ')}.` : ''}`}</li>
         <li>Keep holding them and press this: <button type="button" class="btn primary" disabled=${!still || busy || sees.torque !== false} onClick=${look}>${busy ? 'Starting again…' : 'Its legs are straight'}</button></li></ol>`
       : where === 'folded' ? html`<p style="margin:0">Hold it by its body and straighten its legs by hand. ${far.length ? `Furthest: ${far.map(([k, v]) => `${k.replace(/_/g, ' ')} ${Math.abs(v)}°`).join(', ')}.` : ''} Then it can stand up.</p>`
       : html`<p style="margin:0">${sees.no?.stand ? sees.no.stand : where === 'bent' ? 'It can stand up from here. Hold it in the air: its legs straighten over two seconds.' : 'It can stand up from here.'}</p>`}
