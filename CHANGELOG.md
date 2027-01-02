@@ -16,6 +16,8 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   closes. The duck's Studio program still decides what is allowed. Servo setup, the balance sensor, Wi-Fi, the gamepad, chat
   and the duck's logs are still on its own pages, under Settings. Tested against the duck's real Studio with a simulated
   control program, not on a real duck yet.
+- Builds between releases have their own version, such as 0.3.0-dev.64, in the sidebar, About and Finder.
+  `scripts/mac-app.sh` builds, signs and installs one in place of the Geas before it. See docs/releasing.md.
 - If macOS keeps Geas off the local network, Geas says so and where to allow it, instead of "check the duck is on".
 - Build a duck, in the app: from a box of parts to the check before a first walk. A battery check first, because the two
   batteries (NP-F550, or a pack of two 18650 cells) are wired differently; then the parts list, 35 steps with a turnable

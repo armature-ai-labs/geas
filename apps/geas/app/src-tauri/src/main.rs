@@ -37,7 +37,8 @@ fn random_token() -> String {
 fn build() -> geas_service::Build {
     let set = |v: Option<&str>| v.filter(|v| !v.is_empty()).map(String::from);
     geas_service::Build {
-        version: env!("CARGO_PKG_VERSION").into(),
+        // Between releases, scripts/mac-app.sh gives each build its own number.
+        version: set(option_env!("GEAS_VERSION")).unwrap_or_else(|| env!("CARGO_PKG_VERSION").into()),
         commit: set(option_env!("ARMATURE_COMMIT")),
         built: set(option_env!("ARMATURE_BUILT")),
         tag: set(option_env!("ARMATURE_RELEASE_TAG")),
@@ -86,7 +87,7 @@ fn valid_id(id: &str) -> bool {
 /// This app's version and the commit it was built from (set by build.rs).
 #[tauri::command]
 fn app_info() -> serde_json::Value {
-    serde_json::json!({ "version": env!("CARGO_PKG_VERSION"), "commit": option_env!("ARMATURE_COMMIT") })
+    serde_json::json!({ "version": build().version, "commit": option_env!("ARMATURE_COMMIT") })
 }
 
 /// Open Geas's releases page in the default browser: one release by its tag, or the list. Only this

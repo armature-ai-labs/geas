@@ -152,11 +152,20 @@ function Drive({ duck, live, api }) {
     ${why || (held && live.drive_why) ? html`<div class="msg bad" role="status">${why || live.drive_why}</div>` : null}</section>`;
 }
 
+/** This walk stands with straight legs, so the neck is upright too. */
+const straight = (i) => /zero-?pose|straight/i.test(i?.task || '');
+
 export function DuckControl({ duck, live, api, stopped }) {
   const [safe, setSafe] = useState(false);
   const [busy, setBusy] = useState(null);
   const [msg, setMsg] = useState(null);
+  const [walk, setWalk] = useState(null);
   const d = live.duck || {};
+  useEffect(() => {
+    let gone = false;
+    api(`/api/ducks/${duck.id}/walks`).then((r) => { if (!gone) setWalk(r.ok ? (r.items.find((i) => i.in_use) || null) : null); });
+    return () => { gone = true; };
+  }, [duck.id, d.posture]);
   const on = MOTORS_ON.includes(d.posture);
   // Ask again each time its motors have been off.
   useEffect(() => { if (d.posture === 'limp') setSafe(false); }, [d.posture]);
@@ -178,7 +187,7 @@ export function DuckControl({ duck, live, api, stopped }) {
     ${stale ? html`<div class="msg bad" role="status">${d.robotd_ok === false ? "The duck's control program is not answering, so these numbers may be old." : 'Waiting for the duck to send its state…'}${d.start_error ? ` It says: ${d.start_error}` : ''}</div>` : null}
     <${Stats} d=${d} />
     ${d.todo?.length ? html`<section class="panel"><h2>Needs a look</h2><ul class="b-ready">${d.todo.map((t) => html`<li><span class=${t.level === 'error' ? 'bad' : ''}>${t.level === 'error' ? '!' : '·'}</span><span class="two"><b>${t.msg}</b><small>${t.hint}</small></span></li>`)}</ul></section>` : null}
-    <section class="panel"><h2>Stand and walk</h2>
+    <section class="panel"><div class="row"><h2 class="grow">Stand and walk</h2>${walk ? html`<span class="muted small">Walk in use: <a href=${`#/duck/${duck.id}/walks`}>${walk.name}</a></span>` : null}</div>
       ${on ? null : html`<label class="b-tick"><input type="checkbox" checked=${safe} onChange=${(e) => setSafe(e.target.checked)} />
         <span>The duck is on its stand, or I am holding it. Standing up moves all its joints at once.</span></label>`}
       <div class="row">
@@ -186,11 +195,11 @@ export function DuckControl({ duck, live, api, stopped }) {
         ${walking ? html`<button type="button" class="btn primary" disabled=${!!busy} onClick=${() => act('walk_stop')}>${busy === 'walk_stop' ? 'Asking the duck…' : 'Stop walking'}</button>` : html`<${Do} btn=${b.walk} label="Start walking" primary=${d.posture === 'holding'} />`}
         <${Do} btn=${b.sit} label="Sit down" />
       </div>
-      <p class="muted" style="margin:0">${stopped ? 'Stop all is on. Reset it in the banner above first.' : walking ? 'The walk is balancing the duck. It may step on the spot. Stop walking makes it stand still.' : d.posture === 'holding' ? 'Look from the side first. With the walk from the card, the neck leans back, toward the tail. If it leans forward, press E-STOP: a neck servo is reversed. Start walking hands the legs to the walk, so wait until the duck is still and keep your hands ready.'
+      <p class="muted" style="margin:0">${stopped ? 'Stop all is on. Reset it in the banner above first.' : walking ? 'The walk is balancing the duck. It may step on the spot. Stop walking makes it stand still.' : d.posture === 'holding' ? `${walk && !straight(walk) ? 'Look from the side first: the neck should lean back, toward the tail. If it leans forward, press E-STOP: a neck servo is reversed. ' : ''}Start walking hands the legs to the walk, so wait until the duck is still and keep your hands ready.`
         : next && !next.ok ? next.why : d.posture === 'homing' ? 'Standing up…' : ''}</p>
       ${msg ? html`<div class="msg bad" role="status">${msg}</div>` : null}</section>
     ${walking ? html`<${Drive} duck=${duck} live=${live} api=${api} />` : null}
-    <p class="muted small" style="margin:0">Which walk it uses is under <a href=${`#/duck/${duck.id}/walks`}>Walks</a>. Servo setup, the balance sensor, Wi-Fi, the gamepad and the duck's own logs are not in Geas yet: see <a href=${`#/duck/${duck.id}/settings`}>Settings</a>.</p>`;
+    <p class="muted small" style="margin:0">Servo setup, the balance sensor, Wi-Fi, the gamepad and the duck's own logs are not in Geas yet: see <a href=${`#/duck/${duck.id}/settings`}>Settings</a>.</p>`;
 }
 
 /** Which walk the duck uses, and putting a new one on it. */
@@ -224,7 +233,6 @@ export function DuckWalks({ duck, live, api }) {
     setBusy(null);
     if (r.ok) { setW(r); setMsg({ t: `${f.name} is on the duck. It is not in use yet.` }); } else setMsg({ bad: true, t: r.error });
   };
-  const straight = (i) => /zero-?pose|straight/i.test(i.task || '');
   return html`<section class="panel"><h2>Walks on this duck</h2>
       <p class="muted" style="margin:0">For the first real walk, use one that other ducks already walk with. If yours walks too, its servos and balance sensor are good, and a new walk is worth trying. The one on the original SD card is by kissqy: free for personal use, and a company needs the author's permission.</p>
       ${w ? html`<ul class="d-walks">${w.items.map((i) => html`<li><span class="two grow"><b>${i.name}</b>

@@ -183,7 +183,7 @@ function Rail({ route, devices, about, update, arms, build }) {
     <a href="#/logs" aria-current=${cur('/logs')}>Logs & debug</a>
     <a href="#/settings" aria-current=${cur('/settings')}>Settings</a>
     <a class="ver" href="#/settings" title="About this version" aria-label=${`Version ${about?.version || ''}${update?.available ? `, ${update.latest.version} is available` : ''}`}>
-      <span>v${about?.version || '…'}${about && about.channel !== 'release' ? html` <small>${about.channel === 'development' ? 'dev' : 'pre'}</small>` : null}</span>
+      <span>v${about?.version || '…'}${about && about.channel !== 'release' && !about.version.includes('-') ? html` <small>${about.channel === 'development' ? 'dev' : 'pre'}</small>` : null}</span>
       ${update?.available ? html`<span class="upd">${update.latest.version} available</span>` : null}</a>
   </nav>`;
 }

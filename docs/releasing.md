@@ -34,6 +34,24 @@ release.
 To build the same files without releasing: Actions > release > Run workflow (artifacts are kept on
 the run for 90 days).
 
+## Builds between releases
+
+There is one Geas on a Mac, in Applications, and its version says which build it is. `scripts/mac-app.sh` builds the
+desktop app from the current commit, signs it with your Developer ID and puts it there in place of the one before:
+
+```bash
+scripts/mac-app.sh            # build and install
+scripts/mac-app.sh --build    # only build
+```
+
+Such a build is called `0.3.0-dev.64`: on the way to 0.3.0, 64 commits after the last release. The number comes from git
+(`apps/geas/scripts/version.py build`), so it grows by itself and always leads back to a commit. It shows at the bottom of the
+sidebar, in Settings > About and in Finder. The script refuses to build changes that are not committed, and to replace a
+Geas that is running. The app it replaces goes to the Trash.
+
+Do not make copies with other names or identifiers: macOS ties permissions such as Local Network to the identifier and
+the signature, and several unsigned copies with one identifier get mixed up.
+
 ## What a release contains
 
 | File | Contents |
