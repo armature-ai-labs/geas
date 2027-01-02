@@ -24,7 +24,8 @@
     "The label says 7.2 V or 7.4 V, 2S.",
     "It is not swollen, dented or wet, and no wire is bare."
    ],
-   "path": "Battery, rocker switch, fuse, XT30, HAT, hub. This is the wiring of Armature's own duck."
+   "path": "Battery, rocker switch, fuse, XT30, HAT, hub. This is the wiring of Armature's own duck.",
+   "pending": "Two things are still missing from the guide for this battery: how the pack is held in the trunk, and what to do if it already ends in an XT30 plug. Ask us before you do step 14 or any of the wiring."
   }
  ],
  "stages": [
@@ -160,7 +161,7 @@
    "id": "slide",
    "name": "Small slide switch, SS12D11",
    "qty": 1,
-   "source": "check",
+   "source": "kit",
    "about": "Only tells the switch board to turn on",
    "group": "Power",
    "battery": "np-f550"
@@ -169,7 +170,7 @@
    "id": "rocker",
    "name": "Rocker switch, KCD1-11",
    "qty": 1,
-   "source": "check",
+   "source": "kit",
    "about": "Carries the full current",
    "group": "Power",
    "battery": "18650"
@@ -187,7 +188,7 @@
    "id": "camera",
    "name": "Camera, IMX219, wide lens",
    "qty": 1,
-   "source": "check",
+   "source": "kit",
    "about": "In the face",
    "group": "Electronics"
   },
@@ -195,7 +196,7 @@
    "id": "ribbon",
    "name": "Camera ribbon, Pi Zero size",
    "qty": 1,
-   "source": "check",
+   "source": "kit",
    "about": "As short as will reach",
    "group": "Electronics"
   },
@@ -203,7 +204,7 @@
    "id": "tof",
    "name": "Distance sensor, VL53L5CX",
    "qty": 1,
-   "source": "check",
+   "source": "kit",
    "about": "3.3 V, in the face",
    "group": "Electronics"
   },
@@ -211,7 +212,7 @@
    "id": "speaker-np",
    "name": "Speaker, 8 Ω, 2 W",
    "qty": 1,
-   "source": "check",
+   "source": "kit",
    "about": "About 35 × 25 × 7 mm",
    "group": "Electronics",
    "battery": "np-f550"
@@ -220,7 +221,7 @@
    "id": "speaker-li",
    "name": "Speaker, 4 Ω, 3 W",
    "qty": 1,
-   "source": "check",
+   "source": "kit",
    "about": "In the head",
    "group": "Electronics",
    "battery": "18650"
@@ -557,7 +558,7 @@
    "id": "cables",
    "name": "3-wire servo cables, 2.0 mm",
    "qty": 1,
-   "source": "check",
+   "source": "kit",
    "about": "Enough to link every servo in its chain",
    "group": "Cables and tools"
   },
@@ -565,7 +566,7 @@
    "id": "imu-cable",
    "name": "3-wire cable, 1.2 mm ACH",
    "qty": 1,
-   "source": "check",
+   "source": "kit",
    "about": "Hub to balance sensor",
    "group": "Cables and tools"
   },
@@ -646,7 +647,7 @@
    "id": "hub-cable",
    "name": "Hub cable, HAT to hub",
    "qty": 1,
-   "source": "check",
+   "source": "kit",
    "about": "3 wires, straight through: same order at both ends",
    "group": "Cables and tools",
    "battery": "18650"

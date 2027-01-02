@@ -118,6 +118,7 @@ function Battery({ g, change }) {
     ${b ? html`<section class="panel"><h2>Hold it in your hand and check</h2>
       ${b.checks.map((c, i) => html`<label class="b-tick"><input type="checkbox" checked=${!!ticks[i]} onChange=${(e) => setTicks(b.checks.map((_, k) => (k === i ? e.target.checked : !!ticks[k])))} /><span>${c}</span></label>`)}
       <p class="muted" style="margin:0">Your wiring: ${b.path}</p>
+      ${b.pending ? html`<div class="msg"><b>Not finished yet.</b> ${b.pending}</div>` : null}
       ${undone && warned ? html`<div class="msg bad" role="alert">You already did wiring steps for the other battery. Those steps will be open again, because the wiring is different. Take the old wiring out first.</div>` : null}
       <div class="row"><button type="button" class="btn primary" disabled=${!b.checks.every((_, i) => ticks[i])} onClick=${save}>${undone && warned ? 'Yes, switch the wiring' : `Use the ${b.name} wiring`}</button></div></section>` : null}
     <section class="panel"><h2>Yours looks different?</h2><p class="muted" style="margin:0">Stop here and ask us. Another battery may not fit, or may give too much voltage for the servos.</p></section>
@@ -131,7 +132,7 @@ function Parts({ g, change }) {
   const groups = [...new Set(g.parts.map((p) => p.group))].map((n) => [n, g.parts.filter((p) => p.group === n && fits(p))]).filter(([, ps]) => ps.length);
   return html`<main>
     <div><a href="#/build">Build a duck</a><h1>Get the parts</h1><p class="lede">Tick what you have. "In the kit" means the kit from Armature's shop. "Check your kit" means we are not sure that it is in yours.</p></div>
-    <div class="stats"><div class="stat"><b>In the kit</b><small>Servos, boards, battery, charger, fuse, bearings and screws</small></div><div class="stat"><b>You print</b><small>28 pieces: about 68 g PETG, 165 g PLA and 37 g TPU</small></div><div class="stat"><b>You buy</b><small>7 plates, best in metal, and a microSD card</small></div></div>
+    <div class="stats"><div class="stat"><b>In the kit</b><small>Servos, boards, camera, distance sensor, speaker, battery, charger, fuse, switch, cables, bearings and screws</small></div><div class="stat"><b>You print</b><small>28 pieces: about 68 g PETG, 165 g PLA and 37 g TPU</small></div><div class="stat"><b>You buy</b><small>7 plates, best in metal, and a microSD card</small></div></div>
     ${wait(g) ? html`<div class="msg">A few parts depend on your battery. <a href="#/build/battery">Check your battery</a> to see them too.</div>` : null}
     <div class="row" role="group" aria-label="Show">${filters.map(([k, t]) => html`<button type="button" class="btn b-pick" aria-pressed=${show === k ? 'true' : 'false'} onClick=${() => setShow(k)}>${t}</button>`)}<span class="grow"></span><span class="muted" role="status">${g.missing ? `${g.missing} not ticked` : 'You have everything'}</span></div>
     ${groups.map(([n, ps]) => html`<section class="panel scroll"><h2>${n}</h2><table class="t b-parts"><thead><tr><th scope="col">Have it</th><th scope="col">Part</th><th scope="col">Quantity</th><th scope="col">Details</th><th scope="col">Where from</th></tr></thead>
@@ -182,11 +183,13 @@ function Step({ g, n, change, clear }) {
   const go = (k) => { location.hash = k < 1 || k > g.total ? '#/build' : `#/build/step/${k}`; };
   const done = async () => { if (s.done || await change({ step: n, done: true })) go(n + 1); };
   const noBattery = s.wired && !g.battery;
+  const pending = s.stage === 'trunk' || n === 14 ? g.batteries.find((b) => b.id === g.battery)?.pending : null;
   return html`<main>
     <div class="row" style="align-items:flex-end"><div class="grow"><a href="#/build">Build a duck</a> <span class="muted small">${stage.title}</span><h1>${n}. ${s.title}</h1></div>
       <button type="button" class="btn" onClick=${() => go(n - 1)}>Back</button>
       <button type="button" class="btn primary" disabled=${!!s.blocked} onClick=${done}>${s.done ? 'Next step' : n === g.total ? 'Done' : 'Done, next step'}</button></div>
     ${s.blocked ? html`<div class="msg" role="status">${s.blocked} ${noBattery ? html`<a href="#/build/battery">Check your battery</a>` : null}</div>` : null}
+    ${pending ? html`<div class="msg"><b>Not finished yet.</b> ${pending}</div>` : null}
     ${s.warn && !noBattery ? html`<div class="msg bad"><b>Careful.</b> ${s.warn}</div>` : null}
     <div class="b-cols"><div class="b-main">
       ${noBattery ? html`<section class="panel"><h2>This step depends on your battery</h2><p class="muted" style="margin:0">Look at your battery first. Then the guide shows the wiring that belongs to it.</p><div><a class="btn primary" href="#/build/battery">Check your battery</a></div></section>` : html`

@@ -17,6 +17,9 @@ The guide asks you to look at your battery before it shows any wiring, and then 
 | The head gets power | through the servo chain (servo 33 to the HAT's J14) | from the XT30. Servo 33's free end stays unplugged |
 | Comes from | the original build, with our fuse and switch board, not tried on a duck yet | Armature's own duck |
 
+The 18650 part is not finished: how the pack is held in the trunk, and what to do with a pack that already ends in an XT30
+plug, are still to be written. The app says so.
+
 Don't mix them. If you change the battery in the guide, its wiring steps open again.
 
 ## What the app will not let you skip
