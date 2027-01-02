@@ -11,7 +11,9 @@
 
 mod computer;
 mod ducks;
+mod guard;
 mod guide;
+mod link;
 mod version;
 
 use std::collections::VecDeque;
@@ -58,6 +60,8 @@ pub struct Options {
     pub build: Build,
     /// Where a duck's Studio answers.
     pub duck_port: u16,
+    /// The ssh program, for the guard on a duck.
+    pub ssh: PathBuf,
     pub probe: Probe,
     pub fetch: Fetch,
 }
@@ -73,6 +77,7 @@ impl Options {
             lan: false,
             build,
             duck_port: ducks::PORT,
+            ssh: std::env::var_os("GEAS_SSH").map_or_else(|| "ssh".into(), PathBuf::from),
             probe: Arc::new(ducks::probe),
             fetch: Arc::new(move || version::fetch_releases(&v)),
         }
@@ -99,8 +104,10 @@ struct Inner {
     changelog: PathBuf,
     log: Mutex<Log>,
     estop: Mutex<EStop>,
+    ssh: PathBuf,
     ducks: Mutex<ducks::Ducks>,
     checks: computer::Checks,
+    links: link::Links,
     building: Mutex<guide::Build>,
     check_updates: Mutex<bool>,
     update: Mutex<Option<Value>>,
@@ -171,8 +178,10 @@ pub fn start(o: Options) -> Result<Service, String> {
         changelog,
         log: Mutex::default(),
         estop: Mutex::default(),
+        ssh: o.ssh.clone(),
         ducks: Mutex::new(ducks::Ducks::load(ducks::file(&o.data))),
         checks: computer::Checks::new(o.data.join("duck-checks"), o.duck_port),
+        links: link::Links::new(o.duck_port),
         building: Mutex::new(guide::Build::load(o.data.join("duck-build.json"))),
         check_updates: Mutex::new(settings.and_then(|v| v["check_updates"].as_bool()).unwrap_or(true)),
         update: Mutex::default(),
@@ -192,6 +201,7 @@ pub fn start(o: Options) -> Result<Service, String> {
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
+    s.0.links.runs_on(runtime.handle().clone());
     let me = s.clone();
     std::thread::Builder::new()
         .name("geas-service".into())
@@ -277,16 +287,52 @@ impl Service {
 
     pub fn estop(&self) -> Value {
         let e = lock(&self.0.estop);
-        json!({ "latched": e.latched, "at": e.at, "source": e.source, "results": e.results })
+        // `devices`: what this service itself can stop, next to the app's arms and windows.
+        json!({ "latched": e.latched, "at": e.at, "source": e.source, "results": e.results, "devices": self.0.links.connected().len() })
     }
 
-    /// Everything was told to stop: keep the latch and what each device answered. The app stops the hardware
-    /// itself, before it calls this. With nothing connected there was nothing to stop, so nothing latches.
+    fn duck_name(&self, id: &str) -> String {
+        lock(&self.0.ducks).get(id).and_then(|d| d["nickname"].as_str().map(Into::into)).unwrap_or_else(|| "microDuck".into())
+    }
+
+    /// Is this duck connected to Geas itself, so that its E-STOP goes straight to it?
+    pub fn duck_linked(&self, id: &str) -> bool {
+        self.0.links.connected().iter().any(|l| l.is(id))
+    }
+
+    /// What a duck confirmed after a stop, in the log and, after Stop all, in the banner.
+    fn stop_result(&self, id: &str, ok: bool, text: &str) {
+        let name = self.duck_name(id);
+        self.log(&format!("{name}: {text}"), if ok { "warn" } else { "error" }, &name, "estop");
+        let changed = lock(&self.0.estop).results.iter_mut().find(|r| r["device"] == id).map(|r| {
+            r["ok"] = ok.into();
+            r["result"] = clip(text, 200).into();
+        });
+        if changed.is_some() {
+            self.tell(json!({ "type": "estop", "estop": self.estop() }));
+        }
+    }
+
+    /// Stop the ducks Geas is connected to, and keep the latch and what each device answered. The app stops the arms
+    /// and the ducks in windows itself. With nothing connected there was nothing to stop, so nothing latches.
     pub fn stop_all(&self, source: &str, devices: &[Value]) -> Value {
+        let ducks = link::stop_all(self);
+        self.keep_stop(source, devices, ducks)
+    }
+
+    /// The same, for an app that told the ducks to stop first (`stop_ducks`) and then waited for its arms.
+    pub fn stop_ducks(&self) -> Vec<Value> {
+        link::stop_all(self)
+    }
+
+    pub fn keep_stop(&self, source: &str, devices: &[Value], ducks: Vec<Value>) -> Value {
         let source = clip(source, 40);
         let text = |r: &Value, k: &str, or: &str, n: usize| clip(r[k].as_str().unwrap_or(or), n);
-        let results: Vec<Value> = devices
+        // A duck that is connected and also has its window open is one duck.
+        let twice = |r: &Value| ducks.iter().any(|d| r["id"] == format!("duck-{}", d["id"].as_str().unwrap_or("")));
+        let results: Vec<Value> = ducks
             .iter()
+            .chain(devices.iter().filter(|r| !twice(r)))
             .take(32)
             .filter(|r| r.is_object())
             .map(|r| {
@@ -379,6 +425,16 @@ impl Service {
             .route("/api/ducks/{id}/computer/check", post(duck_check_start))
             .route("/api/ducks/{id}/computer/stop", post(duck_check_stop))
             .route("/api/ducks/{id}/ready", get(duck_ready))
+            .route("/api/ducks/{id}/link", post(link_open).delete(link_close))
+            .route("/api/ducks/{id}/live", get(link_live))
+            .route("/api/ducks/{id}/signin", post(link_sign_in))
+            .route("/api/ducks/{id}/estop", post(link_estop))
+            .route("/api/ducks/{id}/do", post(link_do))
+            .route("/api/ducks/{id}/drive", post(link_drive))
+            .route("/api/ducks/{id}/look-anew", post(link_look_anew))
+            .route("/api/ducks/{id}/walks", get(walks_get))
+            .route("/api/ducks/{id}/walks/use", post(walks_use))
+            .route("/api/ducks/{id}/walks/import", post(walks_import).layer(DefaultBodyLimit::max(link::LARGEST)))
             .route("/api/build", get(build_get).post(build_post))
             .route("/api/estop", get(estop_get).post(estop_post))
             .route("/api/estop/reset", post(estop_reset))
@@ -589,6 +645,7 @@ async fn duck_delete(State(s): S, Param(id): Param<String>) -> Response {
             if let Some(d) = &d {
                 s.0.checks.stop(&id).await;
                 s.0.checks.forget(&id);
+                s.0.links.forget(&id);
                 let name = d["nickname"].as_str().unwrap_or("microDuck");
                 s.log(&format!("Removed {name} ({})", d["host"].as_str().unwrap_or("")), "info", name, "studio");
             }
@@ -601,7 +658,7 @@ async fn duck_delete(State(s): S, Param(id): Param<String>) -> Response {
 async fn duck_status(State(s): S, Param(id): Param<String>) -> Response {
     let Some(d) = lock(&s.0.ducks).get(&id).cloned() else { return no_duck() };
     let found = s.probe(d["host"].as_str().unwrap_or(""), Duration::from_millis(2500)).await;
-    ok(json!({ "duck": d, "probe": found }))
+    ok(json!({ "duck": d, "probe": found, "linked": s.duck_linked(&id) }))
 }
 
 /// How well this duck's own computer keeps up: the running check, if any, and the last one.
@@ -633,10 +690,192 @@ async fn duck_check_stop(State(s): S, Param(id): Param<String>) -> Response {
 /// What the duck says about itself before a first walk. Reads only, like the computer check.
 async fn duck_ready(State(s): S, Param(id): Param<String>) -> Response {
     let Some(d) = lock(&s.0.ducks).get(&id).cloned() else { return no_duck() };
-    match computer::look(d["host"].as_str().unwrap_or(""), s.0.o.duck_port).await {
+    match computer::look(d["host"].as_str().unwrap_or(""), s.0.o.duck_port, s.0.links.cookie(&id)).await {
         Ok(state) => ok(json!({ "ready": guide::ready(&state) })),
         Err(e) => fail(StatusCode::BAD_GATEWAY, &e),
     }
+}
+
+// ---------- a duck's own screens (link.rs) ----------
+
+/// The connection to this duck, or the answer that says there is none.
+#[allow(clippy::result_large_err)]
+fn linked(s: &Service, id: &str) -> Result<Arc<link::Link>, Response> {
+    s.0.links.get(id).ok_or_else(|| fail(StatusCode::CONFLICT, "Geas is not connected to this duck"))
+}
+
+/// Nothing that could move a duck gets through while Stop all is on.
+#[allow(clippy::result_large_err)]
+fn not_stopped(s: &Service) -> Result<(), Response> {
+    if lock(&s.0.estop).latched { Err(fail(StatusCode::CONFLICT, "Stop all is on. Reset it in the banner above first.")) } else { Ok(()) }
+}
+
+fn said(r: Result<Value, String>) -> Response {
+    match r {
+        Ok(v) => ok(if v.is_object() { v } else { json!({}) }),
+        Err(e) => fail(StatusCode::CONFLICT, &e),
+    }
+}
+
+async fn link_open(State(s): S, Param(id): Param<String>) -> Response {
+    let Some(d) = lock(&s.0.ducks).get(&id).cloned() else { return no_duck() };
+    ok(json!({ "live": link::open(&s, &d).view() }))
+}
+
+/// Disconnect. The duck keeps doing what it does, except walking on orders from here: that stops.
+async fn link_close(State(s): S, Param(id): Param<String>) -> Response {
+    let closed = s.0.links.close(&id);
+    if closed {
+        let name = s.duck_name(&id);
+        s.log(&format!("Disconnected from {name}"), "info", &name, "duck");
+        s.tell(json!({ "type": "estop", "estop": s.estop() }));
+    }
+    reply(StatusCode::OK, &json!({ "ok": closed }))
+}
+
+async fn link_live(State(s): S, Param(id): Param<String>) -> Response {
+    ok(json!({ "live": s.0.links.get(&id).map(|l| l.view()) }))
+}
+
+async fn link_sign_in(State(s): S, Param(id): Param<String>, body: Bytes) -> Response {
+    let Some(d) = lock(&s.0.ducks).get(&id).cloned() else { return no_duck() };
+    let v = match object(&body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    said(link::sign_in(&s, &d, v["password"].as_str().unwrap_or("")).await.map(|()| Value::Null))
+}
+
+/// One duck's E-STOP. Answers when the duck has confirmed that its servos let go, or says that it did not.
+async fn link_estop(State(s): S, Param(id): Param<String>) -> Response {
+    let l = match linked(&s, &id) {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    // Goes on even if the page that asked is gone.
+    let me = s.clone();
+    let done = tokio::spawn(async move {
+        let (good, text) = link::stop(&me, &l).await;
+        me.stop_result(&id, good, &text);
+        (good, text)
+    });
+    let (good, text) = done.await.unwrap_or((false, "Geas failed to send the E-STOP. Cut the duck's power.".into()));
+    reply(StatusCode::OK, &json!({ "ok": good, "result": text }))
+}
+
+async fn link_do(State(s): S, Param(id): Param<String>, body: Bytes) -> Response {
+    let v = match object(&body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let what = v["do"].as_str().unwrap_or("").to_string();
+    if what != "stop" && what != "off" {
+        if let Err(r) = not_stopped(&s) {
+            return r;
+        }
+    }
+    let l = match linked(&s, &id) {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    let r = l.act(&what, v["seconds"].as_f64().unwrap_or(2.0), v["holding"] == true).await;
+    let name = s.duck_name(&id);
+    let label = match what.as_str() {
+        "stand" => "stand up",
+        "balance" => "balance",
+        "walk" => "walk forward",
+        "back" => "walk back",
+        "left" => "turn left",
+        "right" => "turn right",
+        "straight" => "legs straight, walk off",
+        "sit" => "sit down",
+        "stop" => "stop stepping",
+        "off" => "motors off",
+        "take_over" => "take over the controls",
+        _ => "?",
+    };
+    match &r {
+        Ok(_) => s.log(&format!("{name}: {label}"), "info", &name, "duck"),
+        Err(e) => s.log(&format!("{name}: {label} refused: {e}"), "warn", &name, "duck"),
+    };
+    said(r)
+}
+
+/// Restart the duck's control program, so that it sees its straight legs.
+async fn link_look_anew(State(s): S, Param(id): Param<String>) -> Response {
+    let l = match not_stopped(&s).and_then(|()| linked(&s, &id)) {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    let r = l.look_anew(&s).await;
+    let name = s.duck_name(&id);
+    match &r {
+        Ok(_) => s.log(&format!("{name}: its control program started again with straight legs"), "info", &name, "duck"),
+        Err(e) => s.log(&format!("{name}: its control program was not restarted: {e}"), "warn", &name, "duck"),
+    };
+    said(r)
+}
+
+async fn link_drive(State(s): S, Param(id): Param<String>, body: Bytes) -> Response {
+    let v = match object(&body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let f = |k: &str| v[k].as_f64().unwrap_or(0.0);
+    let l = match linked(&s, &id) {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    if let Err(r) = not_stopped(&s) {
+        let _ = l.drive(0.0, 0.0, 0.0);
+        return r;
+    }
+    said(l.drive(f("forward"), f("left"), f("turn")).map(|()| Value::Null))
+}
+
+async fn walks_get(State(s): S, Param(id): Param<String>) -> Response {
+    match linked(&s, &id) {
+        Ok(l) => said(l.walks(&s).await),
+        Err(r) => r,
+    }
+}
+
+async fn walks_use(State(s): S, Param(id): Param<String>, body: Bytes) -> Response {
+    let v = match object(&body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let l = match linked(&s, &id) {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    let r = l.use_walk(&s, v["id"].as_str().unwrap_or("")).await;
+    let name = s.duck_name(&id);
+    match &r {
+        Ok(w) => {
+            let now = w["items"].as_array().into_iter().flatten().find(|i| i["in_use"] == true).and_then(|i| i["name"].as_str()).unwrap_or("?");
+            s.log(&format!("{name} now uses the walk \"{now}\""), "info", &name, "duck");
+        }
+        Err(e) => {
+            s.log(&format!("{name} did not change its walk: {e}"), "warn", &name, "duck");
+        }
+    }
+    said(r)
+}
+
+async fn walks_import(State(s): S, Param(id): Param<String>, uri: Uri, body: Bytes) -> Response {
+    let l = match linked(&s, &id) {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    let file = uri.query().unwrap_or("").split('&').find_map(|p| p.strip_prefix("file=")).unwrap_or("").to_string();
+    let r = l.import(&s, &file, body.to_vec()).await;
+    let name = s.duck_name(&id);
+    match &r {
+        Ok(_) => s.log(&format!("{name} has a new walk from {}", clip(&file, 80)), "info", &name, "duck"),
+        Err(e) => s.log(&format!("{name} did not take {}: {e}", clip(&file, 80)), "warn", &name, "duck"),
+    };
+    said(r)
 }
 
 /// The guide to building a duck, with how far this person is.

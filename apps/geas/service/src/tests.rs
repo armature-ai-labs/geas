@@ -35,6 +35,7 @@ pub(crate) fn service(change: impl FnOnce(&mut Options)) -> T {
     o.token = Some("secret".into());
     o.fetch = Arc::new(|| Ok(RELEASES.into()));
     o.probe = Arc::new(|host, _| if host.contains("0000") { json!({ "ok": false, "why": "No answer" }) } else { json!({ "ok": true, "url": format!("http://{host}:8000/") }) });
+    o.ssh = "geas-test-has-no-ssh".into();
     change(&mut o);
     T { s: start(o).unwrap(), dir }
 }

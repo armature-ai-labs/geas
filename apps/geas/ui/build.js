@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Build a duck: from a box of parts to the check before a first walk. What may be marked done is decided in
-// service/src/guide.rs; these screens show it. Nothing here moves a robot: the walk starts in the duck's own Studio.
+// service/src/guide.rs; these screens show it. Nothing here moves a robot: the walk starts on the duck's own page (duckctl.js).
 import { html, useState, useEffect, useRef, useCallback } from './vendor/preact-htm.module.js';
 import { guideView } from './guideview.js';
 
@@ -222,7 +222,7 @@ function Card({ g, change, ducks }) {
 }
 
 const LEVEL = { ok: 'ok', bad: 'bad', unknown: '' };
-function Walk({ g, change, ducks, api, openDuck, refreshOpen, StopDuck, openIds }) {
+function Walk({ g, change, ducks, api, StopDuck, openIds }) {
   const [id, setId] = useState(ducks[0]?.id);
   const duck = ducks.find((d) => d.id === id) || ducks[0];
   const [r, setR] = useState(null);
@@ -230,7 +230,6 @@ function Walk({ g, change, ducks, api, openDuck, refreshOpen, StopDuck, openIds 
   useEffect(() => { setR(null); }, [duck?.id]);
   const look = async () => { setBusy(true); setR(await api(`/api/ducks/${duck.id}/ready`)); setBusy(false); };
   const w = g.walk, tick = (k, t) => html`<label class="b-tick"><input type="checkbox" checked=${w[k] === true} onChange=${(e) => change({ walk: k, value: e.target.checked })} /><span>${t}</span></label>`;
-  const studio = async () => { await openDuck(duck); refreshOpen(); };
   const built = !g.next, fine = r?.ok && r.ready.ok;
   const why = !built ? `Finish step ${g.next} first.` : !duck ? 'Add your duck to Geas first.' : !fine ? 'Do the reading in part 1 first. Every line has to be green.' : !g.walk_ok ? 'Finish parts 2 and 3 first.' : null;
   return html`<main>
@@ -242,14 +241,14 @@ function Walk({ g, change, ducks, api, openDuck, refreshOpen, StopDuck, openIds 
         ${r && !r.ok ? html`<div class="msg bad" role="status">${r.error}</div>` : null}
         ${r?.ok ? html`<ul class="b-ready" role="status">${r.ready.lines.map((l) => html`<li><span class="dot ${LEVEL[l.level]}"></span><span class="two"><span>${l.title}</span>${l.detail ? html`<small>${l.detail}</small>` : null}</span><span class="sr">${l.level}</span></li>`)}${r.ready.hottest_c == null ? null : html`<li><span class="dot"></span><span>Warmest servo: ${Math.round(r.ready.hottest_c)} °C</span></li>`}</ul>` : null}
         ${tick('stall', "Stall protection is on. It comes switched off, and without it a jammed servo can burn out. In the duck's Studio: evaluation page, Harden Servo Protection.")}</section>
-      <section class="panel"><h2>2. Which way does the neck lean?</h2><p class="muted" style="margin:0">Hold the duck. In its Studio, let it stand, and look from the side. Look at the neck, not the head: the head can look level even when the neck is wrong.</p>
+      <section class="panel"><h2>2. Which way does the neck lean?</h2><p class="muted" style="margin:0">Hold the duck. On its <a href=${duck ? `#/duck/${duck.id}` : '#/add'}>Control page</a>, press Stand up, and look from the side. Look at the neck, not the head: the head can look level even when the neck is wrong.</p>
         ${tick('held', 'I am holding the duck, or it is on its stand')}
         <div class="row" role="group" aria-label="Which way does the neck lean?">${[['back', 'Back, toward the tail'], ['forward', 'Forward']].map(([k, t]) => html`<button type="button" class="btn b-pick" disabled=${!w.held} aria-pressed=${w.neck === k ? 'true' : 'false'} onClick=${() => change({ walk: 'neck', value: k })}>${t}</button>`)}</div>
         ${w.neck === 'back' ? html`<p class="b-says ok" role="status">Good. The neck servos turn the right way.</p>` : null}
         ${w.neck === 'forward' ? html`<p class="b-says bad" role="status">Servo 30 is probably reversed. Switch torque off, flip its direction on the Servos page of the duck's Studio, write the calibration to the duck, and look again. Then check servo 31 the same way.</p>` : null}</section>
       <section class="panel"><h2>3. Level the balance sensor</h2><p class="muted" style="margin:0">Do IMU Setup in the duck's Studio, with the duck standing. It is good when the error is under 1°.</p>${tick('imu', 'IMU Setup is done, and the error is under 1°')}</section>
-      <section class="panel b-now"><h2>4. First walk</h2><ol class="b-do"><li>Put the duck on a flat floor that is not slippery, with your hands ready.</li><li>In the duck's Studio, check that the Walk slot holds the walk you want to try.</li><li>Press Start once. It stands. Wait until it is still.</li><li>Press Start again. Now the walk is in control: leave the duck alone for 60 seconds.</li><li>Then push the stick forward, gently.</li></ol>
-        <div class="row"><button type="button" class="btn primary" disabled=${!!why} onClick=${studio}>Open ${duck ? `${duck.nickname}'s` : "the duck's"} Studio to walk</button><span class="muted small" role="status">${why || 'The duck walks from its own Studio. Its E-STOP works there, and here while it is open.'}</span></div></section>
+      <section class="panel b-now"><h2>4. First walk</h2><ol class="b-do"><li>Put the duck on a flat floor that is not slippery, with your hands ready.</li><li>On the duck's page, under Walks, check that it uses the walk you want to try.</li><li>Hold the duck by its body and press Stand up, under Control. Wait until it is still.</li><li>Press Balance 2 s, still holding it, then Balance 5 s. The automatic stop on the duck ends each one.</li><li>Then press Walk 2 s.</li></ol>
+        <div class="row"><button type="button" class="btn primary" disabled=${!!why} onClick=${() => { location.hash = `#/duck/${duck.id}`; }}>Go to ${duck ? `${duck.nickname}'s` : "the duck's"} controls</button><span class="muted small" role="status">${why || 'Its E-STOP is at the top of that page.'}</span></div></section>
     </div><div class="b-side">
       <section class="panel"><h2>Which walk?</h2><p class="muted" style="margin:0">Geas does not ship a walk for a real duck yet. The one on the original SD card is by kissqy and is free for personal use only, not for a company.</p><div class="row"><a class="btn" href="#/new">Train your own</a><a class="btn" href="#/deploy">Deploy to the duck</a></div></section>
       <section class="panel"><h2>Weigh it</h2><p class="muted" style="margin:0">With its battery, a finished duck weighs about 800 to 820 g. Write yours down: training works better with the real weight.</p></section>
@@ -265,6 +264,6 @@ export function BuildPage(p) {
   const at = { g, change, clear, ducks };
   const view = page === 'battery' ? html`<${Battery} ...${at} />` : page === 'parts' ? html`<${Parts} ...${at} />`
     : page === 'step' ? html`<${Step} ...${at} n=${+n} />` : page === 'card' ? html`<${Card} ...${at} />`
-    : page === 'walk' ? html`<${Walk} ...${at} api=${p.api} openDuck=${p.openDuck} refreshOpen=${p.refreshOpen} StopDuck=${p.StopDuck} openIds=${p.openIds} />` : html`<${Overview} ...${at} />`;
+    : page === 'walk' ? html`<${Walk} ...${at} api=${p.api} StopDuck=${p.StopDuck} openIds=${p.openIds} />` : html`<${Overview} ...${at} />`;
   return html`<div class="build">${error ? html`<div class="msg bad b-err" role="alert">${error}</div>` : null}${view}</div>`;
 }

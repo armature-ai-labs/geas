@@ -8,11 +8,38 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 ## [Unreleased]
 
 ### Added
+- A microDuck's own screens, in Geas: open the duck and it connects, with its pose, battery, servos and balance sensor live.
+  See which walk it uses, change it or add one from a file. E-STOP goes straight to the duck, without its Studio window, and says "let go" only after the duck has read its 15
+  servos back; if a connection hangs, it goes over a second one. Letting go of a button, leaving the page, closing Geas or
+  losing the Wi-Fi stops the walk. Ducks with a password work: Geas passes it on and keeps only the sign-in, until it
+  closes. The duck's Studio program still decides what is allowed. Servo setup, the balance sensor, Wi-Fi, the gamepad, chat
+  and the duck's logs are still on its own pages, under Settings. Tested against the duck's real Studio with a simulated
+  control program, not on a real duck yet.
+- Commands for a duck, each one press or one key: Stand up, Balance, Walk 2 or 10 s, Back, Turn left or right, Legs straight,
+  Motors off, and the arrow keys to drive. After its steps the duck goes on balancing, with no time limit, ready for the next
+  one. Sit down is refused for walks that stand with straight legs.
+- An automatic stop that runs on the duck itself, 50 times a second. Geas sends it over ssh and installs nothing; without it
+  Geas does not stand a duck up or walk it. Its limits come from simulated falls, so that it stays out of the way of ordinary
+  work: motors off when the duck really falls (30° of lean), at 65 °C, or when its servo readings go; a request for hands and 15
+  seconds before the motors go off for a servo at 55 °C, a jammed servo or an empty battery. It refuses to start with a low
+  battery, a loose servo cable, folded legs or a hot servo. See docs/drive-a-duck.md.
+- Starting position: Geas shows whether the duck is sitting, neutral or standing, and leads from there to standing. A duck
+  that was switched on with folded legs thinks it is sitting; Geas notices, and restarts its control program once the legs
+  are straight.
+- Electronics, a page of its own for each duck: a 3D drawing of the whole duck's wiring and of every board, to turn and take
+  apart. Click a part to see what it does, how it fails and where to measure; follow battery power, 5 V, the servo signal
+  or any other wire through the duck and along the HAT's real copper; go through a list of checks for nine usual faults;
+  find any part by its printed name. With a duck connected, its servos show their volts, heat and work, and the page says
+  how many volts are lost on the way to the head. It works without a duck too. See docs/duck-electronics.md.
+- Voltage, motor current and drive of each servo, as the servos report them.
+- Builds between releases have their own version, such as 0.3.0-dev.64, in the sidebar, About and Finder.
+  `scripts/mac-app.sh` builds, signs and installs one in place of the Geas before it. See docs/releasing.md.
+- If macOS keeps Geas off the local network, Geas says so and where to allow it, instead of "check the duck is on".
 - Build a duck, in the app: from a box of parts to the check before a first walk. A battery check first, because the two
   batteries (NP-F550, or a pack of two 18650 cells) are wired differently; then the parts list, 35 steps with a turnable
   sketch, and a power test. Wiring steps wait for a right reading on your meter. Before the walk, Geas reads from the duck
-  which servos answer, its balance sensor and its battery, and sends it no commands: the walk starts in the duck's own
-  Studio. The original manual, 3D model and videos are not in Geas; it links to their authors. See docs/build-a-duck.md.
+  which servos answer, its balance sensor and its battery, and sends it no commands: the walk starts on the duck's own
+  page. The original manual, 3D model and videos are not in Geas; it links to their authors. See docs/build-a-duck.md.
 - Operate: type to a simulated microDuck, in the app or with `geas operate` in a terminal. A language model on this
   computer (Ollama, LM Studio, or any server with OpenAI's chat format) or in the cloud with your own key
   (Anthropic, OpenAI, Google, OpenRouter) picks from seven skills; Geas runs each one, measures what really

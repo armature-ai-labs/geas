@@ -1,0 +1,1168 @@
+{
+ "boards": {
+  "radxa": {
+   "name": "Radxa ZERO 3W",
+   "what": "The duck's computer. It runs the control program, the camera and the sound.",
+   "source": "Drawn from photos and the 65 × 30 mm Pi Zero shape. Positions are good to about 1 mm; there is no circuit inside.",
+   "w": 65,
+   "h": 30,
+   "t": 1.6,
+   "r": 3,
+   "color": "#123c2c",
+   "holes": [
+    [-29, 11.5, 2.7],
+    [29, 11.5, 2.7],
+    [-29, -11.5, 2.7],
+    [29, -11.5, 2.7]
+   ],
+   "parts": [
+    {
+     "ref": "GPIO",
+     "value": "40-pin header",
+     "x": 0,
+     "y": 11.5,
+     "w": 50.8,
+     "d": 5,
+     "h": 8.5,
+     "kind": "pins"
+    },
+    {
+     "ref": "SoC",
+     "value": "Rockchip RK3566",
+     "x": -4.3,
+     "y": 0,
+     "w": 15,
+     "d": 15,
+     "h": 1.3,
+     "kind": "chip"
+    },
+    {
+     "ref": "RAM",
+     "value": "LPDDR4 memory",
+     "x": 9,
+     "y": -0.5,
+     "w": 10,
+     "d": 12,
+     "h": 1,
+     "kind": "chip"
+    },
+    {
+     "ref": "PMIC",
+     "value": "RK817 power chip",
+     "x": 23.5,
+     "y": 0,
+     "w": 7,
+     "d": 7,
+     "h": 0.9,
+     "kind": "chip"
+    },
+    {
+     "ref": "WiFi",
+     "value": "Wi-Fi and Bluetooth",
+     "x": -18.5,
+     "y": 1,
+     "w": 12,
+     "d": 12,
+     "h": 1.8,
+     "kind": "metal"
+    },
+    {
+     "ref": "ANT",
+     "value": "Antenna plug",
+     "x": -29,
+     "y": -3.5,
+     "w": 2.6,
+     "d": 2.6,
+     "h": 1.2,
+     "kind": "gold"
+    },
+    {
+     "ref": "HDMI",
+     "value": "Micro HDMI",
+     "x": -21,
+     "y": -13,
+     "w": 7,
+     "d": 6,
+     "h": 3,
+     "kind": "port"
+    },
+    {
+     "ref": "USB1",
+     "value": "USB-C",
+     "x": 9.2,
+     "y": -12,
+     "w": 9,
+     "d": 7.5,
+     "h": 3.2,
+     "kind": "port"
+    },
+    {
+     "ref": "USB2",
+     "value": "USB-C, power",
+     "x": 22.5,
+     "y": -12,
+     "w": 9,
+     "d": 7.5,
+     "h": 3.2,
+     "kind": "port"
+    },
+    {
+     "ref": "CSI",
+     "value": "Camera ribbon socket",
+     "x": 30.5,
+     "y": 1,
+     "w": 3.5,
+     "d": 13,
+     "h": 1.5,
+     "kind": "ffc"
+    },
+    {
+     "ref": "SD",
+     "value": "microSD card",
+     "x": -24,
+     "y": 0,
+     "w": 15,
+     "d": 11,
+     "h": 1.5,
+     "side": -1,
+     "kind": "metal"
+    }
+   ]
+  },
+  "imu": {
+   "name": "IMU board V1.0A",
+   "what": "The duck's sense of balance. It answers on the servo cable as number 200, so the control program reads it together with the 15 servos.",
+   "source": "Our own drawing. Sizes and places measured on the board of the microduck-replica project (imu_to_dxl_1V0A, github.com/fanhao375/microduck-replica). The first version of this board is longer and laid out differently.",
+   "w": 27.14,
+   "h": 30.28,
+   "t": 1.6,
+   "r": 1.5,
+   "color": "#7a1520",
+   "origin": [13.57, 15.08],
+   "holes": [
+    [-10.5, 12.9, 2.2],
+    [10.6, 12.9, 2.2],
+    [-10.5, -12.7, 2.2],
+    [10.6, -12.7, 2.2]
+   ],
+   "parts": [
+    {
+     "ref": "U1",
+     "value": "STM32G031F8P6",
+     "box": [10.3, 18.9, 16.7, 25.4, 1.1],
+     "kind": "chip"
+    },
+    {
+     "ref": "U2",
+     "value": "LSM6DSV16X",
+     "box": [12.0, 14.3, 15.0, 16.9, 0.9],
+     "kind": "chip"
+    },
+    {
+     "ref": "U3",
+     "value": "SN74LVC2G241",
+     "box": [4.3, 15.6, 7.4, 17.6, 0.8],
+     "kind": "chip"
+    },
+    {
+     "ref": "U4",
+     "value": "HT7533-1",
+     "box": [19.9, 17.4, 24.2, 21.5, 1.5],
+     "kind": "chip"
+    },
+    {
+     "ref": "F1",
+     "value": "0.2 A resettable fuse",
+     "box": [21.0, 6.2, 22.7, 9.3, 0.6],
+     "kind": "r"
+    },
+    {
+     "ref": "D1",
+     "value": "SMF12A",
+     "box": [21.8, 10.5, 25.5, 12.3, 1.1],
+     "kind": "chip"
+    },
+    {
+     "ref": "D2",
+     "value": "BZT52C5V1",
+     "box": [3.0, 8.2, 4.6, 11.9, 1.1],
+     "kind": "chip"
+    },
+    {
+     "ref": "R6",
+     "value": "0 Ω",
+     "box": [6.2, 11.3, 7.8, 12.1, 0.5],
+     "kind": "r"
+    },
+    {
+     "ref": "J1",
+     "value": "Servo plug, 2.0 mm",
+     "box": [5.6, 0.7, 13.6, 9.5, 5.6],
+     "kind": "jst",
+     "pins": ["DATA", "+BATT", "GND"]
+    },
+    {
+     "ref": "J2",
+     "value": "Hub plug, 1.2 mm",
+     "box": [14.6, 1.0, 20.1, 5.3, 1.4],
+     "kind": "jst",
+     "pins": ["GND", "+BATT", "DATA"]
+    },
+    {
+     "ref": "J3",
+     "value": "Programming pins",
+     "box": [6.2, 27.3, 21.4, 29.9, 8.5],
+     "kind": "pins",
+     "pins": ["+3V3", "TX", "RX", "SWDIO", "SWCLK", "GND"]
+    },
+    {
+     "ref": "C5",
+     "value": "4.7 µF",
+     "box": [6.0, 22.0, 6.8, 23.6, 0.8],
+     "kind": "c"
+    },
+    {
+     "ref": "C6",
+     "value": "10 µF 25 V",
+     "box": [22.1, 13.1, 24.1, 14.4, 1.3],
+     "kind": "c"
+    },
+    {
+     "ref": "C7",
+     "value": "10 µF",
+     "box": [20.8, 23.1, 22.4, 23.9, 0.8],
+     "kind": "c"
+    },
+    {
+     "ref": "C1",
+     "value": "100 nF",
+     "box": [14.2, 12.3, 15.2, 12.8, 0.5],
+     "kind": "c"
+    },
+    {
+     "ref": "C2",
+     "value": "100 nF",
+     "box": [12.3, 12.3, 13.3, 12.8, 0.5],
+     "kind": "c"
+    },
+    {
+     "ref": "C3",
+     "value": "100 nF",
+     "box": [8.6, 17.3, 9.6, 17.8, 0.5],
+     "kind": "c"
+    },
+    {
+     "ref": "C4",
+     "value": "100 nF",
+     "box": [8.1, 22.3, 8.6, 23.3, 0.5],
+     "kind": "c"
+    },
+    {
+     "ref": "C8",
+     "value": "100 nF",
+     "box": [22.0, 15.5, 23.0, 16.0, 0.5],
+     "kind": "c"
+    },
+    {
+     "ref": "R1",
+     "value": "10 kΩ",
+     "box": [16.3, 17.5, 17.3, 18.0, 0.4],
+     "kind": "r"
+    },
+    {
+     "ref": "R2",
+     "value": "10 kΩ",
+     "box": [4.7, 22.2, 5.2, 23.2, 0.4],
+     "kind": "r"
+    },
+    {
+     "ref": "R4",
+     "value": "10 kΩ",
+     "box": [4.7, 20.2, 5.2, 21.2, 0.4],
+     "kind": "r"
+    },
+    {
+     "ref": "R5",
+     "value": "10 kΩ",
+     "box": [8.6, 14.9, 9.6, 15.4, 0.4],
+     "kind": "r"
+    },
+    {
+     "ref": "R7",
+     "value": "10 kΩ",
+     "box": [8.6, 16.0, 9.6, 16.5, 0.4],
+     "kind": "r"
+    }
+   ]
+  },
+  "hub": {
+   "name": "Wire hub V1.0A",
+   "what": "Splits the battery and the servo signal into the legs, the neck and the IMU board. Plugs and copper only: nothing on it can wear out except a contact.",
+   "source": "Our own drawing. Sizes and places measured on the board of the microduck-replica project (wire_hub_1V0A, github.com/fanhao375/microduck-replica).",
+   "w": 22.29,
+   "h": 28.19,
+   "t": 1.6,
+   "r": 1,
+   "color": "#7a1520",
+   "origin": [11.17, 14.1],
+   "holes": [
+    [-9.6, -12.4, 2.2],
+    [9.4, -12.4, 2.2]
+   ],
+   "parts": [
+    {
+     "ref": "CN1",
+     "value": "Battery, screw terminal",
+     "box": [8.0, 21.5, 13.6, 27.8, 8.4],
+     "kind": "screw",
+     "pins": ["GND", "+BATT"]
+    },
+    {
+     "ref": "J1",
+     "value": "1.2 mm plug",
+     "box": [16.1, 23.4, 21.6, 27.9, 1.4],
+     "kind": "jst",
+     "pins": ["GND", "+BATT", "DATA"]
+    },
+    {
+     "ref": "J2",
+     "value": "1.2 mm plug, IMU board",
+     "box": [0.7, 23.3, 6.1, 27.6, 1.4],
+     "kind": "jst",
+     "pins": ["GND", "+BATT", "DATA"]
+    },
+    {
+     "ref": "J3",
+     "value": "2.0 mm servo plug",
+     "box": [13.3, 5.2, 22.1, 13.2, 5.6],
+     "kind": "jst",
+     "pins": ["DATA", "+BATT", "GND"]
+    },
+    {
+     "ref": "J4",
+     "value": "2.0 mm servo plug",
+     "box": [0.3, 5.1, 9.1, 13.0, 5.6],
+     "kind": "jst",
+     "pins": ["DATA", "+BATT", "GND"]
+    },
+    {
+     "ref": "J5",
+     "value": "2.0 mm servo plug",
+     "box": [3.6, 13.7, 7.2, 21.6, 8.4],
+     "kind": "jst",
+     "pins": ["DATA", "+BATT", "GND"]
+    },
+    {
+     "ref": "J6",
+     "value": "2.0 mm servo plug",
+     "box": [14.9, 13.8, 18.5, 21.8, 8.4],
+     "kind": "jst",
+     "pins": ["DATA", "+BATT", "GND"]
+    }
+   ]
+  },
+  "camera": {
+   "name": "Camera (IMX219)",
+   "what": "A Raspberry Pi camera 2. A flat ribbon joins it to the Radxa.",
+   "source": "Drawn from photos.",
+   "w": 25,
+   "h": 24,
+   "t": 1,
+   "r": 2,
+   "color": "#123c2c",
+   "holes": [
+    [-10.5, 10, 2.2],
+    [10.5, 10, 2.2],
+    [-10.5, -2.5, 2.2],
+    [10.5, -2.5, 2.2]
+   ],
+   "parts": [
+    {
+     "ref": "LENS",
+     "value": "8 MP sensor and lens",
+     "x": 0,
+     "y": -2.5,
+     "w": 8.5,
+     "d": 8.5,
+     "h": 5,
+     "kind": "lens"
+    },
+    {
+     "ref": "FFC",
+     "value": "Ribbon socket",
+     "x": 0,
+     "y": -10,
+     "w": 21,
+     "d": 4,
+     "h": 2.6,
+     "side": -1,
+     "kind": "ffc"
+    }
+   ]
+  },
+  "tof": {
+   "name": "Distance sensor (VL53L5CX)",
+   "what": "Measures distance in an 8 × 8 grid in front of the duck.",
+   "source": "Drawn from photos.",
+   "w": 15.8,
+   "h": 10,
+   "t": 1,
+   "r": 1,
+   "color": "#2a2420",
+   "holes": [],
+   "parts": [
+    {
+     "ref": "TOF",
+     "value": "VL53L5CX",
+     "x": 0,
+     "y": 0,
+     "w": 6.4,
+     "d": 3,
+     "h": 1.5,
+     "kind": "chip"
+    }
+   ]
+  }
+ },
+ "about": {
+  "hat": {
+   "J13": {
+    "t": "Servo plug 1, and the way in for power",
+    "what": "The battery reaches the HAT through a servo plug, not through the green terminals. Pin 1 is ground, pin 2 battery plus, pin 3 the servo signal.",
+    "bad": "Everything is dark, or the duck's computer restarts when the legs pull hard.",
+    "check": "Pin 2 against pin 1: the battery's voltage, 7.0 to 8.4 V. Measure here while the motors hold: more than 0.3 V below the battery means a thin or loose cable."
+   },
+   "J14": {
+    "t": "Servo plug 2",
+    "what": "The same three contacts as J13, joined on the board. Free on a duck with a wire hub: a good place for a second power wire.",
+    "check": "The same voltage as J13."
+   },
+   "J3": {
+    "t": "RS-485 plug",
+    "what": "For other servos (four wires). The HD-1910 does not use it. Pins 1 and 2 are ground and battery plus, the same as on J13.",
+    "check": "Leave it empty."
+   },
+   "J11": {
+    "t": "RS-485 plug",
+    "what": "For other servos (four wires). The HD-1910 does not use it.",
+    "check": "Leave it empty."
+   },
+   "J1": {
+    "t": "Speaker",
+    "what": "The loudspeaker. Both contacts come from the amplifier; neither is ground.",
+    "bad": "No sound.",
+    "check": "Motors and power off: 4 to 8 Ω across the two screws with the speaker on. Never connect the battery here: it would destroy the amplifier."
+   },
+   "J2": {
+    "t": "Extra microphone",
+    "what": "For a second microphone. Empty on most ducks.",
+    "check": "Never connect the battery here."
+   },
+   "J9": {
+    "t": "Extra microphone",
+    "what": "For a second microphone. Empty on most ducks.",
+    "check": "Never connect the battery here."
+   },
+   "J5": {
+    "t": "Qwiic plug IO2/3",
+    "what": "3.3 V and the duck's sensor bus (I²C 3). The distance sensor belongs here.",
+    "bad": "No distance picture.",
+    "check": "Red against black: 3.3 V. The plug pulls out easily, so look at it first."
+   },
+   "J6": {
+    "t": "Qwiic plug IO4/5",
+    "what": "Shares its two signals with the HAT's identity pins. Not set up on the duck.",
+    "check": "Red against black: 3.3 V."
+   },
+   "J7": {
+    "t": "Qwiic plug IO8/9",
+    "what": "Free. Not set up on the duck.",
+    "check": "Red against black: 3.3 V."
+   },
+   "J8": {
+    "t": "Qwiic plug IO10/11",
+    "what": "Free. Not set up on the duck.",
+    "check": "Red against black: 3.3 V."
+   },
+   "J4": {
+    "t": "Socket for the Radxa",
+    "what": "Carries 5 V up to the Radxa (pins 2 and 4), 3.3 V back down (pins 1 and 17), and the servo, sound and sensor signals.",
+    "bad": "No sound card or no servos, although the plugs are fine.",
+    "check": "Pin 2 against pin 6: 5.0 V."
+   },
+   "U9": {
+    "t": "5 V supply (AP63205)",
+    "what": "Makes 5 V for the Radxa and the speaker from the battery. 2 A at most.",
+    "bad": "The Radxa does not start, or restarts under load.",
+    "check": "5 V at the coil L4. It needs the battery above about 6 V."
+   },
+   "L4": {
+    "t": "Coil of the 5 V supply, 6.8 µH",
+    "what": "Works together with U9. Warm is normal, too hot to touch is not.",
+    "check": "5.0 V against ground on the side away from U9."
+   },
+   "U10": {
+    "t": "One-way switch for 5 V (LM5050)",
+    "what": "Lets 5 V out to the Radxa and keeps USB power from flowing back. This is why you may power the Radxa from its USB-C plug as well.",
+    "check": "5 V at L4 but not at pin 2 of the header: look here and at Q2."
+   },
+   "Q2": {
+    "t": "Switch of U10",
+    "what": "The transistor that carries the 5 V.",
+    "check": "Together with U10."
+   },
+   "C19": {
+    "t": "Battery buffer, 10 µF",
+    "what": "Smooths the battery's voltage at the input. The parts list says 63 V; boards with a 50 V part are fine, since the battery gives 8.4 V at most.",
+    "bad": "A swollen or tilted can.",
+    "check": "Look at it."
+   },
+   "U3": {
+    "t": "1.8 V supply",
+    "what": "Feeds the sound chip's core.",
+    "check": "1.8 V on one leg, 3.3 V on another."
+   },
+   "U2": {
+    "t": "Sound chip (TLV320AIC3104)",
+    "what": "Turns sound into signals and back. On I²C 3 at address 0x18.",
+    "bad": "No sound card in the duck's system.",
+    "check": "The duck lists a sound card called aic3104."
+   },
+   "U1": {
+    "t": "Amplifier (PAM8406)",
+    "what": "Drives the speaker from 5 V.",
+    "bad": "Sound card there, but silence.",
+    "check": "Motors and power off: 4 to 8 Ω across the two screws of J1 with the speaker on. TP3 and TP4 belong to the other channel, which has no speaker, so silence there means nothing."
+   },
+   "MK1": {
+    "t": "Microphone",
+    "what": "The duck's ear, at the edge of the board.",
+    "check": "Record a few seconds in the duck's Studio."
+   },
+   "U12": {
+    "t": "A second balance sensor (LSM6DSV16X)",
+    "what": "In the head. The duck balances with the one in its body, not with this one.",
+    "check": "Nothing to do."
+   },
+   "U7": {
+    "t": "Sends to the servos",
+    "what": "One wire carries both directions. This gate opens only while the Radxa talks.",
+    "bad": "All 15 servos are silent at once.",
+    "check": "First rule out the cable at J13."
+   },
+   "U6": {
+    "t": "Listens to the servos",
+    "what": "Opens while the Radxa is quiet.",
+    "bad": "All 15 servos are silent at once."
+   },
+   "U5": {
+    "t": "Joins the two listeners",
+    "what": "Passes on the servo signal from either kind of plug."
+   },
+   "Q1": {
+    "t": "Chooses the direction",
+    "what": "Switches between talking and listening by itself, from the Radxa's own signal."
+   },
+   "D4": {
+    "t": "Protects the servo signal, 5.1 V",
+    "what": "Cuts off spikes on the signal wire.",
+    "bad": "If battery voltage ever touched the signal wire, this part and TH1 take the damage first.",
+    "check": "Motors and power off: no short between pins 1 and 3 of J13."
+   },
+   "TH1": {
+    "t": "Protects the servo signal, 100 Ω",
+    "what": "In line with the signal wire. Its resistance rises when too much current flows.",
+    "check": "About 100 Ω across it, power off."
+   },
+   "U8": {
+    "t": "RS-485 driver",
+    "what": "For the four-wire servos. Not used by the HD-1910."
+   }
+  },
+  "radxa": {
+   "SoC": {
+    "t": "Processor",
+    "what": "Four cores. Slows itself down when it is too hot, and then the walk gets late steps.",
+    "bad": "Above about 80 °C.",
+    "check": "The Computer page measures heat and late steps. A small copper cooler helps."
+   },
+   "USB2": {
+    "t": "USB-C for power",
+    "what": "5 V in. You may use it together with the battery, for example to find out whether the neck cable is too weak.",
+    "check": "If restarts stop with USB power, the way from the battery is the problem."
+   },
+   "GPIO": {
+    "t": "40 pins to the HAT",
+    "what": "5 V in on pins 2 and 4, servo signal on pins 8 and 10, sensors on 3 and 5, sound on 12, 35, 38 and 40.",
+    "check": "Push the two boards together evenly."
+   },
+   "CSI": {
+    "t": "Camera ribbon",
+    "what": "The ribbon's contacts have to face the right way and the latch has to be shut.",
+    "bad": "No picture.",
+    "check": "Power off before you touch the ribbon."
+   },
+   "ANT": {
+    "t": "Antenna plug",
+    "what": "For an outside antenna. It snaps on.",
+    "bad": "Weak Wi-Fi."
+   },
+   "SD": {
+    "t": "microSD card",
+    "what": "The duck's whole system. Pulling power while it writes can damage it.",
+    "check": "Shut the duck down before you switch it off."
+   }
+  },
+  "imu": {
+   "U2": {
+    "t": "Balance sensor (LSM6DSV16X)",
+    "what": "Feels turning and gravity and works out which way is up.",
+    "bad": "The duck leans or shakes although its servos are fine.",
+    "check": "Tilt the duck by hand: the lean on the Control page has to follow."
+   },
+   "U1": {
+    "t": "Small processor (STM32G031)",
+    "what": "Reads the sensor and answers on the servo cable as number 200.",
+    "bad": "Balance sensor not found."
+   },
+   "U3": {
+    "t": "Talks on the servo cable",
+    "what": "Opens only while the board answers.",
+    "bad": "If it sticks open, no servo can answer either."
+   },
+   "U4": {
+    "t": "3.3 V supply",
+    "what": "From the battery's voltage.",
+    "check": "3.3 V at pin 6 of J3 against pin 1."
+   },
+   "F1": {
+    "t": "Fuse, 0.2 A, resets itself",
+    "what": "Cuts off this board if it fails, so that the servos go on.",
+    "check": "Battery voltage on both ends. On one end only: switch off and let it cool."
+   },
+   "D1": {
+    "t": "Spike protection",
+    "what": "Takes voltage spikes from the motors."
+   },
+   "D2": {
+    "t": "Signal protection, 5.1 V",
+    "what": "For the servo signal."
+   },
+   "R6": {
+    "t": "Signal bridge, 0 Ω",
+    "what": "150 Ω on the first boards."
+   },
+   "J1": {
+    "t": "Servo plug",
+    "what": "For a servo cable. Pin 1 signal, 2 battery plus, 3 ground: the opposite order of J2."
+   },
+   "J2": {
+    "t": "Plug to the hub",
+    "what": "Pin 1 ground, 2 battery plus, 3 signal.",
+    "bad": "Balance sensor not found.",
+    "check": "Push it in: these 1.2 mm plugs are small and do not click."
+   },
+   "J3": {
+    "t": "Programming pins",
+    "what": "For loading new software with an ST-Link. Empty in the duck."
+   }
+  },
+  "hub": {
+   "CN1": {
+    "t": "Battery in",
+    "what": "Everything the duck uses passes these two screws.",
+    "bad": "Restarts and lost readings when the motors pull.",
+    "check": "Power off, then pull at each wire gently. Tighten both screws."
+   },
+   "J4": {
+    "t": "Servo plug, with a printing error",
+    "what": "On board V1.0A the printed G and S beside this plug are swapped. The plug itself is right.",
+    "check": "Go by the other plugs, not by the letters here: pin 1, next to the letter G, is the signal."
+   },
+   "J3": {
+    "t": "Servo plug",
+    "what": "To a leg."
+   },
+   "J5": {
+    "t": "Servo plug",
+    "what": "To a leg or the neck."
+   },
+   "J6": {
+    "t": "Servo plug",
+    "what": "To a leg or the neck."
+   },
+   "J1": {
+    "t": "Small plug",
+    "what": "Same three wires. Free."
+   },
+   "J2": {
+    "t": "To the IMU board",
+    "what": "Battery plus, ground and signal for the balance sensor.",
+    "bad": "Balance sensor not found."
+   }
+  },
+  "camera": {
+   "LENS": {
+    "t": "Lens",
+    "what": "Keep it clean. It sits a quarter turn round; the software turns the picture."
+   },
+   "FFC": {
+    "t": "Ribbon socket",
+    "what": "Power off before you touch the ribbon.",
+    "bad": "No picture."
+   }
+  },
+  "tof": {
+   "TOF": {
+    "t": "Distance sensor",
+    "what": "Peel off its protective film.",
+    "bad": "No distance picture.",
+    "check": "Its plug at the HAT (IO2/3), then its four soldered wires."
+   }
+  },
+  "duck": {
+   "left_hip_yaw": {
+    "t": "Left hip, twist",
+    "what": "A Feetech HD-1910 with two plugs: power and signal come in at one and go on to the next servo at the other. 4 to 8.4 V, never 12 V.",
+    "bad": "This servo and all behind it on the same cable are missing: the cable before it. Only this one is missing: the servo or its number.",
+    "check": "Power off before you touch a servo plug. Then push in both plugs and tug at each wire."
+   },
+   "left_hip_roll": {
+    "t": "Left hip, sideways",
+    "what": "A Feetech HD-1910 with two plugs: power and signal come in at one and go on to the next servo at the other. 4 to 8.4 V, never 12 V.",
+    "bad": "This servo and all behind it on the same cable are missing: the cable before it. Only this one is missing: the servo or its number.",
+    "check": "Power off before you touch a servo plug. Then push in both plugs and tug at each wire."
+   },
+   "left_hip_pitch": {
+    "t": "Left hip, forward",
+    "what": "A Feetech HD-1910 with two plugs: power and signal come in at one and go on to the next servo at the other. 4 to 8.4 V, never 12 V.",
+    "bad": "This servo and all behind it on the same cable are missing: the cable before it. Only this one is missing: the servo or its number.",
+    "check": "Power off before you touch a servo plug. Then push in both plugs and tug at each wire."
+   },
+   "left_knee": {
+    "t": "Left knee",
+    "what": "A Feetech HD-1910 with two plugs: power and signal come in at one and go on to the next servo at the other. 4 to 8.4 V, never 12 V.",
+    "bad": "This servo and all behind it on the same cable are missing: the cable before it. Only this one is missing: the servo or its number.",
+    "check": "Power off before you touch a servo plug. Then push in both plugs and tug at each wire."
+   },
+   "left_ankle": {
+    "t": "Left ankle",
+    "what": "A Feetech HD-1910 with two plugs: power and signal come in at one and go on to the next servo at the other. 4 to 8.4 V, never 12 V.",
+    "bad": "This servo and all behind it on the same cable are missing: the cable before it. Only this one is missing: the servo or its number.",
+    "check": "Power off before you touch a servo plug. Then push in both plugs and tug at each wire."
+   },
+   "right_hip_yaw": {
+    "t": "Right hip, twist",
+    "what": "A Feetech HD-1910 with two plugs: power and signal come in at one and go on to the next servo at the other. 4 to 8.4 V, never 12 V.",
+    "bad": "This servo and all behind it on the same cable are missing: the cable before it. Only this one is missing: the servo or its number.",
+    "check": "Power off before you touch a servo plug. Then push in both plugs and tug at each wire."
+   },
+   "right_hip_roll": {
+    "t": "Right hip, sideways",
+    "what": "A Feetech HD-1910 with two plugs: power and signal come in at one and go on to the next servo at the other. 4 to 8.4 V, never 12 V.",
+    "bad": "This servo and all behind it on the same cable are missing: the cable before it. Only this one is missing: the servo or its number.",
+    "check": "Power off before you touch a servo plug. Then push in both plugs and tug at each wire."
+   },
+   "right_hip_pitch": {
+    "t": "Right hip, forward",
+    "what": "A Feetech HD-1910 with two plugs: power and signal come in at one and go on to the next servo at the other. 4 to 8.4 V, never 12 V.",
+    "bad": "This servo and all behind it on the same cable are missing: the cable before it. Only this one is missing: the servo or its number.",
+    "check": "Power off before you touch a servo plug. Then push in both plugs and tug at each wire."
+   },
+   "right_knee": {
+    "t": "Right knee",
+    "what": "A Feetech HD-1910 with two plugs: power and signal come in at one and go on to the next servo at the other. 4 to 8.4 V, never 12 V.",
+    "bad": "This servo and all behind it on the same cable are missing: the cable before it. Only this one is missing: the servo or its number.",
+    "check": "Power off before you touch a servo plug. Then push in both plugs and tug at each wire."
+   },
+   "right_ankle": {
+    "t": "Right ankle",
+    "what": "A Feetech HD-1910 with two plugs: power and signal come in at one and go on to the next servo at the other. 4 to 8.4 V, never 12 V.",
+    "bad": "This servo and all behind it on the same cable are missing: the cable before it. Only this one is missing: the servo or its number.",
+    "check": "Power off before you touch a servo plug. Then push in both plugs and tug at each wire."
+   },
+   "neck_pitch": {
+    "t": "Neck",
+    "what": "A Feetech HD-1910 with two plugs: power and signal come in at one and go on to the next servo at the other. 4 to 8.4 V, never 12 V.",
+    "bad": "This servo and all behind it on the same cable are missing: the cable before it. Only this one is missing: the servo or its number.",
+    "check": "Power off before you touch a servo plug. Then push in both plugs and tug at each wire."
+   },
+   "head_pitch": {
+    "t": "Head, nod",
+    "what": "A Feetech HD-1910 with two plugs: power and signal come in at one and go on to the next servo at the other. 4 to 8.4 V, never 12 V.",
+    "bad": "This servo and all behind it on the same cable are missing: the cable before it. Only this one is missing: the servo or its number.",
+    "check": "Power off before you touch a servo plug. Then push in both plugs and tug at each wire."
+   },
+   "head_yaw": {
+    "t": "Head, turn",
+    "what": "A Feetech HD-1910 with two plugs: power and signal come in at one and go on to the next servo at the other. 4 to 8.4 V, never 12 V.",
+    "bad": "This servo and all behind it on the same cable are missing: the cable before it. Only this one is missing: the servo or its number.",
+    "check": "Power off before you touch a servo plug. Then push in both plugs and tug at each wire."
+   },
+   "mouth": {
+    "t": "Beak",
+    "what": "A Feetech HD-1910 with two plugs: power and signal come in at one and go on to the next servo at the other. 4 to 8.4 V, never 12 V.",
+    "bad": "This servo and all behind it on the same cable are missing: the cable before it. Only this one is missing: the servo or its number.",
+    "check": "Power off before you touch a servo plug. Then push in both plugs and tug at each wire."
+   },
+   "head_roll": {
+    "t": "Head, tilt",
+    "what": "A Feetech HD-1910 with two plugs: power and signal come in at one and go on to the next servo at the other. 4 to 8.4 V, never 12 V.",
+    "bad": "This servo and all behind it on the same cable are missing: the cable before it. Only this one is missing: the servo or its number.",
+    "check": "Power off before you touch a servo plug. Then push in both plugs and tug at each wire."
+   },
+   "battery": {
+    "t": "Battery",
+    "what": "Two lithium cells in a row: 8.4 V full, 7.4 V half, 6.6 V empty.",
+    "bad": "The duck gets weak and restarts under load.",
+    "check": "Measure its volts with the motors holding. A healthy pack drops by less than 0.3 V when they start to hold."
+   },
+   "switch": {
+    "t": "Switch",
+    "what": "Cuts the plus wire. Switch off only after the computer has shut down.",
+    "bad": "Everything is dark.",
+    "check": "Battery volts on both sides when it is on."
+   },
+   "fuse": {
+    "t": "Fuse",
+    "what": "Blows when a wire touches another one, before the wire burns. 5 A in the parts list.",
+    "bad": "Everything is dark.",
+    "check": "Look through it, or measure: close to 0 Ω, battery out. Find the cause before you put in a new one, and never a bigger one."
+   },
+   "speaker": {
+    "t": "Speaker",
+    "what": "4 Ω, 3 W. Two wires from the HAT.",
+    "bad": "No sound.",
+    "check": "4 Ω across it, disconnected."
+   }
+  }
+ },
+ "ways": {
+  "power": {
+   "name": "Battery power",
+   "what": "Battery, switch, fuse and hub. From the hub, each chain of servos passes it on from plug to plug. The HAT takes it from a servo plug.",
+   "nets": ["+BATT"],
+   "color": "#e0503a",
+   "parts": ["battery", "switch", "fuse", "servos", "hub/*", "imu/J1", "imu/J2", "imu/F1", "imu/D1", "imu/U4", "imu/C6"]
+  },
+  "five": {
+   "name": "5 V for the computer",
+   "what": "Made on the HAT by U9, at most 2 A. It feeds the Radxa and the speaker.",
+   "nets": ["+5V", "Net-(D1-K)"],
+   "color": "#e3b66a",
+   "parts": ["radxa/GPIO", "radxa/USB2", "radxa/PMIC"]
+  },
+  "three": {
+   "name": "3.3 V",
+   "what": "Made on the Radxa and sent down to the HAT for its chips and the Qwiic plugs. The IMU board makes its own.",
+   "nets": ["+3V3"],
+   "color": "#d99a50",
+   "parts": ["radxa/GPIO", "radxa/PMIC", "imu/U4", "imu/U1", "imu/U2", "imu/U3", "tof/TOF"]
+  },
+  "ground": {
+   "name": "Ground",
+   "what": "The way back for everything.",
+   "nets": ["GND"],
+   "color": "#8d8d86",
+   "parts": ["battery", "servos", "hub/*", "imu/*", "radxa/GPIO"]
+  },
+  "data": {
+   "name": "Servo signal",
+   "what": "One wire, a million bits a second, shared by 15 servos and the IMU board. They take turns.",
+   "nets": ["Net-(J13-Pin_3)", "Net-(D4-K)", "IO_14", "IO_15", "Dynamixel_dir", "Net-(R32-Pad2)", "Net-(R31-Pad2)", "DATA"],
+   "color": "#a7c88e",
+   "parts": ["servos", "hub/J1", "hub/J2", "hub/J3", "hub/J4", "hub/J5", "hub/J6", "imu/J1", "imu/J2", "imu/U3", "imu/U1", "imu/D2", "imu/R6", "radxa/GPIO", "radxa/SoC"]
+  },
+  "sense": {
+   "name": "Sensor bus (I²C 3)",
+   "what": "The distance sensor and the sound chip's settings.",
+   "nets": ["IO_02", "IO_03"],
+   "color": "#7fb0d8",
+   "parts": ["radxa/GPIO", "radxa/SoC", "tof/TOF"]
+  },
+  "sound": {
+   "name": "Sound",
+   "what": "Microphone to sound chip, sound chip to amplifier, amplifier to speaker.",
+   "nets": ["Net-(J1-Pin_1)", "Net-(J1-Pin_2)", "Net-(U1-+OUT_R)", "Net-(U1--OUT_R)", "Net-(U1-INR)", "Net-(C2-Pad2)", "Net-(U2-RIGHT_LOP)", "Net-(C10-Pad1)", "Net-(U2-MIC2R/LINE2R)", "IO_18", "IO_19", "IO_20", "IO_21"],
+   "color": "#c79be0",
+   "parts": ["speaker", "radxa/GPIO", "radxa/SoC"]
+  },
+  "picture": {
+   "name": "Camera picture",
+   "what": "A flat ribbon from the camera to the Radxa. It does not touch the HAT.",
+   "nets": [],
+   "parts": ["camera/LENS", "camera/FFC", "radxa/CSI", "radxa/SoC"],
+   "color": "#7fc8c0"
+  }
+ },
+ "duck": {
+  "name": "The whole duck",
+  "what": "Every electrical part and every cable, about where it sits. Click a part to see what it does, how it fails and where to measure.",
+  "source": "Placed by eye, so that you can follow the cables: not a CAD model. The order of the head servos follows their voltages and has not been seen.",
+  "items": [
+   {
+    "id": "left_hip_yaw",
+    "t": "Left hip, twist",
+    "kind": "servo",
+    "box": [-18, 10, -4, 14, 30, 24]
+   },
+   {
+    "id": "left_hip_roll",
+    "t": "Left hip, sideways",
+    "kind": "servo",
+    "box": [-10, 10, -42, 20, 30, -10]
+   },
+   {
+    "id": "left_hip_pitch",
+    "t": "Left hip, forward",
+    "kind": "servo",
+    "box": [-20, 44, -30, 12, 72, -10]
+   },
+   {
+    "id": "left_knee",
+    "t": "Left knee",
+    "kind": "servo",
+    "box": [-42, 44, -54, -22, 72, -20]
+   },
+   {
+    "id": "left_ankle",
+    "t": "Left ankle",
+    "kind": "servo",
+    "box": [-42, 38, -94, -22, 66, -60]
+   },
+   {
+    "id": "left_foot",
+    "t": "",
+    "kind": "foot",
+    "box": [-50, 30, -108, 5, 72, -100]
+   },
+   {
+    "id": "right_hip_yaw",
+    "t": "Right hip, twist",
+    "kind": "servo",
+    "box": [-18, -30, -4, 14, -10, 24]
+   },
+   {
+    "id": "right_hip_roll",
+    "t": "Right hip, sideways",
+    "kind": "servo",
+    "box": [-10, -30, -42, 20, -10, -10]
+   },
+   {
+    "id": "right_hip_pitch",
+    "t": "Right hip, forward",
+    "kind": "servo",
+    "box": [-20, -72, -30, 12, -44, -10]
+   },
+   {
+    "id": "right_knee",
+    "t": "Right knee",
+    "kind": "servo",
+    "box": [-42, -72, -54, -22, -44, -20]
+   },
+   {
+    "id": "right_ankle",
+    "t": "Right ankle",
+    "kind": "servo",
+    "box": [-42, -66, -94, -22, -38, -60]
+   },
+   {
+    "id": "right_foot",
+    "t": "",
+    "kind": "foot",
+    "box": [-50, -72, -108, 5, -30, -100]
+   },
+   {
+    "id": "neck_pitch",
+    "t": "Neck",
+    "kind": "servo",
+    "box": [16, -14, 24, 36, 14, 56]
+   },
+   {
+    "id": "head_pitch",
+    "t": "Head, nod",
+    "kind": "servo",
+    "box": [16, -14, 62, 36, 14, 94]
+   },
+   {
+    "id": "head_yaw",
+    "t": "Head, turn",
+    "kind": "servo",
+    "box": [16, -24, 100, 36, 8, 128]
+   },
+   {
+    "id": "mouth",
+    "t": "Beak",
+    "kind": "servo",
+    "box": [10, 14, 108, 42, 40, 126]
+   },
+   {
+    "id": "head_roll",
+    "t": "Head, tilt",
+    "kind": "servo",
+    "box": [-24, -24, 106, 6, 8, 126]
+   },
+   {
+    "id": "battery",
+    "t": "Battery",
+    "kind": "battery",
+    "box": [-62, -20, -38, -40, 20, 32]
+   },
+   {
+    "id": "switch",
+    "t": "Switch",
+    "kind": "switch",
+    "box": [-58, -34, 36, -46, -20, 48]
+   },
+   {
+    "id": "fuse",
+    "t": "Fuse",
+    "kind": "fuse",
+    "box": [-56, -8, 38, -48, 12, 46]
+   },
+   {
+    "id": "speaker",
+    "t": "Speaker",
+    "kind": "speaker",
+    "box": [-22, -18, 130, 8, 18, 137]
+   }
+  ],
+  "places": {
+   "hub": {
+    "at": [-24, 0, 18],
+    "x": [0, 1, 0],
+    "y": [0, 0, 1],
+    "pull": [-10, 0, 10]
+   },
+   "imu": {
+    "at": [-24, 0, -16],
+    "x": [0, 1, 0],
+    "y": [0, 0, 1],
+    "pull": [-10, 0, -8]
+   },
+   "hat": {
+    "at": [58, 0, 131],
+    "x": [0, 1, 0],
+    "y": [0, 0, -1],
+    "pull": [26, 0, 10]
+   },
+   "radxa": {
+    "at": [70.6, 0, 131],
+    "x": [0, 1, 0],
+    "y": [0, 0, -1],
+    "pull": [52, 0, 10]
+   },
+   "camera": {
+    "at": [75, 0, 131],
+    "x": [0, 1, 0],
+    "y": [0, 0, 1],
+    "pull": [84, 0, 10]
+   },
+   "tof": {
+    "at": [76, 24, 136],
+    "x": [0, 1, 0],
+    "y": [0, 0, 1],
+    "pull": [84, 10, 10]
+   }
+  },
+  "cables": [
+   ["battery", "switch", "plus"],
+   ["switch", "fuse", "plus"],
+   ["fuse", "hub/CN1", "plus"],
+   ["battery", "hub/CN1", "minus"],
+   ["hub/J2", "imu/J2", "servo"],
+   ["hub/J3", "left_hip_yaw", "servo"],
+   ["left_hip_yaw", "left_hip_roll", "servo"],
+   ["left_hip_roll", "left_hip_pitch", "servo"],
+   ["left_hip_pitch", "left_knee", "servo"],
+   ["left_knee", "left_ankle", "servo"],
+   ["hub/J4", "right_hip_yaw", "servo"],
+   ["right_hip_yaw", "right_hip_roll", "servo"],
+   ["right_hip_roll", "right_hip_pitch", "servo"],
+   ["right_hip_pitch", "right_knee", "servo"],
+   ["right_knee", "right_ankle", "servo"],
+   ["hub/J5", "neck_pitch", "servo"],
+   ["neck_pitch", "head_pitch", "servo"],
+   ["head_pitch", "head_yaw", "servo"],
+   ["head_yaw", "mouth", "servo"],
+   ["mouth", "head_roll", "servo"],
+   ["head_roll", "hat/J13", "servo"],
+   ["hat/J1", "speaker", "speaker"],
+   ["hat/J5", "tof/TOF", "qwiic"],
+   ["radxa/CSI", "camera/FFC", "ribbon"]
+  ],
+  "strands": {
+   "servo": ["ground", "power", "data"],
+   "plus": ["power"],
+   "minus": ["ground"],
+   "speaker": ["sound", "sound"],
+   "qwiic": ["ground", "three", "sense", "sense"],
+   "ribbon": ["picture"]
+  }
+ },
+ "faults": [
+  {
+   "t": "Everything is dark",
+   "go": ["battery", "switch", "fuse", "hub/CN1", "head_roll", "hat/J13", "hat/U9"]
+  },
+  {
+   "t": "The computer restarts when the motors pull",
+   "go": ["hub/CN1", "neck_pitch", "head_roll", "hat/J13", "hat/U9", "radxa/USB2"]
+  },
+  {
+   "t": "All servos are missing, the computer runs",
+   "go": ["hat/J13", "hat/D4", "hat/U7", "hub/J5"]
+  },
+  {
+   "t": "One leg, or the end of it, is missing",
+   "go": ["hub/J3", "hub/J4", "left_hip_yaw", "left_knee"]
+  },
+  {
+   "t": "Lost servo readings",
+   "go": ["hub/CN1", "hub/J4", "right_knee", "hat/J13"]
+  },
+  {
+   "t": "No balance sensor",
+   "go": ["hub/J2", "imu/J2", "imu/F1", "imu/U4", "imu/U2"]
+  },
+  {
+   "t": "No sound",
+   "go": ["hat/J1", "speaker", "hat/U2", "hat/U1"]
+  },
+  {
+   "t": "No distance picture",
+   "go": ["hat/J5", "tof/TOF"]
+  },
+  {
+   "t": "No camera picture",
+   "go": ["radxa/CSI", "camera/FFC"]
+  }
+ ],
+ "better": [
+  {
+   "t": "The head gets its power through the neck servos",
+   "what": "If the HAT's cable comes from a head servo, its battery power passes every neck plug and thin servo wire on the way. A separate pair of 20 to 22 AWG wires from the hub to the free plug J14 (pin 1 ground, pin 2 plus, signal left out) goes around them.",
+   "at": "hat/J14"
+  },
+  {
+   "t": "Nothing measures the battery",
+   "what": "All volts come from the servos. A current sensor such as an INA228 behind the fuse would show what the duck really uses, and how much is left.",
+   "at": "fuse"
+  },
+  {
+   "t": "Wrong letters on the hub",
+   "what": "On board V1.0A the printed G and S beside J4 are swapped. Mark it with a pen.",
+   "at": "hub/J4"
+  },
+  {
+   "t": "The distance sensor's plug pulls out",
+   "what": "A drop of hot glue, or a loop of the cable tied to the frame, holds it.",
+   "at": "hat/J5"
+  },
+  {
+   "t": "Keep the processor cool",
+   "what": "A small copper plate on the chip keeps it from slowing down. It must not touch the HAT.",
+   "at": "radxa/SoC"
+  }
+ ]
+}

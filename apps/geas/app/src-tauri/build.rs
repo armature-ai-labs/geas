@@ -1,6 +1,6 @@
 fn main() {
-    // The commit this build comes from, for Settings > About (GITHUB_SHA in CI, else git).
-    let commit = std::env::var("GITHUB_SHA").ok().or_else(|| {
+    // The commit this build comes from, for Settings > About (GITHUB_SHA in CI, GEAS_COMMIT from scripts/mac-app.sh, else git).
+    let commit = std::env::var("GITHUB_SHA").or_else(|_| std::env::var("GEAS_COMMIT")).ok().or_else(|| {
         std::process::Command::new("git").args(["rev-parse", "HEAD"]).output().ok()
             .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
     });
@@ -13,7 +13,8 @@ fn main() {
     println!("cargo:rustc-env=ARMATURE_BUILT={y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", t / 3600 % 24, t / 60 % 60, t % 60);
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
     println!("cargo:rerun-if-env-changed=ARMATURE_RELEASE_TAG"); // set by the Release workflow
-    println!("cargo:rerun-if-changed=../../.git/HEAD");
+    println!("cargo:rerun-if-env-changed=GEAS_VERSION"); // set by scripts/mac-app.sh
+    println!("cargo:rerun-if-env-changed=GEAS_COMMIT");
     // Declare the app's own commands so each window's capability can allow exactly the ones it needs.
     tauri_build::try_build(
         tauri_build::Attributes::new()

@@ -24,7 +24,7 @@ void main() {
   } else o = vec4(rgb, 1.0);
 }`;
 
-const mul = (a, b) => { // column-major 4 x 4
+export const mul = (a, b) => { // column-major 4 x 4
   const o = new Float32Array(16);
   for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
   return o;
@@ -34,14 +34,14 @@ const rigid = (p, q) => {
   return new Float32Array([1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y), 0, 2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x), 0,
     2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y), 0, p[0], p[1], p[2], 1]);
 };
-const sub = (a, b) => a.map((v, i) => v - b[i]);
-const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+export const sub = (a, b) => a.map((v, i) => v - b[i]);
+export const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const unit = (a) => { const l = Math.hypot(...a) || 1; return a.map((v) => v / l); };
-function camera(eye, at, aspect) {
+export const unit = (a) => { const l = Math.hypot(...a) || 1; return a.map((v) => v / l); };
+export function camera(eye, at, aspect, n = 0.02, r = 30) {
   const f = unit(sub(at, eye)), s = unit(cross(f, [0, 0, 1])), u = cross(s, f);
   const view = new Float32Array([s[0], u[0], -f[0], 0, s[1], u[1], -f[1], 0, s[2], u[2], -f[2], 0, -dot(s, eye), -dot(u, eye), dot(f, eye), 1]);
-  const k = 1 / Math.tan(0.35), n = 0.02, r = 30;
+  const k = 1 / Math.tan(0.35);
   return mul(new Float32Array([k / aspect, 0, 0, 0, 0, k, 0, 0, 0, 0, (r + n) / (n - r), -1, 0, 0, (2 * r * n) / (n - r), 0]), view);
 }
 

@@ -2,7 +2,7 @@
 //! How well a duck's own computer keeps up: step rate, late steps, heat and slow-downs over a few minutes.
 //!
 //! Reads the state the duck's Studio already sends to any open page (its /ws stream). It sends page heartbeats and
-//! nothing else: no command, no sign-in, no change on the duck. What the duck does not report is listed, not guessed.
+//! nothing else: no command, no change on the duck. What the duck does not report is listed, not guessed.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -237,18 +237,42 @@ pub fn report(samples: &[Sample], at: f64, minutes: f64) -> (Value, Verdict) {
     (r, v)
 }
 
-/// Whether this duck's Studio lets a page in without signing in. `Err` says why not.
-fn session(host: &str, port: u16) -> Result<(), String> {
-    let config = ureq::Agent::config_builder().timeout_global(Some(ANSWER)).http_status_as_error(false).max_redirects(0).proxy(None).build();
-    match ureq::Agent::new_with_config(config).get(format!("http://{host}:{port}/api/session")).call().map(|r| r.status().as_u16()) {
-        Ok(200) => Ok(()),
-        Ok(401) => Err("This duck's Studio has a password. Geas can only read ducks without one for now.".into()),
-        Ok(status) => Err(format!("The duck's Studio answered with an error ({status}).")),
-        Err(_) => Err(format!("Can't reach {host}.")),
+/// Why there is no connection to a duck's Studio.
+#[derive(Debug)]
+pub enum No {
+    /// It wants a password, or the sign-in ran out.
+    Password,
+    Other(String),
+}
+
+impl From<No> for String {
+    fn from(n: No) -> String {
+        match n {
+            No::Password => "This duck has a password. Sign in on its Control tab first.".into(),
+            No::Other(why) => why,
+        }
     }
 }
 
-type Stream = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+/// What the duck's Studio says about this visitor: its name, its version and the word that has to come with commands.
+fn session(host: &str, port: u16, cookie: Option<&str>) -> Result<Value, No> {
+    let config = ureq::Agent::config_builder().timeout_global(Some(ANSWER)).http_status_as_error(false).max_redirects(0).proxy(None).build();
+    let mut ask = ureq::Agent::new_with_config(config).get(format!("http://{host}:{port}/api/session"));
+    if let Some(c) = cookie {
+        ask = ask.header("Cookie", c);
+    }
+    match ask.call() {
+        Ok(mut r) => match r.status().as_u16() {
+            200 => Ok(r.body_mut().with_config().limit(1 << 16).read_to_string().ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()),
+            401 => Err(No::Password),
+            status => Err(No::Other(format!("The duck's Studio answered with an error ({status})."))),
+        },
+        Err(ureq::Error::Io(e)) if crate::ducks::blocked(&e) => Err(No::Other(format!("{}.", crate::ducks::BLOCKED))),
+        Err(_) => Err(No::Other(format!("Can't reach {host}."))),
+    }
+}
+
+pub type Stream = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// What a page sends to keep the stream going. It is all that Geas sends.
 fn heartbeat() -> Message {
@@ -256,23 +280,26 @@ fn heartbeat() -> Message {
 }
 
 /// Open the state stream of a duck's Studio, as its own page does.
-async fn connect(host: &str, port: u16) -> Result<Stream, String> {
-    let lost = || format!("Can't reach {host}.");
-    let h = host.to_string();
-    tokio::task::spawn_blocking(move || session(&h, port)).await.map_err(|_| lost())??;
+pub async fn connect(host: &str, port: u16, cookie: Option<String>) -> Result<(Stream, Value), No> {
+    let lost = || No::Other(format!("Can't reach {host}."));
+    let (h, c) = (host.to_string(), cookie.clone());
+    let who = tokio::task::spawn_blocking(move || session(&h, port, c.as_deref())).await.map_err(|_| lost())??;
 
     let mut ask = format!("ws://{host}:{port}/ws").into_client_request().map_err(|_| lost())?;
     // The duck's Studio only streams to its own pages.
     ask.headers_mut().insert("Origin", format!("http://{host}:{port}").parse().map_err(|_| lost())?);
+    if let Some(c) = cookie {
+        ask.headers_mut().insert("Cookie", c.parse().map_err(|_| lost())?);
+    }
     let limits = WebSocketConfig::default().max_message_size(Some(1 << 22));
     let connect = tokio_tungstenite::connect_async_with_config(ask, Some(limits), true);
     let (ws, _) = timeout(ANSWER, connect).await.map_err(|_| lost())?.map_err(|_| lost())?;
-    Ok(ws)
+    Ok((ws, who))
 }
 
 /// The duck's state, once. Just after it starts some numbers are still missing: wait a few seconds for them.
-pub async fn look(host: &str, port: u16) -> Result<Value, String> {
-    let (mut out, mut inp) = connect(host, port).await?.split();
+pub async fn look(host: &str, port: u16, cookie: Option<String>) -> Result<Value, String> {
+    let (mut out, mut inp) = connect(host, port, cookie).await?.0.split();
     let until = Instant::now() + ANSWER;
     let mut state = None;
     let _ = timeout(ANSWER, out.send(heartbeat())).await;
@@ -292,8 +319,8 @@ pub async fn look(host: &str, port: u16) -> Result<Value, String> {
 }
 
 /// Follow a duck's state for `length`. `Err` says why it stopped early.
-async fn read(host: &str, port: u16, length: Duration, keep: impl Fn(Sample)) -> Result<(), String> {
-    let (mut out, mut inp) = connect(host, port).await?.split();
+async fn read(host: &str, port: u16, cookie: Option<String>, length: Duration, keep: impl Fn(Sample)) -> Result<(), String> {
+    let (mut out, mut inp) = connect(host, port, cookie).await?.0.split();
 
     let start = Instant::now();
     let mut last: Option<Instant> = None;
@@ -425,6 +452,7 @@ pub fn start(s: &Service, duck: &Value, minutes: &Value) -> Result<(), String> {
     let run = Arc::new(Run { samples: Mutex::default(), t0: Instant::now(), at: now(), minutes, stop, over });
     running.insert(id.clone(), run.clone());
     drop(running);
+    let cookie = s.0.links.cookie(&id);
     let s = s.clone();
     tokio::spawn(async move {
         // Dropped last to first: off the list, then `stop` hears that it is over.
@@ -432,7 +460,7 @@ pub fn start(s: &Service, duck: &Value, minutes: &Value) -> Result<(), String> {
         let _listed = Listed(s.clone(), id.clone());
         let checks = &s.0.checks;
         let why = tokio::select! {
-            r = read(&host, checks.port, Duration::from_secs_f64(minutes * 60.0), |x| lock(&run.samples).push(x)) => r.err(),
+            r = read(&host, checks.port, cookie, Duration::from_secs_f64(minutes * 60.0), |x| lock(&run.samples).push(x)) => r.err(),
             _ = stopped.wait_for(|x| *x) => Some("Stopped before the end.".to_string()),
         };
         let (mut r, v) = report(&lock(&run.samples), run.at, minutes);

@@ -39,8 +39,8 @@ Geas opens the same data stream that the duck's Studio sends to any open page, r
 heartbeats and no commands. It shows whether the control program runs, how many of the 15 servos answer, the balance
 sensor and the battery. What the duck does not report is shown as unknown, never as fine.
 
-You check the rest by eye: stall protection, which way the neck leans, and the balance sensor's error. Then Geas opens
-the duck's own Studio, where the walk starts. Geas does not ship a walk for a real duck.
+You check the rest by eye: stall protection, which way the neck leans, and the balance sensor's error. Then the
+duck's own page in Geas is where the walk starts. Geas does not ship a walk for a real duck.
 
 ## Whose work this is
 

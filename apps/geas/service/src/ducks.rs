@@ -106,6 +106,7 @@ pub fn probe(host: &str, timeout: Duration) -> Value {
         Ok(_) => json!({ "ok": false, "why": format!("{host}:{PORT} answered, but not as Armature Studio") }),
         Err(ureq::Error::HostNotFound) => json!({ "ok": false, "why": format!("Can't find {host} on this network") }),
         Err(ureq::Error::Timeout(_)) => slow(host, timeout),
+        Err(ureq::Error::Io(e)) if blocked(&e) => json!({ "ok": false, "blocked": true, "why": BLOCKED }),
         // The system's own "no such name" arrives as a plain input and output error on some platforms.
         Err(ureq::Error::Io(e)) if e.to_string().contains("lookup address") => {
             json!({ "ok": false, "why": format!("Can't find {host} on this network") })
@@ -113,6 +114,14 @@ pub fn probe(host: &str, timeout: Duration) -> Value {
         Err(e) => json!({ "ok": false, "why": format!("No answer from {host}:{PORT} ({})", clip(&e.to_string(), 120)) }),
     }
 }
+
+/// macOS keeps an app off the local network until the person allows it, and then says "no route to host".
+pub fn blocked(e: &std::io::Error) -> bool {
+    cfg!(target_os = "macos") && e.raw_os_error() == Some(65)
+}
+
+pub const BLOCKED: &str = "macOS does not let Geas use your local network, or the duck has just left it. \
+    Open System Settings, Privacy & Security, Local Network, and turn on Geas";
 
 pub fn slow(host: &str, timeout: Duration) -> Value {
     json!({ "ok": false, "why": format!("{host} did not answer within {} s", timeout.as_secs_f64()) })

@@ -6,14 +6,17 @@ scripts/set-version.sh sets the crates and calls this for the app.
     python3 scripts/version.py check --tag v0.3.0   # also fail unless the tag matches (the Release workflow)
     python3 scripts/version.py set 0.3.0       # write 0.3.0 everywhere and date CHANGELOG's Unreleased section
     python3 scripts/version.py set 0.3.0-beta.1     # a pre-release
+    python3 scripts/version.py build           # the version of a build from this commit: 0.3.0, or 0.3.0-dev.64
     python3 scripts/version.py notes 0.3.0     # that version's CHANGELOG section (the release notes)
 
 Versions are semantic: MAJOR.MINOR.PATCH, with an optional -pre-release suffix (0.3.0-beta.1). A plain version is
-published as a normal release; one with a suffix as a pre-release.
+published as a normal release; one with a suffix as a pre-release. A build between releases is 0.3.0-dev.64: on the way
+to 0.3.0, 64 commits after the last release. Nobody writes that number down; it comes from git.
 """
 import datetime as dt
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -114,6 +117,29 @@ def set_version(v):
     check()
 
 
+def after(tag, commits):
+    """The version of a build `commits` after the release `tag`."""
+    m = SEMVER.match(tag.removeprefix("v"))
+    if not m:
+        raise SystemExit(f"{tag} is not a release tag")
+    if commits == 0:
+        return tag.removeprefix("v")
+    # After a pre-release (0.3.0-beta.1) the next version is still 0.3.0.
+    nxt = f"{m[1]}.{m[2]}.{m[3]}" if m[4] else f"{m[1]}.{int(m[2]) + 1}.0"
+    return f"{nxt}-dev.{commits}"
+
+
+def build_version():
+    def git(*a):
+        r = subprocess.run(["git", *a], cwd=ROOT, capture_output=True, text=True)
+        if r.returncode:
+            raise SystemExit(f"git {' '.join(a)}: {r.stderr.strip()}\nRun git fetch --tags first.")
+        return r.stdout.strip()
+
+    tag = git("describe", "--tags", "--abbrev=0", "--match", "v[0-9]*")
+    return after(tag, int(git("rev-list", "--count", f"{tag}..HEAD")))
+
+
 def main(argv):
     cmd = argv[0] if argv else "check"
     if cmd == "check":
@@ -121,6 +147,8 @@ def main(argv):
         check(tag)
     elif cmd == "set" and len(argv) == 2:
         set_version(argv[1].removeprefix("v"))
+    elif cmd == "build" and len(argv) == 1:
+        print(build_version())
     elif cmd == "notes" and len(argv) == 2:
         notes = section(argv[1].removeprefix("v"))
         if notes is None:

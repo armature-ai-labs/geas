@@ -33,6 +33,9 @@ jobs:
         run: cargo test --locked
       - name: Smoke test
         run: cargo run --locked -- --smoke-test
+      - name: The guard that runs on a duck
+        if: runner.os == 'Linux'
+        run: python3 tests/duck_guard_test.py
 
   core:
     name: app core (tests and parity with lerobot_3d)
@@ -63,6 +66,8 @@ jobs:
         with:
           node-version: "20"
       - run: for f in ui/*.js; do node --check --input-type=module < "$f" || exit 1; done
+      - name: The duck's board drawings name parts that exist
+        run: node scripts/check_boards.mjs
       - name: Versions agree everywhere
         run: python3 scripts/version.py check
 

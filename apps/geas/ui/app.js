@@ -1,9 +1,11 @@
 // Geas: one app to set up, teach, run and connect robots (built from Armature Studio). Preact + htm, no build step.
 // The page is served by the local service (service/, in Rust) on 127.0.0.1. In the desktop app the
-// Tauri shell adds window.__TAURI__: duck pages open in their own window, and each open duck can be stopped from here.
+// Tauri shell adds window.__TAURI__. A duck's screens are in duckctl.js; what they do not have yet opens in a window.
 import { html, render, useState, useEffect, useRef, useCallback } from './vendor/preact-htm.module.js';
 import { isGeasRoute, geasRoute, geasLeave } from './geas.js';
 import { Operate } from './operate.js';
+import { DuckControl, DuckGate, DuckStop, DuckWalks, useDuckLive } from './duckctl.js';
+import { DuckElectronics } from './electronics.js';
 import { BuildPage, buildState, useBuild } from './build.js';
 
 const tauri = window.__TAURI__?.core;
@@ -182,7 +184,7 @@ function Rail({ route, devices, about, update, arms, build }) {
     <a href="#/logs" aria-current=${cur('/logs')}>Logs & debug</a>
     <a href="#/settings" aria-current=${cur('/settings')}>Settings</a>
     <a class="ver" href="#/settings" title="About this version" aria-label=${`Version ${about?.version || ''}${update?.available ? `, ${update.latest.version} is available` : ''}`}>
-      <span>v${about?.version || '…'}${about && about.channel !== 'release' ? html` <small>${about.channel === 'development' ? 'dev' : 'pre'}</small>` : null}</span>
+      <span>v${about?.version || '…'}${about && about.channel !== 'release' && !about.version.includes('-') ? html` <small>${about.channel === 'development' ? 'dev' : 'pre'}</small>` : null}</span>
       ${update?.available ? html`<span class="upd">${update.latest.version} available</span>` : null}</a>
   </nav>`;
 }
@@ -363,7 +365,7 @@ function useDuckStatus(duck) {
     let stop = false;
     const tick = async () => {
       const r = await api(`/api/ducks/${duck.id}/status`);
-      if (!stop) { setSt(r.probe || { ok: false, why: r.error }); duck._ok = !!r.probe?.ok; }
+      if (!stop) { setSt({ ...(r.probe || { ok: false, why: r.error }), linked: r.linked }); duck._ok = !!r.probe?.ok; }
     };
     tick();
     const t = setInterval(tick, 10000);
@@ -392,11 +394,11 @@ function StopDuck({ duck, open }) {
 function DuckCard({ duck, open }) {
   const st = useDuckStatus(duck);
   return html`<article class="panel">
-    <div class="row"><div class="grow"><h2>${duck.nickname}</h2><div class="muted">microDuck · Studio runs on the duck</div></div>
+    <div class="row"><div class="grow"><h2>${duck.nickname}</h2><div class="muted">microDuck</div></div>
       <span class="chip ${st ? (st.ok ? 'ok' : 'bad') : ''}">${st ? (st.ok ? 'Answering' : 'Not answering') : 'Checking…'}</span></div>
-    <div class="row"><span class="chip">${duck.host}</span>${st?.version ? html`<span class="chip" title="The duck's Studio version">Studio ${st.version}</span>` : null}${open ? html`<span class="chip ok">Studio open</span>` : null}</div>
-    <div class="row"><span class="grow muted">${st && !st.ok ? st.why : 'Setup, calibration, chat and logs are in the duck\'s own Studio.'}</span>
-      <${StopDuck} duck=${duck} open=${open} /><a class="btn primary" href=${`#/duck/${duck.id}`}>Open</a></div>
+    <div class="row"><span class="chip">${duck.host}</span>${st?.version ? html`<span class="chip" title="The duck's Studio version">Studio ${st.version}</span>` : null}${open ? html`<span class="chip ok">Its own pages are open</span>` : null}</div>
+    <div class="row"><span class="grow muted">${st && !st.ok ? st.why : st?.linked ? 'Connected to Geas.' : ''}</span>
+      ${st?.linked ? html`<${DuckStop} duck=${duck} api=${api} />` : html`<${StopDuck} duck=${duck} open=${open} />`}<a class="btn primary" href=${`#/duck/${duck.id}`}>Open</a></div>
   </article>`;
 }
 
@@ -464,9 +466,9 @@ function DuckComputer({ duck }) {
     ${run ? html`<${CheckResult} r=${run} live=${true} />` : last?.summary ? html`<p class="muted small" style="margin:0">Checked ${new Date(last.at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</p><${CheckResult} r=${last} />` : null}`;
 }
 
-function DuckPage({ id, tab, devices, openIds, refreshOpen }) {
+function DuckPage({ id, tab, devices, openIds, refreshOpen, stopped }) {
   const duck = (devices?.ducks || []).find((d) => d.id === id);
-  const st = useDuckStatus(duck);
+  const link = useDuckLive(duck, api);
   const [name, setName] = useState('');
   const [msg, setMsg] = useState(null);
   const confirmRemove = useRef(false);
@@ -483,21 +485,32 @@ function DuckPage({ id, tab, devices, openIds, refreshOpen }) {
     await api(`/api/ducks/${duck.id}`, undefined, 'DELETE');
     location.hash = '#/';
   };
+  const { live } = link;
+  const on = live?.phase === 'on';
+  const at = tab || 'control';
+  const Tab = ({ id, name }) => html`<a href=${`#/duck/${duck.id}${id === 'control' ? '' : `/${id}`}`} aria-current=${at === id ? 'page' : undefined}>${name}</a>`;
+  const chip = on ? ['ok', 'Connected'] : live?.phase === 'password' ? ['warn', 'Needs its password'] : live?.phase === 'lost' ? ['bad', 'Not answering'] : ['', link.off ? 'Not connected' : 'Connecting…'];
   return html`<main>
     <div class="row"><div class="grow"><h1>${duck.nickname}</h1>
-      <p class="lede">microDuck at ${duck.host}${st?.version ? `, running Studio ${st.version}` : ''}. Its Studio runs on the duck: servos, IMU setup, gamepad, actions, models, logs and the chat. It works the same in a browser.</p></div>
-      <span class="chip ${st ? (st.ok ? 'ok' : 'bad') : ''}">${st ? (st.ok ? 'Answering' : 'Not answering') : 'Checking…'}</span></div>
-    ${st && !st.ok ? html`<div class="msg bad">${st.why}. Check the duck is on and on the same network, then try again.</div>` : null}
-    <nav class="tabs" aria-label=${duck.nickname}><a href=${`#/duck/${duck.id}`} aria-current=${tab ? undefined : 'page'}>Overview</a><a href=${`#/duck/${duck.id}/computer`} aria-current=${tab === 'computer' ? 'page' : undefined}>Computer</a></nav>
-    ${tab === 'computer' ? html`<${DuckComputer} key=${duck.id} duck=${duck} />` : html`<section class="panel"><h2>Open the duck's Studio</h2>
-      <p class="muted" style="margin:0">${inApp ? 'Opens in its own window, with the duck\'s own E-STOP in its top bar. While it is open, the E-STOP here works too.' : 'Opens in a new browser tab. Its E-STOP is in its top bar.'}</p>
-      <div class="row"><button type="button" class="btn primary" onClick=${async () => { await openDuck(duck); refreshOpen(); }} data-armature-id="duck.open">${openIds.includes(duck.id) ? 'Show' : 'Open'} ${duck.nickname}'s Studio</button>
-        <${StopDuck} duck=${duck} open=${openIds.includes(duck.id)} /></div></section>
-    <section class="panel"><h2>Nickname</h2>
-      <form class="row" onSubmit=${rename}><div class="field"><label for="nick">Shown everywhere in Studio</label>
-        <input id="nick" type="text" value=${name} maxlength="40" onInput=${(e) => setName(e.target.value)} /></div>
-        <button class="btn" type="submit">Save</button><button class="btn" type="button" onClick=${remove}>Remove</button></form>
-      ${msg ? html`<div class="msg ${msg.ok ? 'ok' : 'bad'}" role="status">${msg.t}</div>` : null}</section>`}
+      <p class="lede">microDuck at ${duck.host}</p></div>
+      <span class=${`chip ${chip[0]}`}>${chip[1]}</span>
+      ${live?.was_on ? html`<${DuckStop} duck=${duck} api=${api} big=${true} />` : null}</div>
+    <nav class="tabs" aria-label=${duck.nickname}><${Tab} id="control" name="Control" /><${Tab} id="walks" name="Walks" /><${Tab} id="electronics" name="Electronics" /><${Tab} id="computer" name="Computer" /><${Tab} id="settings" name="Settings" /></nav>
+    ${at === 'settings' ? html`
+      <section class="panel"><h2>Nickname</h2>
+        <form class="row" onSubmit=${rename}><div class="field"><label for="nick">Shown everywhere in Geas</label>
+          <input id="nick" type="text" value=${name} maxlength="40" onInput=${(e) => setName(e.target.value)} /></div>
+          <button class="btn" type="submit">Save</button><button class="btn" type="button" onClick=${remove}>Remove</button></form>
+        ${msg ? html`<div class="msg ${msg.ok ? 'ok' : 'bad'}" role="status">${msg.t}</div>` : null}</section>
+      ${link.off ? null : html`<section class="panel"><h2>Connection</h2><p class="muted" style="margin:0">Geas stays connected until you close it, so that E-STOP works from every screen.</p>
+        <div class="row"><button type="button" class="btn" onClick=${link.disconnect}>Disconnect</button></div></section>`}
+      <section class="panel"><h2>Not in Geas yet</h2>
+        <p class="muted" style="margin:0">Servo setup, the balance sensor, Wi-Fi, the gamepad, the chat and the duck's own logs are still on the duck's own pages. They move into Geas next, and then this goes away.</p>
+        <div class="row"><button type="button" class="btn" onClick=${async () => { await openDuck(duck); refreshOpen(); }} data-armature-id="duck.open">${openIds.includes(duck.id) ? 'Show' : 'Open'} the duck's own pages</button></div></section>`
+    : at === 'electronics' ? html`<${DuckElectronics} key=${duck.id} live=${live} />`
+    : at === 'computer' && on ? html`<${DuckComputer} key=${duck.id} duck=${duck} />`
+    : on ? (at === 'walks' ? html`<${DuckWalks} key=${duck.id} duck=${duck} live=${live} api=${api} />` : html`<${DuckControl} key=${duck.id} duck=${duck} live=${live} api=${api} stopped=${!!stopped} />`)
+    : html`<${DuckGate} duck=${duck} api=${api} link=${link} />`}
   </main>`;
 }
 
@@ -604,7 +617,7 @@ function Settings({ about, update, setUpdate, setAbout }) {
     <div><h1>Settings</h1></div>
     <${About} about=${about} update=${update} setUpdate=${setUpdate} setAbout=${setAbout} />
     <section class="panel"><h2>Safety</h2>
-      <p style="margin:0">Each device has its own stop on its card and page: E-STOP for a duck (while its Studio is open here), and Stop for an arm. A stopped SO-101 comes down slowly, then its torque goes off. Stop it again on the way down and the power is cut at once, so it drops.</p>
+      <p style="margin:0">Each device has its own stop on its card and page: E-STOP for a duck (once Geas is connected to it), and Stop for an arm. A stopped SO-101 comes down slowly, then its torque goes off. Stop it again on the way down and the power is cut at once, so it drops.</p>
       <p style="margin:0">To stop everything at once, press Esc (unless a dialog is open) or ⌘. (Ctrl+. on Windows and Linux). With two or more devices connected, a small Stop all also shows in the top bar. Stop all stays on until you reset it, and nothing can move while it is on. With nothing connected, there is nothing to stop.</p>
       <p style="margin:0" class="muted">Other computers on your network can watch Geas but never control it.</p></section>
   </main>`;
@@ -794,10 +807,10 @@ function App() {
   else if (route === '/models') page = html`<${ModelsPage} devices=${devices} estop=${estop} />`;
   else if (route === '/settings') page = html`<${Settings} about=${about} update=${update} setUpdate=${setUpdate} setAbout=${setAbout} />`;
   else if (route === '/operate') page = html`<${Operate} />`;
-  else if (route === '/build' || route.startsWith('/build/')) page = html`<${BuildPage} route=${route} build=${build} ducks=${devices?.ducks || []} api=${api} openDuck=${openDuck} refreshOpen=${refreshOpen} StopDuck=${StopDuck} openIds=${openIds} />`;
+  else if (route === '/build' || route.startsWith('/build/')) page = html`<${BuildPage} route=${route} build=${build} ducks=${devices?.ducks || []} api=${api} StopDuck=${StopDuck} openIds=${openIds} />`;
   else if (armId) page = html`<${ArmPage} id=${armId} arms=${arms} />`;
   else if (isGeasRoute(route)) page = html`<${GeasView} route=${route} />`;
-  else if (duckId) page = html`<${DuckPage} id=${duckId} tab=${duckTab} devices=${devices} openIds=${openIds} refreshOpen=${refreshOpen} />`;
+  else if (duckId) page = html`<${DuckPage} id=${duckId} tab=${duckTab} devices=${devices} openIds=${openIds} refreshOpen=${refreshOpen} stopped=${estop?.latched} />`;
   else page = html`<${Home} devices=${devices} openIds=${openIds} about=${about} update=${update} arms=${arms} />`;
   return html`<div class="shell"><${TopBar} crumb=${crumb} estop=${estop} live=${live} connected=${connected} /><${Latched} estop=${estop} />
     <div class="body"><${Rail} route=${route} devices=${devices} about=${about} update=${update} arms=${arms} build=${build.g} />${page}</div></div>`;
