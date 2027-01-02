@@ -1,0 +1,1965 @@
+{
+ "id": "microduck",
+ "title": "Build a duck",
+ "batteries": [
+  {
+   "id": "np-f550",
+   "name": "NP-F550",
+   "looks": "A flat black or grey block, like the battery of a video camera. No wires: it slides onto metal contacts.",
+   "size": "70.8 × 38.6 × 20.6 mm",
+   "checks": [
+    "The label says NP-F550. An NP-F970 is about three times as thick and does not fit.",
+    "The label says 7.2 V or 7.4 V.",
+    "It is not swollen, dented or wet."
+   ],
+   "path": "Battery, contact board, fuse, switch board, hub. The head gets its power through the servo chain."
+  },
+  {
+   "id": "18650",
+   "name": "2 × 18650 pack",
+   "looks": "Two round cells side by side in a wrap, with two thick wires, usually ending in a yellow XT30 plug.",
+   "size": "Each cell is about 18 mm across and 65 mm long",
+   "checks": [
+    "It has two cells, not one or three.",
+    "The label says 7.2 V or 7.4 V, 2S.",
+    "It is not swollen, dented or wet, and no wire is bare."
+   ],
+   "path": "Battery, rocker switch, fuse, XT30, HAT, hub. This is the wiring of Armature's own duck."
+  }
+ ],
+ "stages": [
+  {
+   "id": "servos",
+   "title": "Prepare the servos"
+  },
+  {
+   "id": "hips",
+   "title": "Neck, thighs and hips"
+  },
+  {
+   "id": "feet",
+   "title": "Feet and legs"
+  },
+  {
+   "id": "trunk",
+   "title": "Trunk wiring"
+  },
+  {
+   "id": "head",
+   "title": "Head"
+  },
+  {
+   "id": "join",
+   "title": "Join everything"
+  }
+ ],
+ "parts": [
+  {
+   "id": "servo",
+   "name": "Servo, Feetech HD-1910M",
+   "qty": 15,
+   "source": "kit",
+   "about": "IDs 10 to 14, 20 to 24 and 30 to 34",
+   "group": "Electronics"
+  },
+  {
+   "id": "radxa",
+   "name": "Radxa ZERO 3W with header",
+   "qty": 1,
+   "source": "kit",
+   "about": "The duck's computer. 2 GB is best, 1 GB works",
+   "group": "Electronics"
+  },
+  {
+   "id": "hat",
+   "name": "RPI Robot HAT",
+   "qty": 1,
+   "source": "kit",
+   "about": "Sits on top of the Radxa",
+   "group": "Electronics"
+  },
+  {
+   "id": "imu",
+   "name": "Balance sensor board, imu_to_dxl 1V0A",
+   "qty": 1,
+   "source": "kit",
+   "about": "ID 200, in the trunk",
+   "group": "Electronics"
+  },
+  {
+   "id": "hub",
+   "name": "Servo hub board, wire_hub 1V0A",
+   "qty": 1,
+   "source": "kit",
+   "about": "In the trunk",
+   "group": "Electronics"
+  },
+  {
+   "id": "contact",
+   "name": "Battery contact board, POGO_PIN 1V0A",
+   "qty": 1,
+   "source": "kit",
+   "about": "In the battery holder",
+   "group": "Electronics",
+   "battery": "np-f550"
+  },
+  {
+   "id": "battery-np",
+   "name": "Battery, NP-F550",
+   "qty": 1,
+   "source": "kit",
+   "about": "7.4 V, 70.8 × 38.6 × 20.6 mm",
+   "group": "Power",
+   "battery": "np-f550"
+  },
+  {
+   "id": "battery-li",
+   "name": "Battery, 2 × 18650 pack",
+   "qty": 1,
+   "source": "kit",
+   "about": "7.4 V, two cells in a row (2S1P)",
+   "group": "Power",
+   "battery": "18650"
+  },
+  {
+   "id": "charger",
+   "name": "Charger for your battery",
+   "qty": 1,
+   "source": "kit",
+   "about": "Made for the battery you have",
+   "group": "Power"
+  },
+  {
+   "id": "fuse",
+   "name": "Blade fuse, 5 A, mini, and spares",
+   "qty": 1,
+   "source": "kit",
+   "about": "With two crimp sockets. A fuse holder does not fit",
+   "group": "Power",
+   "battery": "np-f550"
+  },
+  {
+   "id": "fuse-li",
+   "name": "Blade fuse, 5 A, mini, and spares",
+   "qty": 1,
+   "source": "kit",
+   "about": "In an inline holder",
+   "group": "Power",
+   "battery": "18650"
+  },
+  {
+   "id": "switchboard",
+   "name": "Power switch board",
+   "qty": 1,
+   "source": "check",
+   "about": "4.5 to 40 V, 6 A or more, with reverse protection",
+   "group": "Power",
+   "battery": "np-f550"
+  },
+  {
+   "id": "slide",
+   "name": "Small slide switch, SS12D11",
+   "qty": 1,
+   "source": "check",
+   "about": "Only tells the switch board to turn on",
+   "group": "Power",
+   "battery": "np-f550"
+  },
+  {
+   "id": "rocker",
+   "name": "Rocker switch, KCD1-11",
+   "qty": 1,
+   "source": "check",
+   "about": "Carries the full current",
+   "group": "Power",
+   "battery": "18650"
+  },
+  {
+   "id": "xt30",
+   "name": "XT30 plug and socket",
+   "qty": 1,
+   "source": "check",
+   "about": "The main disconnect",
+   "group": "Power",
+   "battery": "18650"
+  },
+  {
+   "id": "camera",
+   "name": "Camera, IMX219, wide lens",
+   "qty": 1,
+   "source": "check",
+   "about": "In the face",
+   "group": "Electronics"
+  },
+  {
+   "id": "ribbon",
+   "name": "Camera ribbon, Pi Zero size",
+   "qty": 1,
+   "source": "check",
+   "about": "As short as will reach",
+   "group": "Electronics"
+  },
+  {
+   "id": "tof",
+   "name": "Distance sensor, VL53L5CX",
+   "qty": 1,
+   "source": "check",
+   "about": "3.3 V, in the face",
+   "group": "Electronics"
+  },
+  {
+   "id": "speaker-np",
+   "name": "Speaker, 8 Ω, 2 W",
+   "qty": 1,
+   "source": "check",
+   "about": "About 35 × 25 × 7 mm",
+   "group": "Electronics",
+   "battery": "np-f550"
+  },
+  {
+   "id": "speaker-li",
+   "name": "Speaker, 4 Ω, 3 W",
+   "qty": 1,
+   "source": "check",
+   "about": "In the head",
+   "group": "Electronics",
+   "battery": "18650"
+  },
+  {
+   "id": "fan",
+   "name": "Fan, 5 V, 25 × 25 × 5 mm",
+   "qty": 1,
+   "source": "optional",
+   "about": "Keeps the computer cool",
+   "group": "Electronics"
+  },
+  {
+   "id": "sd",
+   "name": "microSD card, 32 or 64 GB",
+   "qty": 1,
+   "source": "buy",
+   "about": "A1 or A2",
+   "group": "Electronics"
+  },
+  {
+   "id": "large-bearing",
+   "name": "Large bearing, 16 × 22 × 4 mm",
+   "qty": 11,
+   "source": "kit",
+   "about": "Hips, knees and head",
+   "group": "Bearings and screws"
+  },
+  {
+   "id": "small-bearing",
+   "name": "Small bearing, 10 × 15 × 3 mm",
+   "qty": 3,
+   "source": "kit",
+   "about": "Ankles and jaw",
+   "group": "Bearings and screws"
+  },
+  {
+   "id": "m2x8",
+   "name": "Screw, M2 × 8 self-tapping",
+   "qty": 38,
+   "source": "kit",
+   "about": "Servos to plates and brackets. Have spares: the shells need some too",
+   "group": "Bearings and screws"
+  },
+  {
+   "id": "m2x5m",
+   "name": "Screw, M2 × 5 machine",
+   "qty": 32,
+   "source": "kit",
+   "about": "Into the metal servo horns, with threadlocker",
+   "group": "Bearings and screws"
+  },
+  {
+   "id": "m2x6",
+   "name": "Screw, M2 × 6 self-tapping",
+   "qty": 6,
+   "source": "kit",
+   "about": "Hip roll plates and feet",
+   "group": "Bearings and screws"
+  },
+  {
+   "id": "m2x5",
+   "name": "Screw, M2 × 5 self-tapping",
+   "qty": 16,
+   "source": "kit",
+   "about": "Balance sensor, ankles, head bracket",
+   "group": "Bearings and screws"
+  },
+  {
+   "id": "m2x6j",
+   "name": "Screw, M2 × 6 for the jaw",
+   "qty": 4,
+   "source": "kit",
+   "about": "Jaw",
+   "group": "Bearings and screws"
+  },
+  {
+   "id": "standoff",
+   "name": "Brass standoff, M2, about 10 mm",
+   "qty": 1,
+   "source": "check",
+   "about": "Under the hub",
+   "group": "Bearings and screws"
+  },
+  {
+   "id": "horns",
+   "name": "Metal front horn for the HD-1910",
+   "qty": 9,
+   "source": "optional",
+   "about": "Hips, knees and jaw",
+   "group": "Bearings and screws"
+  },
+  {
+   "id": "trunk-plate",
+   "name": "Trunk base plate",
+   "qty": 1,
+   "source": "buy",
+   "about": "57.03 × 36.06 × 3.58 mm. Metal is best: it carries the load",
+   "group": "Plates"
+  },
+  {
+   "id": "roll-plate",
+   "name": "Hip roll plate",
+   "qty": 2,
+   "source": "buy",
+   "about": "23 × 40 × 3 mm. Metal is best: it carries the load",
+   "group": "Plates"
+  },
+  {
+   "id": "thigh-plate",
+   "name": "Thigh plate",
+   "qty": 2,
+   "source": "buy",
+   "about": "58.46 × 45.19 × 1 mm. Metal is best: it carries the load",
+   "group": "Plates"
+  },
+  {
+   "id": "neck-plate",
+   "name": "Neck plate",
+   "qty": 2,
+   "source": "buy",
+   "about": "14 × 20 × 3 mm. Metal is best: it carries the load",
+   "group": "Plates"
+  },
+  {
+   "id": "clip",
+   "name": "Contact board clip",
+   "qty": 1,
+   "source": "print",
+   "about": "PETG · 54.05 × 3.8 × 6.65 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "shell-l",
+   "name": "Trunk shell, left",
+   "qty": 1,
+   "source": "print",
+   "about": "PLA · 33.71 × 80.89 × 41.69 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "holder",
+   "name": "Battery holder",
+   "qty": 1,
+   "source": "print",
+   "about": "PETG · 54.5 × 17 × 83.49 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "shell-r",
+   "name": "Trunk shell, right, with switch slot",
+   "qty": 1,
+   "source": "print",
+   "about": "PLA · 31.76 × 80.9 × 41.69 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "yaw-bracket",
+   "name": "Hip yaw bracket",
+   "qty": 2,
+   "source": "print",
+   "about": "PETG · 23 × 25.8 × 20.5 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "hip-arm",
+   "name": "Hip arm",
+   "qty": 2,
+   "source": "print",
+   "about": "PETG · 32.45 × 34.5 × 19 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "cover-l",
+   "name": "Thigh cover, left",
+   "qty": 1,
+   "source": "print",
+   "about": "PLA · 28.4 × 60.74 × 49.11 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "cover-r",
+   "name": "Thigh cover, right",
+   "qty": 1,
+   "source": "print",
+   "about": "PLA · 28 × 47.66 × 61 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "shin",
+   "name": "Shin",
+   "qty": 2,
+   "source": "print",
+   "about": "PETG · 7.95 × 20 × 58 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "ankle-l",
+   "name": "Ankle, left",
+   "qty": 1,
+   "source": "print",
+   "about": "PLA · 36.52 × 39.5 × 25.49 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "ankle-r",
+   "name": "Ankle, right",
+   "qty": 1,
+   "source": "print",
+   "about": "PLA · 36.52 × 39.5 × 25.49 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "foot-l",
+   "name": "Foot, left",
+   "qty": 1,
+   "source": "print",
+   "about": "PLA · 40.09 × 54 × 16.91 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "foot-r",
+   "name": "Foot, right",
+   "qty": 1,
+   "source": "print",
+   "about": "PLA · 40.09 × 54 × 16.91 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "sole-l",
+   "name": "Soft sole, left",
+   "qty": 1,
+   "source": "print",
+   "about": "TPU 95A · 41.1 × 54 × 12.91 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "sole-r",
+   "name": "Soft sole, right",
+   "qty": 1,
+   "source": "print",
+   "about": "TPU 95A · 41.1 × 54 × 12.91 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "neck-bracket",
+   "name": "Neck pitch bracket",
+   "qty": 1,
+   "source": "print",
+   "about": "PETG · 18 × 35 × 27.7 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "turn",
+   "name": "Head yaw and roll bracket",
+   "qty": 1,
+   "source": "print",
+   "about": "PETG · 34 × 35.9 × 22.47 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "head-bottom",
+   "name": "Head shell, bottom",
+   "qty": 1,
+   "source": "print",
+   "about": "PLA · 91.76 × 116.75 × 20.14 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "head-top",
+   "name": "Head shell, top",
+   "qty": 1,
+   "source": "print",
+   "about": "PLA · 91.76 × 122.69 × 46.34 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "face",
+   "name": "Face plate",
+   "qty": 1,
+   "source": "print",
+   "about": "PETG · 87.65 × 12.5 × 44.63 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "jaw-pad",
+   "name": "Soft jaw pad",
+   "qty": 1,
+   "source": "print",
+   "about": "TPU 95A · 87.67 × 32.23 × 8.44 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "jaw",
+   "name": "Jaw",
+   "qty": 1,
+   "source": "print",
+   "about": "PLA · 91.42 × 68.71 × 29.45 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "frame",
+   "name": "Head servo frame",
+   "qty": 1,
+   "source": "print",
+   "about": "PETG · 73.5 × 54.2 × 18.8 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "eye",
+   "name": "Eye ring",
+   "qty": 1,
+   "source": "print",
+   "about": "PLA · 30 × 9.5 × 30 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "lip",
+   "name": "Soft upper lip",
+   "qty": 1,
+   "source": "print",
+   "about": "TPU 95A · 87.82 × 32.56 × 3.28 mm",
+   "group": "Printed"
+  },
+  {
+   "id": "threadlocker",
+   "name": "Threadlocker, medium strength",
+   "qty": 1,
+   "source": "check",
+   "about": "Such as Loctite 243",
+   "group": "Cables and tools"
+  },
+  {
+   "id": "cables",
+   "name": "3-wire servo cables, 2.0 mm",
+   "qty": 1,
+   "source": "check",
+   "about": "Enough to link every servo in its chain",
+   "group": "Cables and tools"
+  },
+  {
+   "id": "imu-cable",
+   "name": "3-wire cable, 1.2 mm ACH",
+   "qty": 1,
+   "source": "check",
+   "about": "Hub to balance sensor",
+   "group": "Cables and tools"
+  },
+  {
+   "id": "wire18",
+   "name": "Silicone wire, 18 AWG, red and black",
+   "qty": 1,
+   "source": "check",
+   "about": "Battery, fuse, switch",
+   "group": "Cables and tools"
+  },
+  {
+   "id": "shrink",
+   "name": "Heat-shrink tube and polyimide tape",
+   "qty": 1,
+   "source": "check",
+   "about": "For every bare joint",
+   "group": "Cables and tools"
+  },
+  {
+   "id": "urt",
+   "name": "Feetech URT-2 board and its cable",
+   "qty": 1,
+   "source": "check",
+   "about": "Sets the servo IDs from your computer",
+   "group": "Cables and tools"
+  },
+  {
+   "id": "meter",
+   "name": "Multimeter",
+   "qty": 1,
+   "source": "tool",
+   "about": "You cannot do the wiring safely without one",
+   "group": "Cables and tools"
+  },
+  {
+   "id": "iron",
+   "name": "Soldering iron and wire crimper",
+   "qty": 1,
+   "source": "tool",
+   "about": "Or ask us at the lab",
+   "group": "Cables and tools"
+  },
+  {
+   "id": "drivers",
+   "name": "Small Phillips and hex drivers, tweezers",
+   "qty": 1,
+   "source": "tool",
+   "about": "",
+   "group": "Cables and tools"
+  },
+  {
+   "id": "pad",
+   "name": "Bluetooth gamepad",
+   "qty": 1,
+   "source": "optional",
+   "about": "To steer the duck",
+   "group": "Cables and tools"
+  },
+  {
+   "id": "rubber",
+   "name": "Anti-slip rubber sheet, 10 × 27 cm",
+   "qty": 1,
+   "source": "optional",
+   "about": "For under the soles",
+   "group": "Cables and tools"
+  },
+  {
+   "id": "wire26",
+   "name": "Thin wire, 26 to 28 AWG",
+   "qty": 1,
+   "source": "check",
+   "about": "Three wires for the slide switch",
+   "group": "Cables and tools",
+   "battery": "np-f550"
+  },
+  {
+   "id": "hub-cable",
+   "name": "Hub cable, HAT to hub",
+   "qty": 1,
+   "source": "check",
+   "about": "3 wires, straight through: same order at both ends",
+   "group": "Cables and tools",
+   "battery": "18650"
+  }
+ ],
+ "steps": [
+  {
+   "n": 1,
+   "stage": "servos",
+   "title": "Give every servo its ID",
+   "do": [
+    "Connect one servo at a time to the URT-2 board and open Feetech's FD software.",
+    "Set the ID: right leg 10 to 14, left leg 20 to 24, neck and head 30 to 34.",
+    "Switch on over-current and over-voltage protection. Both come switched off.",
+    "Save, read the settings back, and move the servo to its centre.",
+    "Write the ID on the servo."
+   ],
+   "lay": [
+    "15 servos",
+    "URT-2 board and cable",
+    "Labels or a marker"
+   ],
+   "video": [
+    "video11"
+   ],
+   "warn": "Do this before you screw anything on. A servo that is not centred can swing a leg the wrong way the first time it gets power."
+  },
+  {
+   "n": 2,
+   "stage": "servos",
+   "title": "Take the rear horn off 13 servos",
+   "do": [
+    "Put servos 30 and 31 aside: they keep both horns, for the neck.",
+    "On the other 13, undo the silver screw and pull the rear horn off.",
+    "Leave the front horn on. It has the black screw."
+   ],
+   "lay": [
+    "Servos 10 to 14, 20 to 24, 32 to 34"
+   ],
+   "video": [
+    "video1"
+   ],
+   "manual": "1"
+  },
+  {
+   "n": 3,
+   "stage": "servos",
+   "title": "Swap in metal front horns (optional)",
+   "do": [
+    "Do this for the eight hip and knee servos and the jaw servo.",
+    "Take the plastic front horn off and fit the metal one.",
+    "Use the black screw again, with threadlocker.",
+    "The ankle servos and the other two head servos keep their plastic horns."
+   ],
+   "lay": [
+    "9 metal horns",
+    "Threadlocker"
+   ],
+   "video": [
+    "video1"
+   ],
+   "manual": "2",
+   "note": "Skip this step if you have no metal horns: just press Done."
+  },
+  {
+   "n": 4,
+   "stage": "hips",
+   "title": "Join the two neck servos",
+   "do": [
+    "Lay servos 30 and 31 end to end, horns on the same sides.",
+    "Bridge them with the two neck plates and screw the plates on."
+   ],
+   "screws": [
+    {
+     "size": "M2 × 8 self-tapping",
+     "qty": 4
+    }
+   ],
+   "lay": [
+    "Servos 30 and 31",
+    "2 neck plates"
+   ],
+   "fits": [
+    30,
+    31
+   ],
+   "show": [
+    "s30",
+    "s31",
+    "neck-plates"
+   ],
+   "video": [
+    "video5"
+   ],
+   "manual": "3",
+   "note": "The plates have 8 holes. The original manual uses 4 screws."
+  },
+  {
+   "n": 5,
+   "stage": "hips",
+   "title": "Screw the thigh servos to their plates",
+   "do": [
+    "Lay the two thigh plates down as mirror images and label them left and right.",
+    "Put the hip pitch servo and the knee servo on the outer side of each plate: 12 and 13 right, 22 and 23 left.",
+    "Screw all four servos on."
+   ],
+   "screws": [
+    {
+     "size": "M2 × 8 self-tapping",
+     "qty": 8
+    }
+   ],
+   "lay": [
+    "Servos 12, 13, 22, 23",
+    "2 thigh plates"
+   ],
+   "fits": [
+    12,
+    13,
+    22,
+    23
+   ],
+   "show": [
+    "s12",
+    "s13",
+    "s22",
+    "s23",
+    "thigh-plates"
+   ],
+   "video": [
+    "video3"
+   ],
+   "manual": "4"
+  },
+  {
+   "n": 6,
+   "stage": "hips",
+   "title": "Screw the hip yaw servos down",
+   "do": [
+    "Set servos 10 and 20 on the trunk base plate, horns through the two large holes.",
+    "Fix them with two screws. The other corners get theirs later."
+   ],
+   "screws": [
+    {
+     "size": "M2 × 8 self-tapping",
+     "qty": 2
+    }
+   ],
+   "lay": [
+    "Servos 10 and 20",
+    "Trunk base plate"
+   ],
+   "fits": [
+    10,
+    20
+   ],
+   "show": [
+    "s10",
+    "s20",
+    "trunk-plate"
+   ],
+   "video": [
+    "video3"
+   ],
+   "manual": "4"
+  },
+  {
+   "n": 7,
+   "stage": "hips",
+   "title": "Screw the hip roll servos on",
+   "do": [
+    "Put servo 11 behind one hip roll plate and servo 21 behind the other, horn through the large hole.",
+    "Screw only the two lower corners of each plate. The two top holes are for step 12."
+   ],
+   "screws": [
+    {
+     "size": "M2 × 8 self-tapping",
+     "qty": 4
+    }
+   ],
+   "lay": [
+    "Servos 11 and 21",
+    "2 hip roll plates"
+   ],
+   "fits": [
+    11,
+    21
+   ],
+   "show": [
+    "s11",
+    "s21",
+    "roll-plates"
+   ],
+   "video": [
+    "video4"
+   ],
+   "manual": "5"
+  },
+  {
+   "n": 8,
+   "stage": "hips",
+   "title": "Bolt the shins to the knees",
+   "do": [
+    "Press a large bearing over the horn of each knee servo.",
+    "Put threadlocker on the screws and keep it off the plastic.",
+    "Bolt each shin to its horn, through the bearing, with 4 screws.",
+    "Turn each knee by hand. Nothing should rub."
+   ],
+   "screws": [
+    {
+     "size": "M2 × 5 machine",
+     "qty": 8
+    }
+   ],
+   "bearings": [
+    {
+     "size": "Large bearing, 16 × 22 × 4 mm",
+     "qty": 2
+    }
+   ],
+   "lay": [
+    "2 shins. Keep left and right apart",
+    "Threadlocker"
+   ],
+   "show": [
+    "shins",
+    "b13",
+    "b23",
+    "s13",
+    "s23"
+   ],
+   "video": [
+    "video2"
+   ],
+   "manual": "6"
+  },
+  {
+   "n": 9,
+   "stage": "hips",
+   "title": "Screw the ankle servos to the shins",
+   "do": [
+    "Take the two servos with plastic horns, 14 for the right leg and 24 for the left.",
+    "Turn the horn outward, away from the shin, and screw each servo on."
+   ],
+   "screws": [
+    {
+     "size": "M2 × 8 self-tapping",
+     "qty": 4
+    }
+   ],
+   "lay": [
+    "Servos 14 and 24"
+   ],
+   "fits": [
+    14,
+    24
+   ],
+   "show": [
+    "s14",
+    "s24",
+    "shins"
+   ],
+   "video": [
+    "video2"
+   ],
+   "manual": "6"
+  },
+  {
+   "n": 10,
+   "stage": "hips",
+   "title": "Bolt the hip arms to the thighs",
+   "do": [
+    "Press a large bearing over the horn of each hip pitch servo.",
+    "Bolt the curved hip arm to the horn with 4 screws and threadlocker.",
+    "Its free end points to where the front of the hip will be."
+   ],
+   "screws": [
+    {
+     "size": "M2 × 5 machine",
+     "qty": 8
+    }
+   ],
+   "bearings": [
+    {
+     "size": "Large bearing, 16 × 22 × 4 mm",
+     "qty": 2
+    }
+   ],
+   "lay": [
+    "2 hip arms",
+    "Threadlocker"
+   ],
+   "show": [
+    "hip-arms",
+    "b12",
+    "b22",
+    "s12",
+    "s22"
+   ],
+   "video": [
+    "video3"
+   ],
+   "manual": "7"
+  },
+  {
+   "n": 11,
+   "stage": "hips",
+   "title": "Bolt the yaw brackets under the trunk",
+   "do": [
+    "Turn the trunk base plate over.",
+    "Press a large bearing over the horn of each hip yaw servo.",
+    "Bolt a yaw bracket to each horn with 4 screws and threadlocker."
+   ],
+   "screws": [
+    {
+     "size": "M2 × 5 machine",
+     "qty": 8
+    }
+   ],
+   "bearings": [
+    {
+     "size": "Large bearing, 16 × 22 × 4 mm",
+     "qty": 2
+    }
+   ],
+   "lay": [
+    "2 hip yaw brackets",
+    "Threadlocker"
+   ],
+   "show": [
+    "yaw-brackets",
+    "b10",
+    "b20",
+    "s10",
+    "s20",
+    "trunk-plate"
+   ],
+   "video": [
+    "video3"
+   ],
+   "manual": "8"
+  },
+  {
+   "n": 12,
+   "stage": "hips",
+   "title": "Fit the hip roll servos",
+   "do": [
+    "Slide each hip roll servo into its yaw bracket from the front.",
+    "Fix the plate to the front of the bracket with the M2 × 6 screws.",
+    "Fix the back of the bracket to the servo with the M2 × 8 screws."
+   ],
+   "screws": [
+    {
+     "size": "M2 × 6 self-tapping",
+     "qty": 4
+    },
+    {
+     "size": "M2 × 8 self-tapping",
+     "qty": 4
+    }
+   ],
+   "show": [
+    "s11",
+    "s21",
+    "roll-plates",
+    "yaw-brackets"
+   ],
+   "video": [
+    "video4"
+   ],
+   "manual": "9",
+   "warn": "The two screw lengths look alike. Lay them out in two piles."
+  },
+  {
+   "n": 13,
+   "stage": "hips",
+   "title": "Fix the balance sensor to the battery holder",
+   "do": [
+    "Plug the sensor's cable in first. You can't reach the socket later.",
+    "Hold the board with the chips facing forward and the white socket up.",
+    "Screw it down flat and tight."
+   ],
+   "screws": [
+    {
+     "size": "M2 × 5 self-tapping",
+     "qty": 4
+    }
+   ],
+   "lay": [
+    "Balance sensor board and its cable",
+    "Battery holder"
+   ],
+   "show": [
+    "imu",
+    "holder"
+   ],
+   "video": [
+    "video4"
+   ],
+   "manual": "10",
+   "warn": "The duck balances by this board. If it can move, the duck can't stand."
+  },
+  {
+   "n": 14,
+   "stage": "hips",
+   "title": "Screw the battery holder on",
+   "do": [
+    "Bolt the holder to the back of the two hip yaw servos.",
+    "Look from the side: the sensor's cable must come out without being pinched."
+   ],
+   "screws": [
+    {
+     "size": "M2 × 8 self-tapping",
+     "qty": 4
+    }
+   ],
+   "show": [
+    "holder",
+    "imu",
+    "s10",
+    "s20"
+   ],
+   "video": [
+    "video4"
+   ],
+   "manual": "10",
+   "by_battery": {
+    "18650": {
+     "note": "This printed holder is shaped for the NP-F550. Our guides do not show yet how the 18650 pack is held, so ask us before you fix it in place."
+    }
+   }
+  },
+  {
+   "n": 15,
+   "stage": "feet",
+   "title": "Lay out the feet",
+   "do": [
+    "Sort the feet, soles, ankles and legs into a left pile and a right pile.",
+    "Put one small bearing with each ankle. Go by the size: 10 × 15 × 3 mm."
+   ],
+   "lay": [
+    "2 feet, 2 soles, 2 ankles",
+    "2 small bearings"
+   ],
+   "show": [
+    "ankles",
+    "feet",
+    "soles"
+   ],
+   "video": [
+    "video2"
+   ],
+   "manual": "11"
+  },
+  {
+   "n": 16,
+   "stage": "feet",
+   "title": "Fit the ankles",
+   "do": [
+    "Slip each ankle over its ankle servo.",
+    "Press the small bearing in on the inner side.",
+    "Screw the outer side to the servo horn, 4 screws on each leg."
+   ],
+   "screws": [
+    {
+     "size": "M2 × 5 self-tapping",
+     "qty": 8
+    }
+   ],
+   "bearings": [
+    {
+     "size": "Small bearing, 10 × 15 × 3 mm",
+     "qty": 2
+    }
+   ],
+   "show": [
+    "ankles",
+    "s14",
+    "s24"
+   ],
+   "video": [
+    "video2"
+   ],
+   "manual": "12"
+  },
+  {
+   "n": 17,
+   "stage": "feet",
+   "title": "Fit the feet and soles",
+   "do": [
+    "Fix each foot to its ankle with one screw.",
+    "Stretch the soft sole over the foot."
+   ],
+   "screws": [
+    {
+     "size": "M2 × 6 self-tapping",
+     "qty": 2
+    }
+   ],
+   "show": [
+    "feet",
+    "soles",
+    "ankles"
+   ],
+   "video": [
+    "video2"
+   ],
+   "manual": "12"
+  },
+  {
+   "n": 18,
+   "stage": "feet",
+   "title": "Bolt both legs to the hips",
+   "do": [
+    "Press a large bearing over the horn of each hip roll servo, at the front.",
+    "Bolt the hip arm to the horn with 4 screws and threadlocker.",
+    "Check: both knees bend backward and both feet point forward."
+   ],
+   "screws": [
+    {
+     "size": "M2 × 5 machine",
+     "qty": 8
+    }
+   ],
+   "bearings": [
+    {
+     "size": "Large bearing, 16 × 22 × 4 mm",
+     "qty": 2
+    }
+   ],
+   "lay": [
+    "Threadlocker"
+   ],
+   "show": [
+    "b11",
+    "b21",
+    "hip-arms",
+    "s11",
+    "s21",
+    "thigh-plates",
+    "shins",
+    "feet"
+   ],
+   "video": [
+    "video7"
+   ],
+   "manual": "13"
+  },
+  {
+   "n": 19,
+   "stage": "trunk",
+   "title": "Find plus, then fit the boards",
+   "do": [
+    "Put the contact board in the holder and slide the battery in.",
+    "Read the two solder pads with the meter. Don't let the probes touch each other.",
+    "Mark the plus pad, then take the battery out.",
+    "Hold the contact board with its clip.",
+    "Solder the wires to the switch board, wrap it in heat-shrink or polyimide tape, and stand it between the two hip yaw servos.",
+    "Fit the hub above it, on the standoff."
+   ],
+   "lay": [
+    "Contact board and clip",
+    "Switch board",
+    "Hub and standoff",
+    "Multimeter"
+   ],
+   "show": [
+    "contact",
+    "switchboard",
+    "hub",
+    "holder"
+   ],
+   "video": [
+    "video7",
+    "video10"
+   ],
+   "missing": true,
+   "warn": "Contact boards differ: the same pad is plus on one version and minus on another. Measure yours.",
+   "wired": true,
+   "by_battery": {
+    "18650": {
+     "do": [
+      "With the battery connected to nothing else, read its two contacts with the meter. Don't let the probes touch each other.",
+      "Mark which one is plus, then take the battery away.",
+      "Fit the hub in the trunk, on the standoff.",
+      "Find a place for the rocker switch where you can reach it."
+     ],
+     "lay": [
+      "Hub and standoff",
+      "Rocker switch",
+      "Multimeter"
+     ],
+     "show": [
+      "hub",
+      "switchboard"
+     ],
+     "video": null,
+     "warn": "Never let the two battery wires touch each other, or a tool that bridges them.",
+     "note": "The slot in the printed right shell is made for a small slide switch. Check that your rocker switch fits before you solder."
+    }
+   }
+  },
+  {
+   "n": 20,
+   "stage": "trunk",
+   "title": "Wire the battery, fuse and switch",
+   "do": [
+    "Battery out of the duck.",
+    "Red: contact board plus, to the 5 A fuse, to VIN on the switch board. Then VOUT to the hub's plus pad.",
+    "Black: contact board minus to the hub's minus pad, with a branch to GND on the switch board.",
+    "Keep the fuse close to the contact board.",
+    "Put heat-shrink on every bare joint."
+   ],
+   "lay": [
+    "18 AWG wire, red and black",
+    "5 A fuse and crimp sockets",
+    "Heat-shrink"
+   ],
+   "show": [
+    "contact",
+    "fuse",
+    "switchboard",
+    "hub"
+   ],
+   "video": [
+    "video10"
+   ],
+   "missing": true,
+   "warn": "If the fuse blows, find out why. Never fit a bigger one.",
+   "note": "The fuse and the switch board are our change to the original wiring, and we have not tried this version on a duck yet.",
+   "needs": [
+    19
+   ],
+   "wired": true,
+   "by_battery": {
+    "18650": {
+     "do": [
+      "Keep the battery away: it is joined in the next step, after a check.",
+      "Red: a wire for battery plus, to the rocker switch, to the 5 A fuse, to plus on the XT30 plug.",
+      "Black: a wire for battery minus, straight to minus on the XT30 plug.",
+      "Make the other half: red and black wires on the XT30 socket, left bare at the far end for the HAT.",
+      "Put heat-shrink on every bare joint. Leave the two XT30 halves apart."
+     ],
+     "lay": [
+      "18 AWG wire, red and black",
+      "5 A fuse and inline holder",
+      "Rocker switch",
+      "XT30 plug and socket",
+      "Heat-shrink"
+     ],
+     "show": [
+      "rocker",
+      "fuse",
+      "xt30"
+     ],
+     "video": null,
+     "link": "wiring",
+     "warn": "If the fuse blows, find out why. Never fit a bigger one. If your pack already ends in an XT30 plug, ask us before you change it: never cut both battery wires at once, because that shorts the pack.",
+     "note": "This is the wiring of Armature's own duck. Here the power goes to the HAT first, and from the HAT to the hub."
+    }
+   }
+  },
+  {
+   "n": 21,
+   "stage": "trunk",
+   "title": "Test the power before you go on",
+   "do": [
+    "Connect only the battery parts and the hub: no servo, no sensor, no HAT.",
+    "Do the three checks below, in order."
+   ],
+   "lay": [
+    "Multimeter"
+   ],
+   "show": [
+    "contact",
+    "fuse",
+    "switchboard",
+    "hub"
+   ],
+   "missing": true,
+   "warn": "A reversed wire here can damage everything that comes after it.",
+   "needs": [
+    20
+   ],
+   "wired": true,
+   "checks": [
+    {
+     "id": "short",
+     "kind": "short",
+     "title": "Battery out. Look for a short",
+     "text": "Set the meter to ohms and put it across the hub's plus and minus pads. It may start low and climb. It must not stay near zero."
+    },
+    {
+     "id": "volts",
+     "kind": "volts",
+     "title": "Battery in, switch on. Read the voltage",
+     "text": "Use the small switch on the switch board itself: the slide switch comes later. Set the meter to volts. Red probe on the hub's plus pad, black on minus.",
+     "low": 7.0,
+     "high": 8.5,
+     "label": "7 to 8.4 V"
+    },
+    {
+     "id": "out",
+     "kind": "tick",
+     "title": "Switch off and take the battery out",
+     "text": "The battery is out of the duck"
+    }
+   ],
+   "by_battery": {
+    "18650": {
+     "do": [
+      "Leave the two XT30 halves apart, so nothing else gets power.",
+      "Do check 1 before the battery is joined.",
+      "Switch off. Join the battery wires one at a time, minus first, and insulate each one before you touch the other.",
+      "Do checks 2 and 3."
+     ],
+     "show": [
+      "rocker",
+      "fuse",
+      "xt30"
+     ],
+     "checks": [
+      {
+       "id": "short",
+       "kind": "short",
+       "title": "Battery not joined yet, switch on. Look for a short",
+       "text": "Set the meter to ohms and put it across plus and minus of the XT30 plug. It may start low and climb. It must not stay near zero."
+      },
+      {
+       "id": "volts",
+       "kind": "volts",
+       "title": "Battery joined, switch on. Read the voltage",
+       "text": "Set the meter to volts. Red probe on the XT30's plus, black on minus.",
+       "low": 7.0,
+       "high": 8.5,
+       "label": "7 to 8.4 V"
+      },
+      {
+       "id": "out",
+       "kind": "tick",
+       "title": "Switch off again",
+       "text": "The switch is off and the two XT30 halves are apart"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "n": 22,
+   "stage": "trunk",
+   "title": "Wire the legs and the balance sensor",
+   "do": [
+    "Battery out of the duck.",
+    "Right leg: hub, then 10, 11, 12, 13, 14, one cable between each pair.",
+    "Left leg: hub, then 20, 21, 22, 23, 24.",
+    "Balance sensor: its own cable to the hub.",
+    "Before you plug a cable in, check all three wires with the meter: power to power, ground to ground, data to data."
+   ],
+   "lay": [
+    "3-wire cables",
+    "Sensor cable",
+    "Multimeter"
+   ],
+   "show": [
+    "hub",
+    "imu",
+    "s10",
+    "s11",
+    "s12",
+    "s13",
+    "s14",
+    "s20",
+    "s21",
+    "s22",
+    "s23",
+    "s24"
+   ],
+   "video": [
+    "video10"
+   ],
+   "missing": true,
+   "warn": "A cable that fits can still be reversed. The two socket sizes are numbered in opposite orders, and a reversed cable puts ground on the data line.",
+   "needs": [
+    21
+   ],
+   "wired": true,
+   "by_battery": {
+    "18650": {
+     "do": [
+      "Switch off, XT30 halves apart.",
+      "Left leg: hub socket J3, then 20, 21, 22, 23, 24, one cable between each pair.",
+      "Right leg: hub socket J4, then 10, 11, 12, 13, 14.",
+      "Balance sensor: hub socket J2, with its own cable.",
+      "Before you plug a cable in, check all three wires with the meter: power to power, ground to ground, data to data."
+     ],
+     "link": "wiring"
+    }
+   },
+   "pins": true
+  },
+  {
+   "n": 23,
+   "stage": "head",
+   "title": "Build the turning unit",
+   "do": [
+    "Press the two large bearings onto the round ends of the bracket.",
+    "Screw the bracket to the horn of servo 33 with the M2 × 5 screws.",
+    "Fit servo 32 into the bracket, horn down, with the M2 × 8 screws."
+   ],
+   "screws": [
+    {
+     "size": "M2 × 5 self-tapping",
+     "qty": 4
+    },
+    {
+     "size": "M2 × 8 self-tapping",
+     "qty": 4
+    }
+   ],
+   "bearings": [
+    {
+     "size": "Large bearing, 16 × 22 × 4 mm",
+     "qty": 2
+    }
+   ],
+   "lay": [
+    "Servos 32 and 33",
+    "Head yaw and roll bracket"
+   ],
+   "fits": [
+    32,
+    33
+   ],
+   "show": [
+    "turn",
+    "s32",
+    "s33"
+   ],
+   "video": [
+    "video6"
+   ],
+   "manual": "14"
+  },
+  {
+   "n": 24,
+   "stage": "head",
+   "title": "Set the servos in the bottom shell",
+   "do": [
+    "Link servos 34, 32 and 33 with their cables first.",
+    "Lay the turning unit and jaw servo 34 in the shell.",
+    "Put the frame over them and screw it down."
+   ],
+   "screws": [
+    {
+     "size": "M2 × 8 self-tapping",
+     "qty": 4
+    }
+   ],
+   "lay": [
+    "Servo 34",
+    "Head shell, bottom",
+    "Head servo frame"
+   ],
+   "fits": [
+    34
+   ],
+   "show": [
+    "s34",
+    "frame",
+    "head-bottom",
+    "s32",
+    "s33"
+   ],
+   "video": [
+    "video6"
+   ],
+   "manual": "15"
+  },
+  {
+   "n": 25,
+   "stage": "head",
+   "title": "Fit the jaw",
+   "do": [
+    "Press the small bearing into the jaw's right arm.",
+    "Spread the arms over the head and hang the bearing side first.",
+    "Screw the left arm to servo 34.",
+    "Push on the soft jaw pad and the soft upper lip."
+   ],
+   "screws": [
+    {
+     "size": "M2 × 6 for the jaw",
+     "qty": 4
+    }
+   ],
+   "bearings": [
+    {
+     "size": "Small bearing, 10 × 15 × 3 mm",
+     "qty": 1
+    }
+   ],
+   "lay": [
+    "Jaw, jaw pad, upper lip"
+   ],
+   "show": [
+    "jaw",
+    "lip",
+    "s34"
+   ],
+   "video": [
+    "video6"
+   ],
+   "manual": "16",
+   "warn": "The jaw can pinch. Keep your fingers clear whenever the duck has power."
+  },
+  {
+   "n": 26,
+   "stage": "head",
+   "title": "Bolt the neck bracket to the head",
+   "do": [
+    "Press the last large bearing over the round end of the bracket.",
+    "Bolt the bracket to the horn of servo 32, from below."
+   ],
+   "bearings": [
+    {
+     "size": "Large bearing, 16 × 22 × 4 mm",
+     "qty": 1
+    }
+   ],
+   "lay": [
+    "Neck pitch bracket",
+    "M2 screws"
+   ],
+   "show": [
+    "neck-bracket",
+    "s32"
+   ],
+   "video": [
+    "video7"
+   ],
+   "missing": true,
+   "note": "The bracket has 4 holes for M2 screws. The manual does not say how many it uses."
+  },
+  {
+   "n": 27,
+   "stage": "head",
+   "title": "Fit the camera and distance sensor",
+   "do": [
+    "Put both behind the face plate: the camera at the round hole, the sensor at the oval one.",
+    "Fit the eye ring on the front."
+   ],
+   "lay": [
+    "Camera",
+    "Distance sensor",
+    "Face plate",
+    "Eye ring"
+   ],
+   "show": [
+    "face",
+    "camera",
+    "tof",
+    "eye"
+   ],
+   "video": [
+    "video9"
+   ],
+   "manual": "17"
+  },
+  {
+   "n": 28,
+   "stage": "head",
+   "title": "Stack the computer and the HAT",
+   "do": [
+    "Battery out of the duck.",
+    "Plug the camera ribbon into the Radxa.",
+    "Set the Radxa on the posts of the face plate.",
+    "Push the HAT onto its 40 pins, straight down.",
+    "Fan, if you have one: red to pin 2, black to pin 6. Skip pin 4."
+   ],
+   "lay": [
+    "Radxa",
+    "RPI Robot HAT",
+    "Camera ribbon",
+    "Fan"
+   ],
+   "show": [
+    "radxa",
+    "hat",
+    "fan",
+    "face"
+   ],
+   "video": [
+    "video9"
+   ],
+   "manual": "18",
+   "by_battery": {
+    "18650": {
+     "do": [
+      "Switch off, XT30 halves apart.",
+      "Plug the camera ribbon into the Radxa.",
+      "Set the Radxa on the posts of the face plate.",
+      "Push the HAT onto its 40 pins, straight down.",
+      "Fan, if you have one: red to pin 2, black to pin 6. Skip pin 4."
+     ]
+    }
+   }
+  },
+  {
+   "n": 29,
+   "stage": "head",
+   "title": "Plug the wires into the HAT",
+   "do": [
+    "Battery out of the duck.",
+    "Distance sensor to socket J5: 1 GND, 2 3.3 V, 3 SDA, 4 SCL. Go by the names printed on your sensor, not by wire colours.",
+    "Speaker to the green J1 terminal.",
+    "The free cable of servo 33 to J14. It carries data, and it powers the head."
+   ],
+   "show": [
+    "hat",
+    "tof",
+    "speaker",
+    "s33"
+   ],
+   "video": [
+    "video9"
+   ],
+   "manual": "17 and 19",
+   "warn": "Check the cable from servo 33 with the meter before you plug it in. A servo and the HAT number their pins in opposite orders.",
+   "needs": [
+    21
+   ],
+   "wired": true,
+   "by_battery": {
+    "18650": {
+     "do": [
+      "Switch off, XT30 halves apart.",
+      "Distance sensor to socket J5: 1 GND, 2 3.3 V, 3 SDA, 4 SCL. Go by the names printed on your sensor, not by wire colours.",
+      "Speaker to the HAT's speaker output.",
+      "The bare red and black wires of the XT30 socket to the HAT's power terminals, plus to plus.",
+      "Leave the free end of servo 33 unplugged. In this wiring the HAT gets its power from the XT30.",
+      "Now do the three checks below, with only the HAT and the Radxa connected."
+     ],
+     "show": [
+      "hat",
+      "tof",
+      "speaker",
+      "xt30"
+     ],
+     "link": "wiring",
+     "warn": "Plus and minus swapped at these terminals can destroy the HAT and the Radxa. Measure before you join the XT30 halves.",
+     "checks": [
+      {
+       "id": "short",
+       "kind": "short",
+       "title": "XT30 still apart. Look for a short",
+       "text": "Set the meter to ohms and put it across plus and minus of the XT30 socket on the HAT's wires. It may start low and climb. It must not stay near zero."
+      },
+      {
+       "id": "five",
+       "kind": "volts",
+       "title": "Join the XT30, switch on. Read the 5 volts",
+       "text": "Set the meter to volts. Red probe on the HAT's pin 2, black on pin 6.",
+       "low": 4.9,
+       "high": 5.2,
+       "label": "about 5 V"
+      },
+      {
+       "id": "out",
+       "kind": "tick",
+       "title": "Switch off and pull the XT30 apart",
+       "text": "The switch is off and the two XT30 halves are apart"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "n": 30,
+   "stage": "head",
+   "title": "Set the face and speaker in the head",
+   "do": [
+    "Stand the face plate in the front of the bottom shell.",
+    "Rest the speaker over servo 33.",
+    "Look from the side: nothing should press on the boards."
+   ],
+   "show": [
+    "face",
+    "speaker",
+    "head-bottom",
+    "radxa",
+    "hat"
+   ],
+   "video": [
+    "video9"
+   ],
+   "manual": "19"
+  },
+  {
+   "n": 31,
+   "stage": "join",
+   "title": "Join the neck to the head",
+   "do": [
+    "Slide the top of servo 31 between the arms of the neck bracket.",
+    "Screw both of its horns on.",
+    "Plug the cable from servo 31 into jaw servo 34. Leave slack so the neck can nod."
+   ],
+   "lay": [
+    "M2 screws"
+   ],
+   "show": [
+    "s31",
+    "s30",
+    "neck-bracket",
+    "s34"
+   ],
+   "video": [
+    "video7"
+   ],
+   "missing": true,
+   "needs": [
+    21
+   ],
+   "wired": true
+  },
+  {
+   "n": 32,
+   "stage": "join",
+   "title": "Close the trunk around the neck",
+   "do": [
+    "Battery out of the duck.",
+    "Solder three thin wires to the slide switch. Fit it in the right shell and check that its lever moves.",
+    "Solder the other ends to the three control holes of the switch board, as its maker shows. Set the board's own switch to off.",
+    "Set servo 30 between the ears of the two shells and plug in the cable from the hub.",
+    "Do the check below, then close the shells and screw the ears to the horns of servo 30."
+   ],
+   "lay": [
+    "Slide switch",
+    "Thin wire",
+    "Trunk shells, left and right",
+    "M2 screws"
+   ],
+   "show": [
+    "shells",
+    "s30",
+    "hub",
+    "slide"
+   ],
+   "video": [
+    "video8"
+   ],
+   "missing": true,
+   "needs": [
+    21,
+    22
+   ],
+   "wired": true,
+   "checks": [
+    {
+     "id": "short",
+     "kind": "short",
+     "title": "Battery out. Look for a short again",
+     "text": "Everything is connected now. Put the meter, set to ohms, across the hub's plus and minus pads. It may start low and climb. It must not stay near zero."
+    }
+   ],
+   "by_battery": {
+    "18650": {
+     "do": [
+      "Switch off, XT30 halves apart.",
+      "Set servo 30 between the ears of the two shells and plug its cable into hub socket J5.",
+      "Run the 3-wire hub cable from HAT socket J13 or J14 to hub socket J1. Check it with the meter first: here both ends have the same order, 1 to 1, 2 to 2, 3 to 3.",
+      "Lead the XT30 and the rocker switch out where you can reach them.",
+      "Do the check below, then close the shells and screw the ears to the horns of servo 30."
+     ],
+     "lay": [
+      "Hub cable",
+      "Trunk shells, left and right",
+      "M2 screws"
+     ],
+     "show": [
+      "shells",
+      "s30",
+      "hub",
+      "rocker"
+     ],
+     "link": "wiring",
+     "needs": [
+      21,
+      22,
+      29
+     ],
+     "warn": "Don't use an ordinary servo cable between the HAT and the hub's servo sockets, or between the HAT and a servo: it is reversed. On our duck that shut down the HAT and the Radxa.",
+     "checks": [
+      {
+       "id": "short",
+       "kind": "short",
+       "title": "XT30 apart. Look for a short again",
+       "text": "Everything is connected now. Put the meter, set to ohms, across the hub's plus and minus pads. It may start low and climb. It must not stay near zero."
+      }
+     ]
+    }
+   }
+  },
+  {
+   "n": 33,
+   "stage": "join",
+   "title": "Fit the thigh covers",
+   "do": [
+    "Slip the covers over the outside of the hip pitch and knee servos, left and right.",
+    "Each has 2 screw holes."
+   ],
+   "lay": [
+    "Thigh covers, left and right",
+    "M2 screws"
+   ],
+   "show": [
+    "covers",
+    "s12",
+    "s13",
+    "s22",
+    "s23"
+   ],
+   "video": [
+    "video8"
+   ],
+   "missing": true
+  },
+  {
+   "n": 34,
+   "stage": "join",
+   "title": "Close the head",
+   "do": [
+    "Tuck the wires away from the servos.",
+    "Lower the top shell onto the head.",
+    "Turn the head by hand and check that no wire is pinched."
+   ],
+   "lay": [
+    "Head shell, top"
+   ],
+   "show": [
+    "head-top",
+    "head-bottom"
+   ],
+   "video": [
+    "video9"
+   ],
+   "missing": true
+  },
+  {
+   "n": 35,
+   "stage": "join",
+   "title": "Switch it on for the first time",
+   "do": [
+    "Move every joint by hand first.",
+    "Use a battery that is charged, but not fresh off the charger.",
+    "Switch off. Hold the duck off the table, fingers away from the knees, hips and jaw, and slide the battery onto its contacts.",
+    "Switch on and wait 10 seconds.",
+    "Switch off and take the battery out. Do that every time you put the duck away."
+   ],
+   "show": [
+    "all"
+   ],
+   "missing": true,
+   "warn": "If anything smells, smokes or gets hot, pull the battery out. That is the surest way to cut the power.",
+   "needs": [
+    21,
+    22,
+    29,
+    32
+   ],
+   "wired": true,
+   "by_battery": {
+    "18650": {
+     "do": [
+      "Move every joint by hand first.",
+      "Use a battery that is charged, but not fresh off the charger.",
+      "Switch off. Hold the duck off the table, fingers away from the knees, hips and jaw, and join the XT30.",
+      "Switch on and wait 10 seconds.",
+      "Switch off and pull the XT30 apart. Do that every time you put the duck away."
+     ],
+     "warn": "If anything smells, smokes or gets hot, pull the XT30 apart. That is the surest way to cut the power."
+    }
+   }
+  }
+ ],
+ "links": {
+  "cad": "https://github.com/fanhao375/microduck-replica-cad",
+  "replica": "https://github.com/fanhao375/microduck-replica",
+  "pollen": "https://pollen-robotics.com/microduck/",
+  "playlist": "https://space.bilibili.com/312747174/lists/9279084?type=season",
+  "guide": "https://github.com/armature-ai-labs/try-microduck/blob/main/docs/parts-and-assembly.md",
+  "wiring": "https://github.com/armature-ai-labs/try-microduck/blob/main/docs/HARDWARE_WIRING_GUIDE.md",
+  "sdcard": "https://github.com/armature-ai-labs/try-microduck/blob/main/GETTING_STARTED.md#3-flashing-the-os-disk-image",
+  "walking": "https://github.com/armature-ai-labs/try-microduck/blob/main/docs/from-built-to-walking.md",
+  "licence": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "video1": "https://www.bilibili.com/video/BV1RoHX68EFV/",
+  "video2": "https://www.bilibili.com/video/BV1Xppb6tECr/",
+  "video3": "https://www.bilibili.com/video/BV1ycpb6yEwB/",
+  "video4": "https://www.bilibili.com/video/BV1Kwpg6wE9G/",
+  "video5": "https://www.bilibili.com/video/BV1EEpg6nEkD/",
+  "video6": "https://www.bilibili.com/video/BV1aKpE6hEzj/",
+  "video7": "https://www.bilibili.com/video/BV1qpCyz7E2p/",
+  "video8": "https://www.bilibili.com/video/BV167CyzDEyK/",
+  "video9": "https://www.bilibili.com/video/BV13BkSzUEjB/",
+  "video10": "https://www.bilibili.com/video/BV1YZWg62Eq8/",
+  "video11": "https://www.bilibili.com/video/BV1Eih46HE8C/",
+  "video12": "https://www.bilibili.com/video/BV1hHxe6jE16/"
+ },
+ "credit": {
+  "text": "The parts and the order of the steps come from the original build manual, CAD and videos by 机械行者Robo (Mechanical Walker Robo), for fanhao375's microduck-replica. Their manual and 3D model are CC BY-NC-SA 4.0: free to learn from, not for commercial use. They are not part of Geas. Microduck is a robot by Pollen Robotics. Geas is not affiliated with any of them."
+ },
+ "before": [
+  "Keep the battery out unless a step tells you to put it in.",
+  "Charge it outside the duck, on a surface that does not burn, and stay with it.",
+  "Keep fingers clear of the knees, hips and jaw, and keep children away. The joints can pinch hard and can move without warning.",
+  "Tighten screws a little at a time, in a cross pattern. Self-tapping screws strip plastic easily."
+ ]
+}

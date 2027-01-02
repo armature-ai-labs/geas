@@ -242,3 +242,19 @@ fn who_may_start_one_and_for_how_long() {
     assert_eq!(t.call("GET", "/api/ducks/nope/computer", Value::Null).0, 404);
     assert_eq!(t.call("POST", "/api/ducks/nope/computer/check", json!({})).0, 404);
 }
+
+/// A look before the first walk: the same stream, the same heartbeats, and no more.
+#[test]
+fn a_look_sends_only_heartbeats_and_says_what_is_missing() {
+    let d = duck("200 OK", false);
+    let t = with_duck(d.port);
+    let r = t.get("/api/ducks/d1/ready");
+    let lines = r["ready"]["lines"].as_array().unwrap();
+    assert_eq!((&r["ready"]["ok"], lines.len()), (&json!(false), 4), "{r}");
+    assert!(lines[1..].iter().all(|l| l["level"] == "unknown"), "nothing is guessed: {r}");
+    assert!(d.heard.lock().unwrap().iter().all(|m| m.contains(r#""t":"hb""#)));
+    assert_eq!(t.call("GET", "/api/ducks/nobody/ready", Value::Null).0, 404);
+    let t = with_duck(1);
+    let (code, r) = t.call("GET", "/api/ducks/d1/ready", Value::Null);
+    assert_eq!((code, r["error"].as_str().unwrap()), (502, "Can't reach 127.0.0.1."));
+}

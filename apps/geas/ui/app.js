@@ -4,6 +4,7 @@
 import { html, render, useState, useEffect, useRef, useCallback } from './vendor/preact-htm.module.js';
 import { isGeasRoute, geasRoute, geasLeave } from './geas.js';
 import { Operate } from './operate.js';
+import { BuildPage, buildState, useBuild } from './build.js';
 
 const tauri = window.__TAURI__?.core;
 const inApp = !!tauri;
@@ -152,7 +153,7 @@ function Latched({ estop }) {
   </div>`;
 }
 
-function Rail({ route, devices, about, update, arms }) {
+function Rail({ route, devices, about, update, arms, build }) {
   const cur = (p) => (route === p ? 'page' : undefined);
   const ducks = devices?.ducks || [];
   return html`<nav class="rail" aria-label="Main">
@@ -166,7 +167,9 @@ function Rail({ route, devices, about, update, arms }) {
     ${arms.arms.map((a) => html`<a href=${`#/arm/${encodeURIComponent(a.id)}`} aria-current=${cur(`/arm/${encodeURIComponent(a.id)}`)}>
       <span class="dot ${a.connected ? 'ok' : 'bad'}"></span>
       <span class="two"><span>${a.nickname}</span><small>${roleName(a.role)}${a.sim ? ' · simulated' : ''}</small></span></a>`)}
-    <a class="add" href="#/add" aria-current=${cur('/add')}>+ Add hardware</a>
+    ${buildState(build) ? html`<div class="grp">Building</div><a href="#/build" aria-current=${route === '/build' || route.startsWith('/build/') ? 'page' : undefined}>
+      <span class="dot ${build.next ? 'busy' : 'ok'}"></span><span class="two"><span>My duck</span><small>${buildState(build)}</small></span></a>` : null}
+    <a class="add" href="#/add" aria-current=${cur('/add')}>+ Add or build</a>
     <div class="h">Teach</div>
     <a href="#/new" aria-current=${cur('/new')}>Train</a>
     <a href="#/runs" aria-current=${route === '/runs' || route.startsWith('/run/') ? 'page' : undefined}>Runs</a>
@@ -343,7 +346,7 @@ function Home({ devices, openIds, about, update, arms }) {
     </div>
     ${ducks.length === 0 && arms.arms.length === 0 ? html`<section class="panel"><h2>Nothing added yet</h2>
       <p class="muted" style="margin:0">Start with Add hardware. Geas finds it, checks it, and walks you through setup. Nothing moves until you press a button that says so.</p>
-      <div><a class="btn primary" href="#/add">Add hardware</a></div></section>` : null}
+      <div class="row"><a class="btn primary" href="#/add">Add hardware</a><a class="btn" href="#/build">Build a duck</a></div></section>` : null}
     <div class="grid">
       ${ducks.map((d) => html`<${DuckCard} duck=${d} open=${openIds.includes(d.id)} />`)}
       ${arms.arms.map((a) => html`<${ArmCard} arm=${a} />`)}
@@ -517,6 +520,7 @@ function AddHardware({ catalog }) {
   };
   return html`<main>
     <div><h1>Add hardware</h1><p class="lede">Pick what you have. Geas finds it and checks it before anything else. Nothing moves until you press a button that says so.</p></div>
+    <section class="panel"><div class="row"><div class="grow"><h2>Still in parts?</h2><p class="muted" style="margin:0">Build a microDuck step by step: battery check, parts list, 35 steps, wiring, power test and the check before its first walk.</p></div><a class="btn" href="#/build">Build a duck</a></div></section>
     <section class="panel"><h2>What is it?</h2>
       <div class="tiles">${kinds.map((k) => html`<button type="button" class="tile" aria-pressed=${pick === k.id ? 'true' : 'false'}
         disabled=${!k.ready} onClick=${() => setPick(k.id)}><span class="two"><b>${k.name}</b><small>${k.detail}</small>
@@ -746,6 +750,7 @@ function App() {
   const [live, setLive] = useState(true);
   const [openIds, refreshOpen] = useOpenDucks();
   const arms = useArms();
+  const build = useBuild(api);
   // Open duck windows, devices with a live driver in the service, and connected SO-101 arms.
   const connected = openIds.length + (estop?.devices || 0) + arms.arms.filter((a) => a.connected).length;
   const connectedRef = useRef(0);
@@ -762,6 +767,7 @@ function App() {
     if (m.type === 'down') setLive(false);
     if (m.type === 'estop') setEstop(m.estop);
     if (m.type === 'devices') loadDevices();
+    if (m.type === 'build') build.load();
     if (m.type === 'update') setUpdate(m.update);
   });
   useEffect(() => {
@@ -780,7 +786,7 @@ function App() {
   const duck = duckId && (devices?.ducks || []).find((d) => d.id === duckId);
   const crumb = route === '/' ? 'Home' : route === '/add' ? 'Add hardware' : route === '/logs' ? 'Logs & debug' : route === '/models' ? 'Models'
     : route === '/settings' ? 'Settings' : route === '/new' ? 'Train' : route === '/runs' || route.startsWith('/run/') ? 'Runs'
-    : route === '/operate' ? 'Operate' : route === '/serve' ? 'Serve' : route.startsWith('/deploy') ? 'Deploy to the duck' : route === '/setup' ? 'Geas workspace'
+    : route === '/operate' ? 'Operate' : route === '/serve' ? 'Serve' : route.startsWith('/deploy') ? 'Deploy to the duck' : route === '/setup' ? 'Geas workspace' : route === '/build' || route.startsWith('/build/') ? 'Build a duck'
     : duck ? `microDuck › ${duck.nickname}` : arm ? `SO-101 › ${arm.nickname}` : '';
   let page;
   if (route === '/add') page = html`<${AddHardware} catalog=${catalog} />`;
@@ -788,12 +794,13 @@ function App() {
   else if (route === '/models') page = html`<${ModelsPage} devices=${devices} estop=${estop} />`;
   else if (route === '/settings') page = html`<${Settings} about=${about} update=${update} setUpdate=${setUpdate} setAbout=${setAbout} />`;
   else if (route === '/operate') page = html`<${Operate} />`;
+  else if (route === '/build' || route.startsWith('/build/')) page = html`<${BuildPage} route=${route} build=${build} ducks=${devices?.ducks || []} api=${api} openDuck=${openDuck} refreshOpen=${refreshOpen} StopDuck=${StopDuck} openIds=${openIds} />`;
   else if (armId) page = html`<${ArmPage} id=${armId} arms=${arms} />`;
   else if (isGeasRoute(route)) page = html`<${GeasView} route=${route} />`;
   else if (duckId) page = html`<${DuckPage} id=${duckId} tab=${duckTab} devices=${devices} openIds=${openIds} refreshOpen=${refreshOpen} />`;
   else page = html`<${Home} devices=${devices} openIds=${openIds} about=${about} update=${update} arms=${arms} />`;
   return html`<div class="shell"><${TopBar} crumb=${crumb} estop=${estop} live=${live} connected=${connected} /><${Latched} estop=${estop} />
-    <div class="body"><${Rail} route=${route} devices=${devices} about=${about} update=${update} arms=${arms} />${page}</div></div>`;
+    <div class="body"><${Rail} route=${route} devices=${devices} about=${about} update=${update} arms=${arms} build=${build.g} />${page}</div></div>`;
 }
 
 render(html`<${App} />`, document.getElementById('app'));

@@ -45,8 +45,8 @@ function camera(eye, at, aspect) {
   return mul(new Float32Array([k / aspect, 0, 0, 0, 0, k, 0, 0, 0, 0, (r + n) / (n - r), -1, 0, 0, (2 * r * n) / (n - r), 0]), view);
 }
 
-/** Returns { pose(event), clear(), close() }, or null where there is no WebGL 2. */
-export function duckView(canvas, look) {
+/** Returns { pose(event), close() }, or null where there is no WebGL 2. `from`: where to look from at first. */
+export function duckView(canvas, look, from = {}) {
   const gl = canvas.getContext('webgl2', { antialias: true });
   if (!gl) return null;
   const prog = gl.createProgram();
@@ -74,7 +74,8 @@ export function duckView(canvas, look) {
   const path = shape(new Float32Array(3), null);
   const ONE = rigid([0, 0, 0], [1, 0, 0, 0]);
   let prev = null, next = null, came = 0, trail = [], at = null, frame = 0;
-  let around = -2.3, above = 0.42, away = 0.95;
+  let { around = -2.3, above = 0.42, away = 0.95 } = from;
+  const height = from.at ?? 0.12;
 
   const draw = (t) => {
     frame = requestAnimationFrame(draw);
@@ -88,7 +89,7 @@ export function duckView(canvas, look) {
       return rigid(now.slice(b * 7, b * 7 + 3), q.map((v) => v / l));
     };
     const duck = now.slice(7, 10);
-    at = at ? at.map((v, i) => v + ([duck[0], duck[1], 0.12][i] - v) * 0.08) : [duck[0], duck[1], 0.12];
+    at = at ? at.map((v, i) => v + ([duck[0], duck[1], height][i] - v) * 0.08) : [duck[0], duck[1], height];
     const eye = [at[0] + away * Math.cos(above) * Math.cos(around), at[1] + away * Math.cos(above) * Math.sin(around), at[2] + away * Math.sin(above)];
     gl.viewport(0, 0, wide, high);
     gl.clearColor(0.047, 0.047, 0.043, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
