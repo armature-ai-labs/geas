@@ -13,6 +13,7 @@ class Duck:
     def __init__(self, folder):
         self.torque, self.policy_on, self.homed, self.lean, self.hip = False, False, False, 0.0, 0.0
         self.legs, self.warm, self.volts, self.lose, self.frozen, self.mute = 5.0, {}, 8.1, 0, False, False
+        self.push, self.kick = {}, 0.0
         self.asked, self.reads, self.failed, self.n, self.refuse = [], 1000, 0, 0, None
         self.model = os.path.join(folder, "model")
         os.makedirs(self.model)
@@ -50,7 +51,7 @@ class Duck:
             self.n += 1
         e = 1e-4 * (self.n % 7)
         q = [math.radians(self.legs) if n.endswith(("hip_pitch", "knee", "ankle")) else e for n in NAMES]
-        q[0] = math.radians(self.hip) + e
+        q[0] = math.radians(self.hip + self.kick * math.sin(time.time() * 2 * math.pi * 3)) + e
         a = math.radians(self.lean)
         return {"joints": q, "targets": q, "policy": "walk" if self.policy_on else "held", "safety": {"gravity": [math.sin(a), e, -math.cos(a)], "limp": not self.torque}}
 
@@ -74,7 +75,7 @@ class Duck:
             return {"result": {"phase": "control", "policy_enabled": self.policy_on, "homed": self.homed, "action_scale": 1.0,
                                "loaded_models": {"walk": {"path": self.model + "/policy.onnx", "sha256": self.sha + "0" * 52, "task": self.task}},
                                "device_communication": {"total_reads": self.reads, "incomplete_timeout_reads": self.failed, "by_id": {"14": {"timeout": self.failed, "missing": 0}}},
-                               "native": {"torque_state_confirmed": self.torque, "joints": [{"id": i, "name": n, "temperature_c": self.warm.get(n, 30)} for i, n in enumerate(NAMES)]}}}
+                               "native": {"torque_state_confirmed": self.torque, "joints": [{"id": i, "name": n, "temperature_c": self.warm.get(n, 30), "load_raw": self.push.get(n, 0), "volts": 8.0, "current_raw": 4} for i, n in enumerate(NAMES)]}}}
         if m == "robot.health":
             return {"result": {"battery": {"percent": 90, "volts": self.volts}}}
         return {"result": {"sitting": False}}
@@ -149,58 +150,69 @@ class Guarded(unittest.TestCase):
         self.until(lambda: self.state["phase"] == "standing", what="standing")
         self.duck.asked.clear()
 
-    def move(self, kind="balance", limit=2.0):
+    def move(self, kind="balance"):
         self.until(lambda: self.state["no"][kind] is None, 8, "ready to " + kind)
-        r = self.ask(do="arm", kind=kind, limit=limit)
+        r = self.ask(do="arm", kind=kind)
         self.assertTrue(r["ok"], r)
         self.duck.answer("robot.enable", {"on": True})
         self.until(lambda: self.state["phase"] == kind, what=kind)
         self.duck.asked.clear()
 
     def eased(self, why):
-        self.until(lambda: self.duck.did("robot.init"), what="a gentle stop")
+        self.until(lambda: self.duck.did("robot.init"), what="easing")
         self.assertEqual([x[0] for x in self.duck.asked], ["robot.enable", "robot.init"])
         self.assertTrue(self.duck.torque)
         self.until(lambda: any(why in x.get("text", "") for x in self.said), what=why)
 
-    def dropped(self, why):
-        self.until(lambda: self.duck.did("robot.relax"), what="motors off")
+    def dropped(self, why, long=6.0):
+        self.until(lambda: self.duck.did("robot.relax"), long, "motors off")
         self.assertFalse(self.duck.torque)
         self.until(lambda: any(why in x.get("text", "") for x in self.said), what=why)
         self.until(lambda: self.state["phase"] == "off", what="off")
 
-    def test_time_is_up(self):
-        self.stand()
-        self.move(limit=1.0)
-        t = time.time()
-        self.eased("Done")
-        self.assertLess(abs(time.time() - t - 1.0), 0.5)
-        self.assertEqual(next(x for x in self.said if x["t"] == "move")["kind"], "balance")
-        self.until(lambda: os.path.isdir(self.tmp.name + "/logs") and os.listdir(self.tmp.name + "/logs"), what="a recording")
-        self.until(lambda: self.state["phase"] == "standing", what="standing again")
-        self.assertFalse(self.duck.did("robot.relax"))
+    def nothing(self, long=1.2):
+        time.sleep(long)
+        self.assertEqual(self.duck.asked, [])
+        self.assertEqual(self.state["phase"], "balance")
 
-    def test_lean(self):
+    def test_ordinary_work_is_not_interrupted(self):
         self.stand()
         self.move()
-        self.duck.lean = 25
-        self.eased("leaned 25°")
-
-    def test_hip(self):
-        self.stand()
-        self.move()
-        self.duck.hip = 30
-        self.eased("hip")
+        self.duck.lean, self.duck.hip = 20, 30  # a push, and a hip against its stop
+        self.duck.warm = {"right_knee": 47, "mouth": 55}
+        self.duck.volts = 7.3
+        self.nothing(3)
+        self.assertTrue(any("47 °C. It may go on" in x.get("text", "") for x in self.said))
 
     def test_falls(self):
         self.stand()
         self.move()
+        self.duck.lean = 35
+        self.dropped("it fell")
+        self.until(lambda: os.path.isdir(self.tmp.name + "/logs") and os.listdir(self.tmp.name + "/logs"), what="a recording")
+        self.assertEqual(next(x for x in self.said if x["t"] == "move")["kind"], "balance")
+
+    def test_shaking_in_the_air(self):
+        self.stand()
+        self.move()
+        self.duck.kick = 20
+        self.eased("shook")
+
+    def test_picked_up_while_it_stands(self):
+        self.stand()
         self.duck.lean = 50
-        self.dropped("leaned 50°")
+        time.sleep(1)
+        self.assertEqual(self.duck.asked, [])
+        self.duck.lean = 85
+        self.dropped("lies down")
 
     def test_frozen_readings(self):
         self.stand()
         self.move()
+        self.duck.frozen = True
+        time.sleep(0.3)
+        self.duck.frozen = False
+        self.nothing()
         self.duck.frozen = True
         self.dropped("froze")
 
@@ -210,68 +222,67 @@ class Guarded(unittest.TestCase):
         self.duck.mute = True
         self.dropped("no report")
 
-    def test_gentle_stop_refused(self):
+    def test_easing_refused(self):
         self.stand()
         self.move()
-        self.duck.refuse, self.duck.lean = "robot.init", 25
-        self.dropped("gentle stop failed")
+        self.duck.refuse, self.duck.kick = "robot.init", 20
+        self.dropped("easing failed")
 
-    def test_geas_gone(self):
+    def test_geas_gone_changes_nothing_but_the_guard_stays(self):
         self.stand()
-        self.move(limit=15)
+        self.move()
         self.quiet = True
         self.p.stdin.close()
-        self.eased_without_geas()
-
-    def eased_without_geas(self):
-        self.until(lambda: self.duck.did("robot.init"), what="a gentle stop")
-        self.assertTrue(self.duck.torque)
+        time.sleep(3)
+        self.assertEqual(self.duck.asked, [])
         self.assertIsNone(self.p.poll(), "it keeps watching while the motors are on")
-        # Too warm with nobody there: motors off after the warning time.
-        self.duck.warm["left_knee"] = 60
+        self.duck.lean = 50
         self.until(lambda: self.duck.did("robot.relax"), what="motors off")
         self.p.wait(5)
 
-    def test_geas_silent(self):
+    def test_warm_asks_for_hands_then_motors_off(self):
         self.stand()
-        self.move(limit=15)
-        self.quiet = True
-        self.eased("stopped answering")
-
-    def test_warm_leg_ends_a_move_then_the_motors(self):
-        self.stand()
-        self.move(limit=15)
-        self.duck.warm["right_knee"] = 46
-        self.eased("right knee servo is at 46 °C")
+        self.move()
+        self.duck.warm["right_knee"] = 56
         self.until(lambda: self.state.get("off_in"), what="a countdown")
-        self.assertFalse(self.duck.did("robot.relax"))
-        self.until(lambda: self.duck.did("robot.relax"), 13, "motors off")
-        self.until(lambda: self.state["phase"] == "off")
+        self.assertTrue(any("Take hold of the duck: its right knee servo is at 56 °C" in x.get("text", "") for x in self.said))
+        self.nothing(3)
+        self.duck.warm["right_knee"] = 54  # it has cooled a little: still over
+        self.dropped("right knee", 16)
+        self.assertEqual(len(self.duck.did("robot.init")), 0)
         self.until(lambda: "cool" in (self.state["no"]["stand"] or ""), what="too warm to start")
-        self.duck.warm["right_knee"] = 41
+        self.duck.warm["right_knee"] = 51
         self.until(lambda: self.state["no"]["stand"] is None, what="cool again")
 
-    def test_one_wrong_temperature_and_a_warm_beak_are_fine(self):
+    def test_a_jam_that_passes(self):
         self.stand()
-        self.move(limit=3)
-        self.duck.warm["mouth"] = 55
+        self.move()
+        self.duck.push["left_knee"] = -970
+        self.until(lambda: self.state.get("off_in"), 8, "a countdown")
+        self.assertIn("left knee servo pushes", self.state["ending"])
+        self.duck.push.clear()
+        self.until(lambda: self.state.get("off_in") is None, what="all right again")
+        self.nothing()
+
+    def test_one_wrong_temperature_is_fine(self):
+        self.stand()
+        self.move()
         was = self.duck.reads
         self.duck.warm["left_knee"] = 90
         self.until(lambda: self.duck.reads > was)
         self.duck.warm["left_knee"] = 30
-        time.sleep(1.2)
-        self.assertEqual(self.duck.asked, [])
+        self.nothing()
 
     def test_hot(self):
         self.stand()
-        self.duck.warm["left_knee"] = 56
-        self.dropped("left knee servo is at 56 °C")
+        self.duck.warm["left_knee"] = 66
+        self.dropped("left knee servo is at 66 °C")
 
     def test_estop_is_never_undone(self):
         self.stand()
-        self.move(limit=15)
+        self.move()
         self.duck.answer("robot.relax", {})
-        self.duck.lean = 30
+        self.duck.lean, self.duck.kick = 20, 30
         self.until(lambda: self.state["phase"] == "off", what="off")
         time.sleep(0.5)
         self.assertEqual([x[0] for x in self.duck.asked], ["robot.relax"])
@@ -283,7 +294,7 @@ class Guarded(unittest.TestCase):
 
     def test_may_not_start(self):
         self.until(lambda: self.state.get("no", {}).get("stand", 1) is None, 8, "ready")
-        for change, back, word in (({"volts": 7.2}, {"volts": 8.1}, "battery"), ({"lean": 70}, {"lean": 0}, "upright"), ({"legs": 90}, {"legs": 5}, "folded"),
+        for change, back, word in (({"volts": 7.0}, {"volts": 8.1}, "battery"), ({"lean": 70}, {"lean": 0}, "upright"), ({"legs": 90}, {"legs": 5}, "folded"),
                                    ({"lose": 5}, {"lose": 0}, "right ankle")):
             self.duck.__dict__.update(change)
             self.until(lambda: word in (self.state["no"]["stand"] or ""), what=word)
@@ -302,25 +313,29 @@ class Guarded(unittest.TestCase):
         self.duck.legs = 23  # 14° on average
         self.until(lambda: self.state["fits"] and self.state["where"] == "bent", what="straight enough to be seen standing")
 
-    def test_half_a_battery_stands_but_does_not_walk(self):
-        self.duck.volts = 7.5
+    def test_battery(self):
+        self.duck.volts = 7.3
         self.stand()
-        self.assertIn("7.7 V", self.ask(do="arm", kind="walk", limit=3)["why"])
-
-    def test_a_flat_battery_ends_a_move(self):
-        self.stand()
-        self.move(limit=15)
-        self.duck.volts = 6.9
-        self.eased("down to 6.9 V")
+        self.assertIn("7.4 V", self.ask(do="arm", kind="balance")["why"])
+        self.duck.volts = 7.6
+        self.move()
+        self.assertTrue(self.state["low"])
+        self.duck.volts = 6.8  # a dip is fine, a flat battery is not
+        time.sleep(2)
+        self.duck.volts = 7.4
+        self.nothing()
+        self.duck.volts = 6.8
+        self.until(lambda: self.state.get("off_in"), 9, "a countdown")
+        self.assertIn("6.8 V", self.state["ending"])
 
     def test_walk_from_elsewhere_is_watched_too(self):
         self.stand()
         time.sleep(0.6)
         self.duck.answer("robot.enable", {"on": True})
-        self.until(lambda: self.state["phase"] == "walk", what="watched")
+        self.until(lambda: self.state["phase"] == "balance", what="watched")
         self.duck.asked.clear()
-        self.duck.lean = 20
-        self.eased("leaned 20°")
+        self.duck.lean = 40
+        self.dropped("it fell")
 
     def test_connecting_does_not_take_over(self):
         self.duck.torque = self.duck.homed = True
@@ -338,8 +353,8 @@ class Guarded(unittest.TestCase):
         self.begin()
         self.until(lambda: self.state.get("phase") == "standing", what="the new guard")
         first.wait(5)
-        self.duck.lean = 50
-        self.dropped("leaned 50°")
+        self.duck.lean = 85
+        self.dropped("lies down")
         first.stdout.close()
 
 

@@ -142,7 +142,7 @@ while read -r l; do
   case "$l" in
     *hb*) ;;
     *) echo "$l" >> "$0.asked"; id=${l#*\"id\":}; id=${id%%[,\}]*}; ok=true
-      case "$l" in *'"kind":"walk"'*) phase=walk;; *'"kind":"sit"'*) ok=false;; *'"do":"ease"'*) phase=standing;; *'"do":"off"'*) phase=off;; esac
+      case "$l" in *'"kind":"balance"'*) phase=balance;; *'"kind":"sit"'*) ok=false;; *'"do":"ease"'*) phase=standing;; *'"do":"off"'*) phase=off;; esac
       say; echo "{\"t\":\"answer\",\"id\":$id,\"ok\":$ok,\"why\":\"Sitting is not safe with it\"}";;
   esac
   say
@@ -213,45 +213,43 @@ fn nothing_moves_without_the_guard() {
     let t = geas(&d);
     on(&t);
     until("the reason", || t.get("/api/ducks/d1/live")["live"]["guard"]["why"].as_str().unwrap().contains("could not start ssh"));
-    for what in ["stand", "balance", "walk", "drive", "sit", "off"] {
+    for what in ["stand", "balance", "walk", "straight", "sit", "off"] {
         let (code, r) = t.call("POST", "/api/ducks/d1/do", json!({ "do": what, "holding": true }));
         assert!(code == 409 && r["error"].as_str().unwrap().contains("automatic stop is not running"), "{what}: {r}");
     }
     assert_eq!(t.call("POST", "/api/ducks/d1/drive", json!({ "forward": 1 })).0, 409);
     assert_eq!(d.ops(), ["drive"]);
-    // Stopping still works, the duck's own way.
-    assert_eq!(t.call("POST", "/api/ducks/d1/do", json!({ "do": "stop" })).0, 200);
-    assert_eq!(d.ops(), ["drive", "walk_stop"]);
 }
 
 #[cfg(unix)]
 #[test]
-fn a_timed_walk_is_agreed_slow_and_ends() {
+fn a_few_steps_are_slow_and_end_in_balancing() {
     let d = studio(Duck { walks: true, ..Duck::default() });
     let (t, asked) = guarded(&d);
     let go = |v: Value| t.call("POST", "/api/ducks/d1/do", v);
-    assert_eq!(go(json!({ "do": "walk", "seconds": 1 })).0, 409, "nobody said that they hold it");
+    assert_eq!(go(json!({ "do": "walk", "seconds": 1 })).0, 409, "nobody said that their hands are ready");
     assert!(asked().is_empty());
-    assert_eq!(go(json!({ "do": "walk", "seconds": 1, "holding": true })).0, 200);
-    let start = Instant::now();
-    until("the end", || {
-        t.get("/api/ducks/d1/live"); // somebody looks
-        asked().last().unwrap().contains("the walk is done")
-    });
-    assert!((2.0..5.0).contains(&start.elapsed().as_secs_f64()), "{:?}", start.elapsed());
-    assert!(asked()[0].contains(r#""do":"arm""#) && asked()[0].contains(r#""limit":4.2"#), "{}", asked()[0]);
+    for n in 1..=2 {
+        assert_eq!(go(json!({ "do": "walk", "seconds": 1, "holding": true })).0, 200);
+        until("the halt", || {
+            t.get("/api/ducks/d1/live"); // somebody looks
+            d.ops().iter().filter(|o| *o == "stop").count() == n
+        });
+    }
+    assert_eq!(asked().len(), 1, "the second walk needs no new start: {:?}", asked());
     let got = d.got.lock().unwrap();
     let ops: Vec<&str> = got.iter().filter_map(|(_, v)| v["args"]["op"].as_str()).filter(|o| *o != "watch").collect();
-    assert_eq!((ops[1], ops[2], *ops.last().unwrap()), ("walk", "sticks", "stop"));
+    assert_eq!((ops[1], ops[2], ops.iter().filter(|o| **o == "walk").count()), ("walk", "sticks", 1));
     assert!(got.iter().filter(|(_, v)| v["args"]["op"] == "sticks").all(|(_, v)| v["args"]["ly"] == -0.25), "0.1 m/s of 0.4");
 }
 
 #[cfg(unix)]
 #[test]
-fn stop_ends_a_timed_walk_and_a_refusal_comes_through() {
+fn stop_ends_the_steps_and_a_refusal_comes_through() {
     let d = studio(Duck { walks: true, ..Duck::default() });
     let (t, asked) = guarded(&d);
     let go = |what: &str| t.call("POST", "/api/ducks/d1/do", json!({ "do": what, "seconds": 9, "holding": true }));
+    assert_eq!(go("sit").1["error"], "Sitting is not safe with it");
     assert_eq!(go("walk").0, 200);
     until("steps", || d.ops().iter().any(|o| o == "sticks"));
     assert_eq!(go("stop").0, 200);
@@ -259,8 +257,7 @@ fn stop_ends_a_timed_walk_and_a_refusal_comes_through() {
     let n = d.ops().len();
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(d.ops().len(), n, "no more steps");
-    assert!(asked().last().unwrap().contains("you pressed Stop"));
-    assert_eq!(go("sit").1["error"], "Sitting is not safe with it");
+    assert!(!asked().last().unwrap().contains("ease"), "it goes on balancing");
     // An E-STOP reaches the guard as well.
     t.call("POST", "/api/ducks/d1/estop", json!({}));
     until("the third way", || asked().last().unwrap().contains("E-STOP"));
@@ -272,7 +269,7 @@ fn a_held_direction_repeats_and_ends_by_itself() {
     let d = studio(Duck { walks: true, ..Duck::default() });
     let (t, _) = guarded(&d);
     assert_eq!(t.call("POST", "/api/ducks/d1/drive", json!({ "forward": 1 })).0, 409, "no walk yet");
-    assert_eq!(t.call("POST", "/api/ducks/d1/do", json!({ "do": "drive", "holding": true })).0, 200);
+    assert_eq!(t.call("POST", "/api/ducks/d1/do", json!({ "do": "balance", "holding": true })).0, 200);
     for _ in 0..3 {
         assert_eq!(t.call("POST", "/api/ducks/d1/drive", json!({ "forward": 0.5, "turn": 9 })).0, 200);
         std::thread::sleep(Duration::from_millis(100));

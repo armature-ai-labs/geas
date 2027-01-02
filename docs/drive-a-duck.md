@@ -29,26 +29,51 @@ been close to straight (15° away on average) for two seconds.
 
 ## Commands
 
-Say that you hold the duck, then press a command or its key: U stand up, B balance 2 s, W walk 2 s, S back, A and D turn,
-R drive. Space stops and keeps standing. Each command ends by itself. Walk goes at 0.1 m/s. Esc is Stop all.
+Tick "My hands are ready to catch the duck" once; it holds until you close Geas. Then press a command or its key: U stand
+up, B balance, W walk 2 s, E walk 10 s, S back, A and D turn, L legs straight, arrow keys to drive. Space stops walking.
+Walk goes at 0.1 m/s. Esc is Stop all.
+
+**The walk keeps the duck up, straight legs do not.** After Stand up the duck only holds its legs straight: put its feet on
+the ground and press Balance before you let go. After a few steps it goes on balancing, for as long as you like. "Legs
+straight" switches the walk off, so hold the duck first. Balancing works with its feet on the ground only: in the air it
+kicks its legs.
 
 ## What stops the duck by itself
 
 `apps/geas/service/src/duck_guard.py` has the limits, in one place at the top. It watches 50 times a second.
 
-| | Ends gently: eases to standing, motors stay on | Motors off at once |
-|---|---|---|
-| Lean | 20° balancing, 15° walking | 35° |
-| Hips | twist 22° balancing (36° with the first zero-pose walk), 33° walking; swing 20° and 28° in half a second | |
-| Heat | a servo at 45 °C, the beak at 60 °C; motors off 10 s later | 55 °C, the beak 70 °C |
-| Servo readings | | none or the same for a quarter of a second |
-| Battery | under 7.0 V while moving | |
-| Time | the time of the command, 20 s at most | |
-| Geas or the Wi-Fi gone | while balancing or walking | |
+| What it does | When |
+|---|---|
+| Motors off at once | a lean over 30° while it balances; lying down (over 60° for half a second); a servo at 65 °C, the beak at 70 °C; servo readings gone or the same for half a second |
+| Asks for hands, motors off 15 s later | a servo at 55 °C, the beak at 60 °C; a servo that pushes with 90% or more for 3 s; a battery under 6.9 V for 5 s |
+| Walk off, legs straight | the hips go to and fro by more than 25° within half a second |
+| Only says so | a servo at 45 °C; a battery under 7.7 V |
 
-It does not let a move start under 7.4 V (standing) or 7.7 V (balancing, walking), with a servo within 3 °C of its limit,
-with more than 2% of servo readings lost, leaning more than 20°, or with folded legs. It never undoes an E-STOP, never
-starts a move, and only looks at a duck that somebody else stood up. Recordings of the last 50 moves are in `~/duck-logs`.
+A jam or a low battery that passes within the 15 seconds ends the countdown; heat does not. When Geas or the Wi-Fi goes, the
+steps stop, the duck goes on balancing, and the guard goes on watching.
+
+It does not let a move start under 7.2 V (standing) or 7.4 V (balancing), with a servo less than 3 °C under its limit, with
+more than 5% of servo readings lost, leaning more than 25°, or with folded legs. It never undoes an E-STOP and never starts
+a move. Recordings of the last 50 moves are in `~/duck-logs`.
+
+### Why these limits
+
+From a few hundred simulated ducks with the zero-pose walk v2, pushed from random sides (MuJoCo, with the measured servo
+model). Not measured on a real duck yet.
+
+- Undisturbed, the lean stays under 4°. Of the ducks that passed 20° about 1 in 20 came back; of those past 30°, none. From
+  20° to lying takes a fifth of a second.
+- Once it falls, nothing the servos do makes the landing softer: switched off, stiff or still walking, it hits the floor with 65
+  to 68 N, and folding its legs gives 80 N. Still walking costs the motors 30 times the heat. So they go off, and the floor
+  has to be soft: a mat of 2 to 3 cm.
+- Hips of ducks that stayed up twisted by up to 32° and swung by up to 53°, so a limit there only interrupts. To and
+  fro within half a second they stayed under 22° on the floor, and reached 33 to 43° in the air.
+- Switching the walk off and easing to straight legs, which Geas did before, tips a duck that stands on its own feet in about a second.
+
+### A soft sit-down
+
+Not there yet. A slow scripted move from standing to sitting fell over in the simulation with every pose tried, because nothing
+balances the duck on the way down. It needs a learned skill, such as the sit-down that bent-leg ducks have.
 
 ## Battery and power
 

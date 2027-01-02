@@ -15,13 +15,14 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
   closes. The duck's Studio program still decides what is allowed. Servo setup, the balance sensor, Wi-Fi, the gamepad, chat
   and the duck's logs are still on its own pages, under Settings. Tested against the duck's real Studio with a simulated
   control program, not on a real duck yet.
-- Commands for a duck, each one press or one key: Stand up, Balance 2 or 5 s, Walk 2 or 5 s, Back, Turn left or right, Drive
-  for up to 20 s, Stop, Motors off. Each ends by itself. Sit down is refused for walks that stand with straight legs.
+- Commands for a duck, each one press or one key: Stand up, Balance, Walk 2 or 10 s, Back, Turn left or right, Legs straight,
+  Motors off, and the arrow keys to drive. After its steps the duck goes on balancing, with no time limit, ready for the next
+  one. Sit down is refused for walks that stand with straight legs.
 - An automatic stop that runs on the duck itself, 50 times a second. Geas sends it over ssh and installs nothing; without it
-  Geas does not stand a duck up or walk it. It eases the duck to standing on a lean, twisting or swinging hips, a servo at
-  45 °C, a low battery, or when Geas or the Wi-Fi goes; it switches the motors off past 35° of lean, on lost servo
-  readings, or at 55 °C. It refuses to start with a low battery, a loose servo cable, folded legs or a warm servo. See
-  docs/drive-a-duck.md.
+  Geas does not stand a duck up or walk it. Its limits come from simulated falls, so that it stays out of the way of ordinary
+  work: motors off when the duck really falls (30° of lean), at 65 °C, or when its servo readings go; a request for hands and 15
+  seconds before the motors go off for a servo at 55 °C, a jammed servo or an empty battery. It refuses to start with a low
+  battery, a loose servo cable, folded legs or a hot servo. See docs/drive-a-duck.md.
 - Starting position: Geas shows whether the duck is sitting, neutral or standing, and leads from there to standing. A duck
   that was switched on with folded legs thinks it is sitting; Geas notices, and restarts its control program once the legs
   are straight.

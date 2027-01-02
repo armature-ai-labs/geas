@@ -4,8 +4,14 @@
 Geas sends this file to the duck over ssh and runs it there, so that it still works when the Wi-Fi does not. Geas talks
 to it in lines of JSON: orders on stdin, what it sees on stdout. Nothing is installed on the duck.
 
-It never makes the duck stand or walk. It can only send: balancing off + ease to the standing pose (a gentle stop), and
-motors off. It acts only after Geas armed it for one move. Standard library only, Python 3.11 or newer.
+It never makes the duck stand or walk. It can only send: motors off, and balancing off + ease to straight legs. It acts
+only after Geas armed it. Standard library only, Python 3.11 or newer.
+
+The limits come from simulated ducks with the zero-pose walk v2, pushed at random (docs/drive-a-duck.md):
+- On its own feet the walk keeps the duck up. Without the walk, straight legs tip over in about a second. So nothing that
+  can wait ends the balancing by itself: the guard asks for hands first.
+- Past 20° of lean 1 duck in 20 comes back, past 30° none does. Motors that push on then only strain.
+- Held in the air, the walk kicks its legs to and fro by 33 to 43°. On the floor that stayed under 22°.
 """
 import json, math, os, select, signal, socket, subprocess, sys, threading, time
 
@@ -16,32 +22,27 @@ LEGS = [s + k for s in ("left_", "right_") for k in ("hip_yaw", "hip_roll", "hip
 DRIVING = ("walk", "stand")  # robotd's words for a walk in control
 
 # ---- limits. Angles in degrees, heat in °C, battery in volts.
-START_TILT = 20.0
-CUT_TILT = 35.0  # past this, holding a pose is no use any more
-LOOSE_TILT = 60.0  # while the duck sits down or gets up
+START_TILT = 25.0
+CUT_TILT = 30.0  # with the walk in control
+TIPPED, TIPPED_FOR = 60.0, 0.5  # standing with straight legs, or sitting: lying down, not just picked up
 # Leg joints, away from the standing pose: on average and the worst one.
 STRAIGHT, FOLDED = (10.0, 20.0), 75.0
 # The control program calls the duck sitting when this average is over 17° (0.30 rad) as it starts.
 SEES_STANDING = (15.0, 50.0)
-#            tilt, hip twist, hip twist asked for, hip swing in 0.5 s
-BALANCE = (20.0, 22.0, 40.0, 20.0)
-WALK = (15.0, 33.0, 100.0, 28.0)
-# The first zero-pose walk always twists the right hip to its 30° stop: a wider range, and a swing counts there AND back.
-OLD_SHA, OLD_BALANCE = "30b61606d66a", (20.0, 36.0, 100.0, 10.0)
-#       walk or stand no longer, motors off now
-HOT = {"mouth": (60.0, 70.0)}  # its beak presses against its stop all the time, so it runs warmer than the others
-HOT_REST = (45.0, 55.0)
+SHAKE = 25.0  # a hip there and back within half a second
+#       say so, ask for hands and then motors off, motors off now
+HOT = {"mouth": (None, 60.0, 70.0)}  # its beak presses against its stop all the time, so it runs warmer than the others
+HOT_REST = (45.0, 55.0, 65.0)
 COOLER = 3.0  # start again only this much below the limit
-HOT_WAIT = 10.0  # from "too warm" to motors off while it stands: time to take hold of the duck
-# Volts, because nothing on the duck measures charge: its percentages are guesses from these same volts, and differ. For a
-# pack of two cells, 7.7 V at rest is what the duck's control program calls 70%, and 7.4 V is its 50%.
-CHARGE = {"stand": 7.4, "other": 7.7}
-FLAT = 7.0  # a move ends gently below this, with the motors pulling
-LOST = 0.02  # share of servo readings that may fail before a start
-QUIET, STALE = 0.3, 0.25  # no report; or the same report again and again, which the duck does when its servo cable drops out
-GEAS_GONE = 2.0
-LONGEST = 20.0
-WAIT = {"stand": 4.0, "balance": 8.0, "walk": 8.0, "sit": 8.0, "rise": 8.0}  # from armed to the duck doing it
+HANDS = 15.0  # from asking for hands to motors off
+STRAIN, STRAIN_FOR = 90.0, 3.0  # a servo that pushes this hard for this long is jammed
+# Volts, because nothing on the duck measures charge: its percentages are guesses from these same volts, and differ.
+CHARGE = {"stand": 7.2, "other": 7.4}
+LOW = 7.7  # fine to start, but say so
+FLAT, FLAT_FOR = 6.9, 5.0  # with the motors pulling
+LOST = 0.05  # share of servo readings that may fail before a start
+QUIET, STALE = 0.5, 0.5  # no report; or the same report again and again, which the duck does when its servo cable drops out
+WAIT = {"stand": 4.0, "balance": 8.0, "sit": 8.0, "rise": 8.0}  # from armed to the duck doing it
 HOME_BY = 8.0
 
 
@@ -103,29 +104,17 @@ def there_and_back(v):
     return best
 
 
-class Shape:
-    """Lean and hips during one move. One bad reading is ignored, two in a row stop the duck."""
+class Shake:
+    """Hips that go to and fro. One quick move is a step or a push; two in a row are shaking."""
 
-    def __init__(self, limits, back=False):
-        (self.tilt, self.hip, self.ask, self.swing), self.back, self.bad, self.hist = limits, back, 0, []
+    def __init__(self):
+        self.bad, self.hist = 0, []
 
-    def step(self, t, tilt, hips, asked):
+    def step(self, t, hips):
         self.hist = [h for h in self.hist if t - h[0] <= 0.5] + [(t, hips)]
-        runs = [[h[1][i] for h in self.hist] for i in (0, 1)]
-        swing = max(there_and_back(r) if self.back else max(r) - min(r) for r in runs)
-        why = None
-        if not all(map(math.isfinite, [tilt] + list(hips) + list(asked))):
-            why = "a sensor reading was broken"
-        elif tilt > self.tilt:
-            why = "it leaned %.0f° (limit %.0f°)" % (tilt, self.tilt)
-        elif max(map(abs, hips)) > self.hip:
-            why = "a hip twisted to %.0f° (limit %.0f°)" % (abs(max(hips, key=abs)), self.hip)
-        elif max(map(abs, asked)) > self.ask:
-            why = "the walk asked a hip for %.0f° (limit %.0f°)" % (abs(max(asked, key=abs)), self.ask)
-        elif swing > self.swing:
-            why = "the hips swung by %.0f° (limit %.0f°)" % (swing, self.swing)
-        self.bad = self.bad + 1 if why else 0
-        return why if self.bad >= 2 else None
+        swing = max(there_and_back([h[1][i] for h in self.hist]) for i in (0, 1))
+        self.bad = self.bad + 1 if swing > SHAKE else 0
+        return "it shook, with its hips going %.0f° to and fro" % swing if self.bad >= 2 else None
 
 
 class Slow(threading.Thread):
@@ -135,6 +124,7 @@ class Slow(threading.Thread):
         super().__init__(daemon=True)
         self.at, self.v, self.sat_since = 0.0, {}, None
         self.reads, self.warm, self.home = [], {}, {}
+        self.pushing, self.flat = {}, None
 
     def run(self):
         while True:
@@ -169,6 +159,10 @@ class Slow(threading.Thread):
         # Two readings in a row, so that one wrong number does not end a walk.
         twice = {k: min(c, self.warm.get(k, c)) for k, c in warm.items()}
         self.warm = warm
+        push = {j["name"] for j in rows if abs(j.get("load_raw") or 0) / 10 >= STRAIN and j.get("name") != "mouth"}
+        self.pushing = {k: self.pushing.get(k, now) for k in push}
+        volts = (h.get("battery") or {}).get("volts")
+        self.flat = (self.flat or now) if volts and volts < FLAT else None
         walk = (b.get("loaded_models") or {}).get("walk") or {}
         bat = h.get("battery") or {}
         self.v = {
@@ -218,15 +212,14 @@ class Guard:
         self.slow = Slow()
         self.buf = b""
         self.orders = b""
-        self.heard = time.monotonic()
         self.geas = True
-        self.phase = "off"  # off, on, armed, rising, standing, balance, walk, sit, easing
-        self.kind, self.limit, self.armed_at, self.since, self.why = None, 0.0, 0.0, 0.0, None
+        self.phase = "off"  # off, on, armed, rising, standing, balance, sit, easing
+        self.kind, self.armed_at, self.since, self.why = None, 0.0, 0.0, None
         self.was = "off"  # the phase before it was armed
-        self.shape, self.start, self.end, self.hot_at = None, {}, None, None
+        self.shake, self.start, self.ends_at, self.ending, self.warned = Shake(), {}, None, None, None
         self.names, self.q, self.g, self.policy, self.tilt = [], [], [], None, None
         self.fresh = self.seen = 0.0
-        self.last, self.tipped, self.blind, self.log, self.sum = None, 0, False, [], {}
+        self.last, self.tipped, self.lying, self.blind, self.log, self.sum = None, 0, None, False, [], {}
         self.sock = None
         self.told = 0.0
 
@@ -247,7 +240,8 @@ class Guard:
 
     def heat(self, level, under=0.0):
         """The servo furthest over its limit, if one is."""
-        over = [(c - HOT.get(k, HOT_REST)[level] + under, k, c, HOT.get(k, HOT_REST)[level]) for k, c in (self.slow.v.get("warm") or {}).items()]
+        limit = lambda k: HOT.get(k, HOT_REST)[level] or 1000.0
+        over = [(c - limit(k) + under, k, c, limit(k)) for k, c in (self.slow.v.get("warm") or {}).items()]
         top = max(over, default=None)
         return top[1:] if top and top[0] >= 0 else None
 
@@ -269,10 +263,10 @@ class Guard:
             return "Its motors are already on." if on else "The duck does not say whether its motors are off."
         if kind != "stand" and not on:
             return "Stand it up first."
-        if kind in ("balance", "walk") and not v["homed"]:
+        if kind == "balance" and not v["homed"]:
             return "It is not in its standing pose yet."
         if kind != "rise" and v["policy_on"]:
-            return "A walk is already in control. Stop it first." if on else "Its walk is still switched on although its motors are off. Press E-STOP once."
+            return "The walk is already in control." if on else "Its walk is still switched on although its motors are off. Press E-STOP once."
         if kind == "stand":
             if v["sitting"]:
                 return "The duck was switched on with folded legs, so it thinks it is sitting. Straighten its legs, then restart its control program."
@@ -285,7 +279,7 @@ class Guard:
             return "Sitting was made for ducks that stand with bent legs. This walk stands with straight legs, so sitting is not safe with it."
         if kind != "rise" and self.tilt > START_TILT:
             return "It leans %.0f°. Hold it upright." % self.tilt
-        hot = self.heat(0, COOLER)
+        hot = self.heat(1, COOLER)
         if hot:
             return "Its %s servo is at %.0f °C. Let it cool below %.0f °C." % (nice(hot[0]), hot[1], hot[2] - COOLER)
         need = CHARGE.get(kind, CHARGE["other"])
@@ -303,8 +297,8 @@ class Guard:
     # ---- what it can do
 
     def ease(self, why, bad=True):
-        """Balancing off, then ease to the standing pose over 2 s and hold it. Motors stay on. Both go out together, so
-        that the legs do not jump to the pose first."""
+        """Balancing off, then ease to straight legs over 2 s and hold them. Motors stay on. Both go out together, so that
+        the legs do not jump there first. For a duck in somebody's hands or its stand: on its own feet it would tip."""
         self.why = why
         self.mark("stop: " + why)
         try:
@@ -320,8 +314,8 @@ class Guard:
             if any("error" in got[i] or (got[i].get("result") or {}).get("accepted") is False for i in (1, 2)):
                 raise RuntimeError("the duck refused")
         except Exception as e:
-            return self.cut("the gentle stop failed (%s)" % e)
-        event(("Stopped gently: %s." % why if bad else "Done.") + " It stands still with its motors on.", bad)
+            return self.cut("easing failed (%s)" % e)
+        event("The walk is off: %s. Its legs are straight and its motors on, so keep holding it." % why, bad)
         self.finish()
         self.to("easing")
 
@@ -348,7 +342,7 @@ class Guard:
     def to(self, phase):
         self.phase, self.since = phase, time.monotonic()
         if phase in ("off", "on"):
-            self.kind, self.hot_at = None, None
+            self.kind, self.ends_at, self.ending = None, None, None
         elif phase in ("easing", "standing"):
             self.kind = "stand"
 
@@ -378,7 +372,7 @@ class Guard:
             return
         i, j = (self.names.index(k) for k in ("left_hip_yaw", "right_hip_yaw"))
         v = self.slow.v
-        if self.kind not in ("balance", "walk", "sit"):
+        if self.kind not in ("balance", "sit"):
             self.log = []
             return
         self.sum = {"kind": self.kind, "seconds": round(rows[-1][0] - rows[0][0], 1), "why": self.why, "tilt": round(max(tilt_of(r[2:5]) for r in rows), 1),
@@ -405,22 +399,22 @@ class Guard:
         do = o.get("do")
         if do == "arm":
             kind, why = o.get("kind"), None
-            if self.phase in ("armed", "rising", "balance", "walk") or (self.phase == "sit" and kind != "rise"):
+            if self.phase in ("armed", "rising", "balance") or (self.phase == "sit" and kind != "rise"):
                 why = "The duck is still busy with the last move."
             elif self.phase == "easing" and time.monotonic() - self.since < 2.5:
                 why = "It is still easing to its standing pose."
             why = why or self.no(kind)
             if why:
                 return say(t="answer", id=o.get("id"), ok=False, why=why)
-            self.kind, self.limit, self.why = kind, max(0.5, min(LONGEST, float(o.get("limit") or 2))), None
+            self.kind, self.why = kind, None
             self.armed_at, self.start, self.log = time.monotonic(), self.legs(), []
             self.was = self.phase
             self.to("armed")
             self.note(True)
             return say(t="answer", id=o.get("id"), ok=True)
         if do == "ease":
-            if self.phase in ("balance", "walk", "sit"):
-                self.ease(str(o.get("why") or "you pressed Stop")[:200], bad=False)
+            if self.phase in ("balance", "sit"):
+                self.ease(str(o.get("why") or "you asked for it")[:200], bad=False)
             elif self.phase == "armed" and self.kind != "stand":
                 self.to(self.was)
             return say(t="answer", id=o.get("id"), ok=True)
@@ -435,7 +429,6 @@ class Guard:
         if not got:
             self.geas = False
             return
-        self.heard = time.monotonic()
         *lines, self.orders = (self.orders + got).split(b"\n")
         for line in lines:
             try:
@@ -483,9 +476,7 @@ class Guard:
 
     def begin(self, kind):
         """The walk has the legs now."""
-        self.kind = kind
-        old = (self.slow.v.get("walk") or {}).get("sha") == OLD_SHA
-        self.shape = Shape(WALK) if kind == "walk" else Shape(OLD_BALANCE if old else BALANCE, old)
+        self.kind, self.shake = kind, Shake()
         self.to(kind)
 
     def judge(self, p):
@@ -507,12 +498,11 @@ class Guard:
                 self.begin(self.kind)
                 ph = self.phase
         elif ph == "standing" and driving and now - self.since > 0.5:
-            event("A walk was started outside Geas. The guard stops it like one of Geas's own, and after %.0f s." % LONGEST, True)
-            self.limit = LONGEST
-            self.begin("walk")
+            event("A walk was started outside Geas. The guard watches it too.", False)
+            self.begin("balance")
             ph = self.phase
         limp = p["safety"].get("limp") is True
-        if self.slow.v.get("torque") is False and ph in ("balance", "walk", "easing", "standing", "sit") and now - self.since > 1.0:
+        if self.slow.v.get("torque") is False and ph in ("balance", "easing", "standing", "sit") and now - self.since > 1.0:
             # Somebody pressed E-STOP. Easing now would switch the motors on again.
             event("Its motors are off.", False)
             self.over()
@@ -520,28 +510,29 @@ class Guard:
         self.log.append([round(now, 3), ph] + [round(x, 4) for x in list(grav) + list(J) + list(G)])
         if len(self.log) > 4000:
             del self.log[:1000]
-        edge = LOOSE_TILT if ph == "sit" else CUT_TILT
-        self.tipped = self.tipped + 1 if not self.tilt <= edge else 0  # also true for a broken reading
-        if self.tipped >= 2:
-            return "it leaned %.0f°" % self.tilt
+        if not self.tilt <= 180:  # a broken reading
+            self.tilt = 180.0
+        self.lying = (self.lying or now) if self.tilt > TIPPED else None
+        if self.lying and now - self.lying > TIPPED_FOR:
+            return "it lies down"
         if self.blind:
-            return "its readings froze for %.2f s" % (now - self.fresh)
-        if ph in ("balance", "walk"):
-            a, b = self.names.index("left_hip_yaw"), self.names.index("right_hip_yaw")
-            D = math.degrees
+            return "its readings froze for %.1f s" % (now - self.fresh)
+        if ph == "balance":
             if limp or not driving:
                 # Stopped on the duck, by its gamepad or an E-STOP: nothing to add, and easing could undo an E-STOP.
                 if limp or now - self.since > 0.3:
                     event("The walk was stopped on the duck.", False)
-                    self.why = "stopped on the duck"
+                    self.why = "it was stopped on the duck"
                     self.finish()
                     self.to("standing")
-            elif now - self.since >= self.limit:
-                self.ease("time is up", bad=False)
-            else:
-                why = self.shape.step(now, self.tilt, (D(J[a]), D(J[b])), (D(G[a]), D(G[b])))
-                if why:
-                    self.ease(why)
+                return None
+            self.tipped = self.tipped + 1 if self.tilt > CUT_TILT else 0
+            if self.tipped >= 2:
+                return "it fell (%.0f° of lean)" % self.tilt
+            a, b = self.names.index("left_hip_yaw"), self.names.index("right_hip_yaw")
+            why = self.shake.step(now, (math.degrees(J[a]), math.degrees(J[b])))
+            if why:
+                self.ease(why + ". Held in the air, the walk does that: put its feet on the ground")
         elif ph == "sit" and driving and not limp and now - self.since > 5.0:
             self.ease("it did not sit down")
         elif ph == "easing" and driving and now - self.since > 0.5:
@@ -550,6 +541,20 @@ class Guard:
             wrong = [k for k, x in self.legs().items() if abs(x) > abs(self.start.get(k, 0)) + 20]
             if wrong:
                 return "%s moved the wrong way" % nice(wrong[0])
+        return None
+
+    def hands(self, why):
+        """Ask for hands; the motors go off a little later. Returns why, when the time is over."""
+        now = time.monotonic()
+        if why is None:
+            if self.ends_at:
+                event("All right again. The motors stay on.", False)
+            self.ends_at = self.ending = None
+        elif self.ends_at is None:
+            self.ends_at, self.ending = now + HANDS, why
+            event("Take hold of the duck: %s. Its motors go off in %.0f seconds." % (why, HANDS), True)
+        elif now >= self.ends_at:
+            return why
         return None
 
     def steady(self):
@@ -569,36 +574,38 @@ class Guard:
             elif now - self.armed_at > WAIT[self.kind]:
                 event("The duck did not start the move.", True)
                 self.to(self.was)
-        elif ph in ("rising", "standing", "easing", "balance", "walk", "sit") and not on and fresh and now - self.since > 1.0:
+        elif ph in ("rising", "standing", "easing", "balance", "sit") and not on and fresh and now - self.since > 1.0:
             event("Its motors are off.", False)
             self.over()
         if self.phase in ("off", "on", "armed"):
             return None
         if now - self.seen > QUIET:
             return "no report from the duck for %.1f s" % (now - self.seen)
-        hot = self.heat(1)
+        hot = self.heat(2)
         if hot:
             return "its %s servo is at %.0f °C" % (nice(hot[0]), hot[1])
-        hot, moving = self.heat(0), self.phase in ("balance", "walk", "sit")
-        if moving:
-            if hot:
-                self.ease("its %s servo is at %.0f °C (limit %.0f °C)" % (nice(hot[0]), hot[1], hot[2]))
-            elif (v.get("volts") or 9) < FLAT:
-                self.ease("the battery is down to %.1f V" % v["volts"])
-            elif self.phase != "sit" and not self.geas:
-                self.ease("the connection to Geas is gone")
-        elif hot:
-            if self.hot_at is None:
-                self.hot_at = now
-                event("Hold the duck now. Its %s servo is at %.0f °C, so its motors go off in %.0f seconds." % (nice(hot[0]), hot[1], HOT_WAIT), True)
-            elif now - self.hot_at > HOT_WAIT:
-                return "its %s servo is at %.0f °C" % (nice(hot[0]), hot[1])
-        else:
-            self.hot_at = None
+        hot, jam = self.heat(1), next((k for k, t in self.slow.pushing.items() if now - t > STRAIN_FOR), None)
+        why = None
+        if hot:
+            why = "its %s servo is at %.0f °C (limit %.0f °C)" % (nice(hot[0]), hot[1], hot[2])
+        elif jam:
+            why = "its %s servo pushes with all its force and gets nowhere" % nice(jam)
+        elif self.slow.flat and now - self.slow.flat > FLAT_FOR:
+            why = "the battery is down to %.1f V" % (v.get("volts") or 0)
+        # Cooling takes minutes: once asked, it ends. A jam or a dip can pass.
+        why = self.hands(why or (self.ending if self.ending and "°C" in self.ending else None))
+        if why:
+            return why
+        warm = self.heat(0)
+        if warm and self.warned != warm[0]:
+            self.warned = warm[0]
+            event("Its %s servo is at %.0f °C. It may go on: %.0f °C is the limit." % (nice(warm[0]), warm[1], HOT.get(warm[0], HOT_REST)[1]), False)
+        elif not warm:
+            self.warned = None
         if self.phase == "rising":
             if v.get("homed") and fresh and now - self.since > 0.5:
                 self.to("standing")
-                event("It stands.", False)
+                event("It stands, legs straight. Keep holding it until it balances.", False)
             elif now - self.since > HOME_BY:
                 return "it did not reach its standing pose in %.0f s" % HOME_BY
         elif self.phase == "easing" and now - self.since > 2.5:
@@ -608,14 +615,13 @@ class Guard:
     def tell(self):
         v, now = self.slow.v, time.monotonic()
         where, mean, worst = self.position()
-        heat = sorted(((c, k, HOT.get(k, HOT_REST)[0]) for k, c in (v.get("hot_seen") or {}).items()), key=lambda x: x[2] - x[0])[:1]
+        heat = sorted(((c, k, HOT.get(k, HOT_REST)[1]) for k, c in (v.get("hot_seen") or {}).items()), key=lambda x: x[2] - x[0])[:1]
         say(t="state", phase=self.phase, kind=self.kind, reading=self.reading(), where=where, fits=mean is not None and mean <= SEES_STANDING[0] and abs(worst[1]) <= SEES_STANDING[1], mean=mean and round(mean, 1),
             legs={k: round(x) for k, x in self.legs().items()}, worst=worst and [nice(worst[0]), round(worst[1])], tilt=self.tilt and round(self.tilt, 1),
             torque=v.get("torque"), sitting=v.get("sitting"), power=v.get("power"), volts=v.get("volts"), walk=v.get("walk"), lost=v.get("share"), lost_most=v.get("lost_most"),
             warmest=heat and {"name": nice(heat[0][1]), "c": heat[0][0], "limit": heat[0][2]} or None,
-            left=round(max(0.0, self.limit - (now - self.since)), 1) if self.phase in ("balance", "walk") else None,
-            off_in=round(max(0.0, HOT_WAIT - (now - self.hot_at)), 1) if self.hot_at else None,
-            no={k: self.no(k) for k in ("stand", "balance", "walk", "sit")}, error=v.get("error"))
+            off_in=round(max(0.0, self.ends_at - now), 1) if self.ends_at else None, ending=self.ending,
+            low=bool(v.get("volts") and v["volts"] < LOW), no={k: self.no(k) for k in ("stand", "balance", "sit")}, error=v.get("error"))
 
     def run(self):
         took = {}
@@ -645,7 +651,7 @@ class Guard:
                             self.names = []
                             break
                         # A duck that an earlier guard left standing.
-                        if took.get("armed") and self.slow.v.get("torque") is True and self.policy not in DRIVING:
+                        if took.get("armed") and self.slow.v.get("torque") is True:
                             self.kind = "stand"
                             self.to("standing")
                             self.note(True)
@@ -655,8 +661,6 @@ class Guard:
             if 0 in ready and why is None:
                 self.listen()
             now = time.monotonic()
-            if self.geas and now - self.heard > GEAS_GONE and self.phase in ("balance", "walk"):
-                self.ease("Geas stopped answering")
             if why is None and now - check >= 0.1:
                 check = now
                 why = self.steady()
@@ -666,7 +670,7 @@ class Guard:
                 if now - told >= 0.2:
                     told = now
                     self.tell()
-            elif self.phase in ("off", "on") or (self.phase == "standing" and self.replaced()):
+            elif self.phase in ("off", "on") or (self.phase in ("standing", "balance") and self.replaced()):
                 return
 
     def replaced(self):

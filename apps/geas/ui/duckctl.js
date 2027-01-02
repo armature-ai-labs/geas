@@ -133,19 +133,25 @@ function Drive({ duck, live, api }) {
     document.addEventListener('visibilitychange', gone);
     return () => { stop(); removeEventListener('blur', stop); removeEventListener('pointerup', stop); document.removeEventListener('visibilitychange', gone); };
   }, [stop]);
-  const key = (e) => {
-    const a = ARROWS.find((x) => x[4] === e.key);
-    if (!a) return;
-    e.preventDefault();
-    if (e.type === 'keydown') { if (!e.repeat) go(a); } else if (now.current === a) stop();
-  };
+  // The arrow keys work anywhere on this page.
+  useEffect(() => {
+    const key = (e) => {
+      const a = ARROWS.find((x) => x[4] === e.key);
+      if (!a || e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) && e.target.type !== 'checkbox') return;
+      e.preventDefault();
+      if (e.type === 'keyup') { if (now.current === a) stop(); } else if (!e.repeat) go(a);
+    };
+    addEventListener('keydown', key);
+    addEventListener('keyup', key);
+    return () => { removeEventListener('keydown', key); removeEventListener('keyup', key); };
+  }, [go, stop]);
   const other = live.driver && !live.driver.mine ? live.driver : null;
-  return html`<section class="panel"><div class="row"><h2 class="grow">Drive</h2><span class="muted">${Math.ceil(live.guard?.sees?.left ?? 0)} s left</span></div>
-    <p class="muted" style="margin:0">Hold a button, or click here and hold an arrow key. Let go and the duck stops walking and keeps its balance. After 20 seconds it stands still by itself; press Drive again to go on.</p>
+  return html`<section class="panel"><h2>Drive</h2>
+    <p class="muted" style="margin:0">Hold a button or an arrow key. Let go and the duck stops walking and keeps its balance. No time limit.</p>
     ${live.gamepad ? html`<div class="msg" role="status">A gamepad is connected to the duck and goes first. Switch it off to drive from here.</div>` : null}
     ${other ? html`<div class="msg bad row" role="status"><span class="grow">${other.by || 'Another page'} is driving this duck.</span>
       <button type="button" class="btn" onClick=${() => api(`/api/ducks/${duck.id}/do`, { do: 'take_over' })}>Take over</button></div>` : null}
-    <div class="d-drive"><div class="d-pad" tabindex="0" role="group" aria-label="Drive with the arrow keys" onKeyDown=${key} onKeyUp=${key} onBlur=${(e) => { if (!e.currentTarget.contains(e.relatedTarget)) stop(); }}>
+    <div class="d-drive"><div class="d-pad" role="group" aria-label="Drive">
       ${ARROWS.map((a) => html`<button type="button" class=${`d-${a[0]}${held === a[0] ? ' on' : ''}`} aria-label=${a[1]} title=${a[1]}
         onPointerDown=${(e) => { if (e.button === 0) go(a); }} onPointerUp=${stop} onPointerCancel=${stop} onPointerLeave=${() => { if (now.current === a) stop(); }} onContextMenu=${(e) => e.preventDefault()}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d=${a[2]} /></svg></button>`)}</div>
@@ -158,11 +164,12 @@ function Drive({ duck, live, api }) {
 const straight = (i) => /zero-?pose|straight/i.test(i?.task || '');
 
 // [what, label, seconds, key]
-const MOVES = [['stand', 'Stand up', 0, 'U'], ['balance', 'Balance 2 s', 2, 'B'], ['balance', 'Balance 5 s', 5, ''], ['walk', 'Walk 2 s', 2, 'W'], ['walk', 'Walk 5 s', 5, ''],
-  ['back', 'Back 2 s', 2, 'S'], ['left', 'Turn left', 2, 'A'], ['right', 'Turn right', 2, 'D'], ['drive', 'Drive', 20, 'R'], ['sit', 'Sit down', 0, '']];
-const NEEDS = { back: 'walk', left: 'walk', right: 'walk', drive: 'walk' };
-const DOING = { armed: 'Getting ready', rising: 'Standing up', balance: 'Balancing', walk: 'Walking', easing: 'Easing to stand still', sit: 'Sitting' };
-const HOLD_FOR = 120e3;
+const MOVES = [['stand', 'Stand up', 0, 'U'], ['balance', 'Balance', 0, 'B'], ['walk', 'Walk 2 s', 2, 'W'], ['walk', 'Walk 10 s', 10, 'E'],
+  ['back', 'Back 2 s', 2, 'S'], ['left', 'Turn left', 2, 'A'], ['right', 'Turn right', 2, 'D'], ['straight', 'Legs straight', 0, 'L'], ['sit', 'Sit down', 0, '']];
+const STEPS = ['walk', 'back', 'left', 'right'];
+const DOING = { armed: 'Getting ready', rising: 'Standing up', easing: 'Straightening its legs', sit: 'Sitting' };
+/** Ducks whose person said that their hands are ready. Kept until Geas closes. */
+const ready = new Set();
 
 const PLACES = [['folded', 'Sitting', 'legs folded'], ['bent', 'Neutral', 'legs a little bent'], ['straight', 'Standing', 'legs straight, in its stand or your hands']];
 
@@ -204,25 +211,23 @@ function Power({ power }) {
 }
 
 function Limits() {
-  return html`<details><summary>What stops the duck by itself</summary>
+  return html`<details><summary>What can stop the duck by itself</summary>
     <table class="d-limits"><tbody>
-      <tr><th>Balancing</th><td>a lean over 20°, a hip twist over 22° (36° with the first zero-pose walk), or hips swinging by 20°</td></tr>
-      <tr><th>Walking</th><td>a lean over 15°, a hip twist over 33°, or hips swinging by 28°</td></tr>
-      <tr><th>Time</th><td>every move ends by itself, after 20 seconds at most</td></tr>
-      <tr><th>Connection</th><td>Geas or the Wi-Fi gone during a move</td></tr>
-      <tr><th>Battery</th><td>under 7.7 V no balancing or walking, under 7.4 V no standing up; a move ends under 7.0 V</td></tr>
-      <tr><th>Heat</th><td>a servo at 45 °C (the beak at 60 °C): the move ends, and 10 seconds later the motors go off</td></tr>
-      <tr><th>Motors off at once</th><td>a lean over 35°, servo readings lost for a quarter of a second, or a servo at 55 °C (the beak at 70 °C)</td></tr></tbody></table>
-    <p class="muted small" style="margin:0">The first six end gently: the duck eases to its standing pose and holds it, motors on. This runs on the duck itself, 50 times a second.</p></details>`;
+      <tr><th>Motors off at once</th><td>It falls: a lean over 30° while it balances, or lying down. Nothing can save it from there, and motors that push on only strain.</td></tr>
+      <tr><th></th><td>A servo at 65 °C (the beak at 70 °C), or servo readings gone for half a second.</td></tr>
+      <tr><th>Asks for your hands, motors off 15 seconds later</th><td>A servo at 55 °C (the beak at 60 °C), a servo that pushes with all its force for 3 seconds, or a battery under 6.9 V for 5 seconds.</td></tr>
+      <tr><th>Walk off, legs straight</th><td>It shakes its hips to and fro by more than 25°, which it does when it balances in the air.</td></tr>
+      <tr><th>Only a word</th><td>A servo at 45 °C, or a battery under 7.7 V.</td></tr>
+      <tr><th>Before a start</th><td>Standing up needs 7.2 V, balancing 7.4 V, no servo too warm, and hardly any lost readings.</td></tr></tbody></table>
+    <p class="muted small" style="margin:0">This runs on the duck itself, 50 times a second. There is no time limit. When Geas or the Wi-Fi goes, the steps stop and the duck goes on balancing, still watched.</p></details>`;
 }
 
 export function DuckControl({ duck, live, api, stopped }) {
-  const [holding, setHolding] = useState(false);
+  const [holding, setHold] = useState(ready.has(duck.id));
+  const setHolding = (yes) => { if (yes) ready.add(duck.id); else ready.delete(duck.id); setHold(yes); };
   const [busy, setBusy] = useState(null);
   const [msg, setMsg] = useState(null);
   const [walk, setWalk] = useState(null);
-  const [hand, setHand] = useState(false);
-  const last = useRef(0);
   const d = live.duck || {}, g = live.guard || {}, sees = g.sees || {}, ph = sees.phase;
   useEffect(() => {
     let gone = false;
@@ -230,33 +235,24 @@ export function DuckControl({ duck, live, api, stopped }) {
     return () => { gone = true; };
   }, [duck.id, d.posture]);
   const off = d.posture === 'limp' || ph === 'off';
-  const moving = ['armed', 'rising', 'balance', 'walk', 'easing'].includes(ph);
-  // Ask again after the motors were off, and after a while without a move.
-  useEffect(() => { if (off) setHolding(false); }, [off]);
-  useEffect(() => {
-    if (!holding) return undefined;
-    last.current = Date.now();
-    const t = setInterval(() => { if (Date.now() - last.current > HOLD_FOR) setHolding(false); }, 1000);
-    return () => clearInterval(t);
-  }, [holding]);
-  useEffect(() => { if (ph !== 'walk' && ph !== 'armed') setHand(false); }, [ph]);
+  const busyNow = ['armed', 'rising', 'easing'].includes(ph);
+  const up = ph === 'balance';
   const why = (what) => (stopped ? 'Stop all is on. Reset it in the banner above first.' : !g.on ? g.why || 'The automatic stop is starting on the duck…'
-    : what === 'stand' && ph === 'sit' ? null : sees.no?.[NEEDS[what] || what] ?? null);
+    : what === 'stand' && ph === 'sit' ? null : up && STEPS.includes(what) ? null : what === 'straight' ? (up ? null : 'The walk is not in control.')
+    : up && what === 'sit' ? (sees.walk?.straight ? 'This walk stands with straight legs, and sitting was made for bent ones.' : 'Press Legs straight first.') : sees.no?.[STEPS.includes(what) ? 'balance' : what] ?? null);
   const go = async (what, seconds) => {
     if (busy && what !== 'stop') return;
-    last.current = Date.now();
     setBusy(what);
     setMsg(null);
-    if (what === 'drive') setHand(true);
     const r = await api(`/api/ducks/${duck.id}/do`, { do: what, seconds, holding });
     setBusy(null);
-    if (!r.ok) { setMsg(r.error); setHand(false); }
+    if (!r.ok) setMsg(r.error);
   };
-  const may = (what) => holding && !busy && !moving && !why(what);
+  const may = (what) => holding && !busy && !busyNow && !why(what);
   const keys = useRef(null);
   keys.current = (e) => {
     if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) && e.target.type !== 'checkbox') return;
-    if (e.key === ' ' && moving) { e.preventDefault(); go('stop'); return; }
+    if (e.key === ' ' && up) { e.preventDefault(); go('stop'); return; }
     const m = MOVES.find((x) => x[3] && x[3] === e.key.toUpperCase());
     if (m && may(m[0])) { e.preventDefault(); go(m[0], m[2]); }
   };
@@ -267,29 +263,31 @@ export function DuckControl({ duck, live, api, stopped }) {
   }, []);
   const stale = live.age_ms == null || live.age_ms > 2000 || d.robotd_ok === false;
   const next = off ? 'stand' : 'balance';
-  const reason = moving ? null : why(next);
+  const reason = busyNow || up ? null : why(next);
   const m = g.last;
   return html`
     ${stale ? html`<div class="msg bad" role="status">${d.robotd_ok === false ? "The duck's control program is not answering, so these numbers may be old." : 'Waiting for the duck to send its state…'}${d.start_error ? ` It says: ${d.start_error}` : ''}</div>` : null}
     <${Stats} d=${d} />
-    ${sees.off_in != null ? html`<div class="msg bad" role="alert"><b>Hold the duck.</b> A servo is too warm, so its motors go off in ${Math.ceil(sees.off_in)} seconds.</div>` : null}
+    ${sees.off_in != null ? html`<div class="msg bad" role="alert"><b>Take hold of the duck:</b> ${sees.ending}. Its motors go off in ${Math.ceil(sees.off_in)} seconds.</div>` : null}
     ${g.on && ph === 'off' ? html`<${Start} duck=${duck} api=${api} sees=${sees} />` : null}
     <section class="panel"><div class="row"><h2 class="grow">Commands</h2>
         <span class=${`chip ${g.on ? 'ok' : 'warn'}`} title=${g.why || ''}>${g.on ? 'Automatic stop on' : 'Automatic stop off'}</span>
         ${walk ? html`<span class="muted small">Walk in use: <a href=${`#/duck/${duck.id}/walks`}>${walk.name}</a></span>` : null}</div>
       <label class=${`b-tick d-hold${holding ? ' on' : ''}`}><input type="checkbox" checked=${holding} onChange=${(e) => setHolding(e.target.checked)} />
-        <span><b>I am holding the duck by its body</b>, or it is in its stand. Fingers away from the legs.</span></label>
-      <div class="d-moves">${MOVES.map(([what, label, sec, key]) => html`<button type="button" class=${`btn${what === next && (sec <= 2) ? ' primary' : ''}`} disabled=${!may(what)} title=${why(what) || ''}
+        <span><b>My hands are ready to catch the duck</b>, and it is over something soft. Asked once, until you close Geas.</span></label>
+      <div class="d-moves">${MOVES.map(([what, label, sec, key]) => html`<button type="button" class=${`btn${what === next && !up ? ' primary' : ''}`} disabled=${!may(what)} title=${why(what) || ''}
           onClick=${() => go(what, sec)}>${label}${key ? html`<kbd>${key}</kbd>` : null}</button>`)}
-        <button type="button" class="btn" disabled=${!holding || off || !g.on || busy === 'off'} onClick=${() => go('off')}>Motors off</button></div>
-      <div class="row d-now" role="status"><button type="button" class="btn d-halt" disabled=${!(moving || ph === 'sit') && !['policy', 'walking'].includes(d.posture)} onClick=${() => go('stop')}>Stop, keep standing<kbd>Space</kbd></button>
-        <span class="grow">${moving ? html`<b>${DOING[ph]}</b>${sees.left != null ? ` · ${sees.left.toFixed(1)} s left` : ''}` : reason || (holding ? (off ? 'Ready to stand up.' : 'It stands. Ready for a move.') : 'Say that you hold it, then press a command or its key.')}</span></div>
+        <button type="button" class="btn" disabled=${off || !g.on || busy === 'off'} onClick=${() => go('off')}>Motors off</button></div>
+      <div class="row d-now" role="status"><button type="button" class="btn d-halt" disabled=${!up} onClick=${() => go('stop')}>Stop walking<kbd>Space</kbd></button>
+        <span class="grow">${busyNow ? html`<b>${DOING[ph]}</b>` : up ? html`<b>${d.posture === 'walking' ? 'Walking' : 'Balancing'}</b>. ${d.posture === 'walking' ? '' : 'It stays up by itself, feet on the ground. Ready for the next button.'}`
+          : reason || (!holding ? 'Tick the box, then press a command or its key.' : off ? 'Ready to stand up. Hold it in the air or in its stand.' : 'Its legs are straight, and it does not balance yet: keep holding it, put its feet down, then press Balance.')}</span></div>
+      ${sees.low && !off ? html`<p class="muted" style="margin:0">The battery is at ${sees.volts?.toFixed(1)} V. It goes on, but charge it soon.</p>` : null}
       ${msg ? html`<div class="msg bad" role="status">${msg}</div>` : null}
-      ${m?.kind ? html`<p class="muted" style="margin:0">Last move: ${m.kind === 'walk' ? 'walked' : m.kind === 'sit' ? 'sat' : 'balanced'} ${m.seconds} s. Biggest lean ${m.tilt}°, hips ${m.left_hip}° and ${m.right_hip}°, warmest servo ${Math.round(m.warm)} °C. It ended because ${m.why}.</p>` : null}
+      ${m?.kind ? html`<p class="muted" style="margin:0">Last move: ${m.kind === 'sit' ? 'sat' : 'on its own feet for'} ${m.seconds} s. Biggest lean ${m.tilt}°, hips ${m.left_hip}° and ${m.right_hip}°, warmest servo ${Math.round(m.warm)} °C. It ended because ${m.why}.</p>` : null}
       ${g.events?.length ? html`<ul class="d-events">${g.events.slice(-3).reverse().map((e) => html`<li key=${e.n} class=${e.bad ? 'bad' : ''}>${e.text}</li>`)}</ul>` : null}
       ${sees.lost_most && sees.lost_most.lost > 50 ? html`<p class="muted small" style="margin:0">Most lost readings since it started: ${sees.lost_most.name.replace(/_/g, ' ')}, ${sees.lost_most.lost} of ${sees.lost_most.of.toLocaleString()}. If one joint is always first, look at its cable.</p>` : null}
       <${Power} power=${sees.power} /><${Limits} /></section>
-    ${hand && ph === 'walk' ? html`<${Drive} duck=${duck} live=${live} api=${api} />` : null}
+    ${up ? html`<${Drive} duck=${duck} live=${live} api=${api} />` : null}
     ${d.todo?.length ? html`<section class="panel"><h2>Needs a look</h2><ul class="b-ready">${d.todo.map((t) => html`<li><span class=${t.level === 'error' ? 'bad' : ''}>${t.level === 'error' ? '!' : '·'}</span><span class="two"><b>${t.msg}</b><small>${t.hint}</small></span></li>`)}</ul></section>` : null}
     <p class="muted small" style="margin:0">Servo setup, the balance sensor, Wi-Fi, the gamepad and the duck's own logs are not in Geas yet: see <a href=${`#/duck/${duck.id}/settings`}>Settings</a>.</p>`;
 }
