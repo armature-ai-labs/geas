@@ -2,16 +2,18 @@
 //! Geas's own connection to a duck, so that the duck's screens are part of Geas: its live state, E-STOP, standing,
 //! walking, and which walk it uses.
 //!
-//! The program that decides stays on the duck (its Studio and robotd). Geas asks; the duck checks and refuses. Three
+//! The program that decides stays on the duck (its Studio and robotd). Geas asks; the duck checks and refuses. Four
 //! rules keep a lost connection from becoming a moving duck:
 //! - Driving is sent again 10 times a second, and only while the page keeps asking. 0.3 s without the page: stop. If
 //!   Geas or the Wi-Fi goes, the duck's own control program stops the walk by itself after half a second.
 //! - E-STOP goes before everything else. Without a receipt in 0.4 s it also goes over a new connection.
+//! - Standing and walking need the guard that runs on the duck itself (guard.rs). It has to agree to each move.
 //! - "Sent" is never shown as "stopped": the duck reads its 15 servos back, and Geas waits for that.
 //!
 //! A password is passed on once and not kept. The sign-in it gives lives in memory until Geas closes.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -23,6 +25,7 @@ use tokio::time::{interval, sleep, timeout, Instant};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::computer::{connect, No, Stream};
+use crate::guard::{self, Guard};
 use crate::{clip, lock, Service};
 
 /// The page asks for the picture several times a second; without it for this long nobody is looking.
@@ -39,6 +42,14 @@ const DONE: Duration = Duration::from_secs(12);
 const SECOND_WAY: Duration = Duration::from_millis(400);
 /// How long the duck's Studio itself waits for its servos to confirm.
 const CONFIRM: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 9 });
+/// A slow walk in m/s and a slow turn in rad/s.
+const PACE: f64 = 0.1;
+const TURN: f64 = 0.4;
+/// From balancing to the first step, and from the last step to standing still.
+const SETTLE: Duration = Duration::from_millis(1000);
+const HALT: Duration = Duration::from_millis(700);
+/// The longest move in seconds. The guard holds to it too.
+const LONGEST: f64 = 20.0;
 /// The duck's Studio takes packages up to this size.
 pub const LARGEST: usize = 64 << 20;
 
@@ -92,6 +103,9 @@ pub struct Link {
     looking: Mutex<Instant>,
     again: Notify,
     over: watch::Sender<bool>,
+    pub guard: Guard,
+    /// Counts the moves asked for, so that an older one ends when something else is pressed.
+    moves: AtomicU64,
 }
 
 /// The ducks Geas is connected to, and the sign-ins it holds.
@@ -161,6 +175,8 @@ pub fn open(s: &Service, duck: &Value) -> Arc<Link> {
         looking: Mutex::new(Instant::now() + LOOKING),
         again: Notify::new(),
         over: watch::channel(false).0,
+        guard: Guard::default(),
+        moves: AtomicU64::new(0),
     });
     items.insert(id, link.clone());
     drop(items);
@@ -169,6 +185,8 @@ pub fn open(s: &Service, duck: &Value) -> Arc<Link> {
         let mut over = l.over.subscribe();
         tokio::select! {
             () = keep(&s, &l, ask_in, stop_in) => {}
+            // A duck with a password is watched only after the right one.
+            () = guard::keep(&s, &l.guard, || s.duck_name(&l.id), &l.host, || lock(&l.shown).phase == "on") => {}
             _ = over.wait_for(|x| *x) => {}
         }
     });
@@ -374,15 +392,121 @@ impl Link {
         timeout(DONE + Duration::from_secs(1), got).await.map_err(|_| "The duck did not answer in time".to_string())?.map_err(|_| gone())?
     }
 
-    /// The duck's own buttons. What may be pressed when is the duck's decision.
-    pub async fn act(&self, what: &str, skill: Option<&str>) -> Result<Value, String> {
+    /// The buttons. The guard on the duck agrees to each move first, then the duck's own program decides.
+    pub async fn act(self: &Arc<Self>, what: &str, seconds: f64, holding: bool) -> Result<Value, String> {
         *lock(&self.held) = None;
-        match what {
-            "stand" | "walk" | "walk_stop" | "sit" => self.ask(json!({ "op": what })).await,
-            "skill" => self.ask(json!({ "op": "skill", "name": skill.unwrap_or("") })).await,
-            "take_over" => self.ask(json!({ "op": "drive", "on": true, "force": true })).await,
-            _ => Err("The duck has no such button".into()),
+        let me = self.moves.fetch_add(1, SeqCst) + 1;
+        let seconds = if seconds.is_finite() { seconds.clamp(1.0, LONGEST) } else { 2.0 };
+        if what == "take_over" {
+            return self.ask(json!({ "op": "drive", "on": true, "force": true })).await;
         }
+        if what == "stop" {
+            // Without the guard, the duck's own stop: it holds its last pose.
+            return match self.guard.ask(json!({ "do": "ease", "why": "you pressed Stop" }), Duration::from_secs(3)).await {
+                Ok(()) => Ok(Value::Null),
+                Err(_) => self.ask(json!({ "op": "walk_stop" })).await,
+            };
+        }
+        if !["stand", "balance", "walk", "back", "left", "right", "drive", "sit", "off"].contains(&what) {
+            return Err("There is no such move".into());
+        }
+        if !holding {
+            return Err("First hold the duck by its body, and say so.".into());
+        }
+        if what == "off" {
+            return self.guard.ask(json!({ "do": "off" }), Duration::from_secs(8)).await.map(|()| Value::Null);
+        }
+        let sitting = self.guard.phase().as_deref() == Some("sit");
+        let (kind, limit) = match what {
+            "stand" if sitting => ("rise", 2.0),
+            "stand" | "balance" | "sit" => (what, seconds),
+            "drive" => ("walk", LONGEST),
+            // The walk gets its balance first and comes to a halt after.
+            _ => ("walk", (seconds + SETTLE.as_secs_f64() + HALT.as_secs_f64() + 1.5).min(LONGEST)),
+        };
+        self.guard.ask(json!({ "do": "arm", "kind": kind, "limit": limit }), Duration::from_secs(3)).await?;
+        let op = if what == "stand" { "stand" } else { "walk" };
+        if let Err(e) = self.ask(json!({ "op": op })).await {
+            let _ = self.guard.ask(json!({ "do": "ease", "why": "the duck refused" }), Duration::from_secs(3)).await;
+            return Err(e);
+        }
+        let go = match what {
+            "walk" => (PACE, 0.0),
+            "back" => (-PACE, 0.0),
+            "left" => (0.0, TURN),
+            "right" => (0.0, -TURN),
+            "sit" => {
+                self.until(me, "sit").await?;
+                sleep(SETTLE).await;
+                if let Err(e) = self.ask(json!({ "op": "sit" })).await {
+                    let _ = self.guard.ask(json!({ "do": "ease", "why": "the duck did not sit down" }), Duration::from_secs(3)).await;
+                    return Err(e);
+                }
+                return Ok(Value::Null);
+            }
+            _ => return Ok(Value::Null),
+        };
+        let l = self.clone();
+        tokio::spawn(async move { l.steps(me, go, Duration::from_secs_f64(seconds)).await });
+        Ok(Value::Null)
+    }
+
+    /// Wait until the guard sees this move.
+    async fn until(&self, me: u64, phase: &str) -> Result<(), String> {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(4) {
+            if self.guard.phase().as_deref() == Some(phase) {
+                return Ok(());
+            }
+            if self.moves.load(SeqCst) != me {
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        Err("The move did not start".into())
+    }
+
+    /// Walk or turn for a time, halt, and stand still. Ends early when something else is pressed, when nobody looks at
+    /// the page any more, or when the guard has stopped it.
+    async fn steps(&self, me: u64, (speed, turn): (f64, f64), long: Duration) {
+        let mine = || self.moves.load(SeqCst) == me && self.guard.phase().as_deref() == Some("walk");
+        if self.until(me, "walk").await.is_err() {
+            return;
+        }
+        sleep(SETTLE).await;
+        let limits = lock(&self.shown).pad["virtual"]["limits"].clone();
+        // The duck ignores the first tenth of a stick.
+        let part = |want: f64, most: &Value, usual: f64| if want == 0.0 { 0.0 } else { want.signum() * (want.abs() / most.as_f64().filter(|m| *m > 0.0).unwrap_or(usual)).clamp(0.12, 1.0) };
+        let (forward, turn) = (part(speed, &limits["v"], 0.4), part(turn, &limits["w"], 1.5));
+        let start = Instant::now();
+        while start.elapsed() < long && mine() && self.watched() {
+            if self.drive(forward, 0.0, turn).is_err() {
+                break;
+            }
+            sleep(Duration::from_millis(80)).await;
+        }
+        if self.moves.load(SeqCst) == me {
+            *lock(&self.held) = None;
+            sleep(HALT).await;
+            if mine() {
+                let _ = self.guard.ask(json!({ "do": "ease", "why": "the walk is done" }), Duration::from_secs(3)).await;
+            }
+        }
+    }
+
+    /// A duck that was switched on with folded legs thinks it is sitting. With its legs straight, its control program
+    /// starts again and looks anew.
+    pub async fn look_anew(&self, s: &Service) -> Result<Value, String> {
+        if !self.guard.is("torque", &json!(false)) {
+            return Err("Its motors have to be off first.".into());
+        }
+        if !self.guard.is("where", &json!("straight")) {
+            return Err("Straighten its legs first and keep holding them.".into());
+        }
+        let csrf = lock(&self.shown).csrf.clone();
+        let web = Web { host: self.host.clone(), port: self.port, cookie: s.0.links.cookie(&self.id), csrf };
+        let (_, _, v) = web.ask("/api/robotd/restart".into(), Some(b"{}".to_vec()), Duration::from_secs(60)).await?;
+        if v["ok"] == true { Ok(Value::Null) } else { Err(clip(v["error"].as_str().or(v["message"].as_str()).unwrap_or("The duck did not say why"), 300)) }
     }
 
     /// A direction, held for now. All zero: let go.
@@ -390,6 +514,9 @@ impl Link {
         let f = |x: f64| if x.is_finite() { x.clamp(-1.0, 1.0) } else { 0.0 };
         if lock(&self.shown).phase != "on" {
             return Err("There is no connection to the duck".into());
+        }
+        if (forward, left, turn) != (0.0, 0.0, 0.0) && self.guard.phase().as_deref() != Some("walk") {
+            return Err("The automatic stop is not watching a walk, so Geas does not drive.".into());
         }
         *lock(&self.held) = Some(Held { forward: f(forward), left: f(left), turn: f(turn), at: Instant::now() });
         Ok(())
@@ -399,6 +526,9 @@ impl Link {
     /// `Ok`: the duck took it. Whether the servos let go is `confirmed`.
     pub async fn estop(&self, cookie: Option<String>) -> Result<(), String> {
         *lock(&self.held) = None;
+        self.moves.fetch_add(1, SeqCst);
+        // A third way, which also keeps the guard from easing a duck that was just told to let go.
+        self.guard.tell(json!({ "do": "off", "why": "E-STOP" }));
         self.look(CONFIRM);
         let why = Mutex::new("the duck did not answer".to_string());
         let note = |e: String| {
@@ -461,7 +591,7 @@ impl Link {
         let (st, pad) = (&x.state, &x.pad);
         let m = &pad["motion"];
         json!({
-            "phase": x.phase, "was_on": x.was_on, "why": x.why, "moving": x.moving, "drive_why": x.drive_why,
+            "guard": self.guard.view(), "phase": x.phase, "was_on": x.was_on, "why": x.why, "moving": x.moving, "drive_why": x.drive_why,
             "age_ms": x.state_at.map(|t| t.elapsed().as_millis() as u64),
             "duck": {
                 "posture": st["posture"], "robotd_ok": st["robotd_ok"], "robotd_age_ms": st["robotd_age_ms"], "battery": st["battery"],
@@ -596,6 +726,11 @@ impl Link {
     }
 
     pub async fn use_walk(&self, s: &Service, id: &str) -> Result<Value, String> {
+        let now = self.walks(s).await?;
+        let to = now["items"].as_array().into_iter().flatten().find(|i| i["id"] == id).cloned().unwrap_or_default();
+        if guard::straight(&to["task"]) || self.guard.straight_walk() {
+            return Err("Walks for straight legs need their own settings on the duck and a restart with the legs in place. Use the install script that came with the walk. Nothing changed.".into());
+        }
         let body = json!({ "op": "select", "slot": "walk", "id": id }).to_string().into_bytes();
         self.models(s, "/api/models/op", Some(body), Duration::from_secs(60)).await
     }

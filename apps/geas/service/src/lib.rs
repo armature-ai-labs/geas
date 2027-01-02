@@ -11,6 +11,7 @@
 
 mod computer;
 mod ducks;
+mod guard;
 mod guide;
 mod link;
 mod version;
@@ -59,6 +60,8 @@ pub struct Options {
     pub build: Build,
     /// Where a duck's Studio answers.
     pub duck_port: u16,
+    /// The ssh program, for the guard on a duck.
+    pub ssh: PathBuf,
     pub probe: Probe,
     pub fetch: Fetch,
 }
@@ -74,6 +77,7 @@ impl Options {
             lan: false,
             build,
             duck_port: ducks::PORT,
+            ssh: std::env::var_os("GEAS_SSH").map_or_else(|| "ssh".into(), PathBuf::from),
             probe: Arc::new(ducks::probe),
             fetch: Arc::new(move || version::fetch_releases(&v)),
         }
@@ -100,6 +104,7 @@ struct Inner {
     changelog: PathBuf,
     log: Mutex<Log>,
     estop: Mutex<EStop>,
+    ssh: PathBuf,
     ducks: Mutex<ducks::Ducks>,
     checks: computer::Checks,
     links: link::Links,
@@ -173,6 +178,7 @@ pub fn start(o: Options) -> Result<Service, String> {
         changelog,
         log: Mutex::default(),
         estop: Mutex::default(),
+        ssh: o.ssh.clone(),
         ducks: Mutex::new(ducks::Ducks::load(ducks::file(&o.data))),
         checks: computer::Checks::new(o.data.join("duck-checks"), o.duck_port),
         links: link::Links::new(o.duck_port),
@@ -425,6 +431,7 @@ impl Service {
             .route("/api/ducks/{id}/estop", post(link_estop))
             .route("/api/ducks/{id}/do", post(link_do))
             .route("/api/ducks/{id}/drive", post(link_drive))
+            .route("/api/ducks/{id}/look-anew", post(link_look_anew))
             .route("/api/ducks/{id}/walks", get(walks_get))
             .route("/api/ducks/{id}/walks/use", post(walks_use))
             .route("/api/ducks/{id}/walks/import", post(walks_import).layer(DefaultBodyLimit::max(link::LARGEST)))
@@ -762,7 +769,7 @@ async fn link_do(State(s): S, Param(id): Param<String>, body: Bytes) -> Response
         Err(r) => return r,
     };
     let what = v["do"].as_str().unwrap_or("").to_string();
-    if what != "walk_stop" {
+    if what != "stop" && what != "off" {
         if let Err(r) = not_stopped(&s) {
             return r;
         }
@@ -771,19 +778,40 @@ async fn link_do(State(s): S, Param(id): Param<String>, body: Bytes) -> Response
         Ok(l) => l,
         Err(r) => return r,
     };
-    let r = l.act(&what, v["name"].as_str()).await;
+    let r = l.act(&what, v["seconds"].as_f64().unwrap_or(2.0), v["holding"] == true).await;
     let name = s.duck_name(&id);
     let label = match what.as_str() {
         "stand" => "stand up",
-        "walk" => "start walking",
-        "walk_stop" => "stop walking",
+        "balance" => "balance",
+        "walk" => "walk forward",
+        "back" => "walk back",
+        "left" => "turn left",
+        "right" => "turn right",
+        "drive" => "walk, driven by hand",
         "sit" => "sit down",
+        "stop" => "stop",
+        "off" => "motors off",
         "take_over" => "take over the controls",
-        _ => v["name"].as_str().unwrap_or("?"),
+        _ => "?",
     };
     match &r {
         Ok(_) => s.log(&format!("{name}: {label}"), "info", &name, "duck"),
         Err(e) => s.log(&format!("{name}: {label} refused: {e}"), "warn", &name, "duck"),
+    };
+    said(r)
+}
+
+/// Restart the duck's control program, so that it sees its straight legs.
+async fn link_look_anew(State(s): S, Param(id): Param<String>) -> Response {
+    let l = match not_stopped(&s).and_then(|()| linked(&s, &id)) {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    let r = l.look_anew(&s).await;
+    let name = s.duck_name(&id);
+    match &r {
+        Ok(_) => s.log(&format!("{name}: its control program started again with straight legs"), "info", &name, "duck"),
+        Err(e) => s.log(&format!("{name}: its control program was not restarted: {e}"), "warn", &name, "duck"),
     };
     said(r)
 }

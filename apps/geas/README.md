@@ -16,6 +16,8 @@ Hiwonder SO-101 arms, and, as they arrive, the SO-102 and the I2RT YAM. Mac, Win
   Several ducks at once.
 - **Build a duck:** battery check, parts list, 35 steps, wiring for two kinds of battery, a power test and the check
   before a first walk ([docs/build-a-duck.md](../../docs/build-a-duck.md)).
+- **Drive a duck:** one-press commands that end by themselves, and an automatic stop that runs on the duck
+  ([docs/drive-a-duck.md](../../docs/drive-a-duck.md)).
 - **Stopping:** an E-STOP for each duck whose Studio is open, and Stop all for everything (details under Safety).
 - **Models** (desktop app): which AI model would handle a robot's request, where it runs (on the robot, an edge box,
   the cloud or the browser), the expected latency, the fallback chain and why every other model was ruled out.

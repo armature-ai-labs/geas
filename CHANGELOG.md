@@ -9,13 +9,23 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 
 ### Added
 - A microDuck's own screens, in Geas: open the duck and it connects, with its pose, battery, servos and balance sensor live.
-  Stand up, start walking, drive with buttons or arrow keys, sit down, see which walk it uses, change it or add one from a
-  file. E-STOP goes straight to the duck, without its Studio window, and says "let go" only after the duck has read its 15
+  See which walk it uses, change it or add one from a file. E-STOP goes straight to the duck, without its Studio window, and says "let go" only after the duck has read its 15
   servos back; if a connection hangs, it goes over a second one. Letting go of a button, leaving the page, closing Geas or
   losing the Wi-Fi stops the walk. Ducks with a password work: Geas passes it on and keeps only the sign-in, until it
   closes. The duck's Studio program still decides what is allowed. Servo setup, the balance sensor, Wi-Fi, the gamepad, chat
   and the duck's logs are still on its own pages, under Settings. Tested against the duck's real Studio with a simulated
   control program, not on a real duck yet.
+- Commands for a duck, each one press or one key: Stand up, Balance 2 or 5 s, Walk 2 or 5 s, Back, Turn left or right, Drive
+  for up to 20 s, Stop, Motors off. Each ends by itself. Sit down is refused for walks that stand with straight legs.
+- An automatic stop that runs on the duck itself, 50 times a second. Geas sends it over ssh and installs nothing; without it
+  Geas does not stand a duck up or walk it. It eases the duck to standing on a lean, twisting or swinging hips, a servo at
+  45 °C, a low battery, or when Geas or the Wi-Fi goes; it switches the motors off past 35° of lean, on lost servo
+  readings, or at 55 °C. It refuses to start with a low battery, a loose servo cable, folded legs or a warm servo. See
+  docs/drive-a-duck.md.
+- Starting position: Geas shows whether the duck is sitting, neutral or standing, and leads from there to standing. A duck
+  that was switched on with folded legs thinks it is sitting; Geas notices, and restarts its control program once the legs
+  are straight.
+- Voltage, motor current and drive of each servo, as the servos report them.
 - Builds between releases have their own version, such as 0.3.0-dev.64, in the sidebar, About and Finder.
   `scripts/mac-app.sh` builds, signs and installs one in place of the Geas before it. See docs/releasing.md.
 - If macOS keeps Geas off the local network, Geas says so and where to allow it, instead of "check the duck is on".
