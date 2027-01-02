@@ -192,3 +192,14 @@ progress { flex: 1 1 200px; height: 6px; accent-color: var(--accent); }
 .b-scale small { position: absolute; top: 22px; transform: translateX(-50%); color: var(--muted); white-space: nowrap; } .b-scale small.ok { color: var(--good); }
 .b-says { margin: 0; font-weight: 600; } .b-says.ok { color: var(--good); } .b-says.bad { color: var(--bad); }
 .b-ready { list-style: none; margin: 0; padding: 0; } .b-ready li { display: flex; gap: 12px; padding: 8px 0; border-top: 1px solid var(--rule); }
+
+/* A duck's own screens (ui/duckctl.js) */
+.d-stop { min-height: 52px; padding: 0 26px; font-size: 16px; }
+.d-said { max-width: 46ch; font-size: 13px; }
+.d-drive { display: flex; flex-wrap: wrap; gap: 28px; align-items: center; }
+.d-pad { display: grid; grid-template-columns: repeat(3, 72px); grid-template-rows: repeat(3, 60px); gap: 8px; border-radius: 14px; padding: 6px; }
+.d-pad button { border: 1px solid var(--rule-strong); border-radius: 12px; background: var(--panel-2); color: var(--ink); display: grid; place-items: center; touch-action: none; user-select: none; }
+.d-pad button:hover { border-color: var(--accent); } .d-pad button.on { background: var(--accent); border-color: var(--accent); color: var(--canvas); }
+.d-pad svg { width: 26px; height: 26px; fill: currentColor; }
+.d-forward { grid-area: 1 / 2; } .d-left { grid-area: 2 / 1; } .d-right { grid-area: 2 / 3; } .d-back { grid-area: 3 / 2; }
+.d-walks { list-style: none; margin: 0; padding: 0; } .d-walks li { display: flex; gap: 14px; align-items: center; padding: 10px 0; border-top: 1px solid var(--rule); }

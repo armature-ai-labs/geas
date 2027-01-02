@@ -145,23 +145,25 @@ fn stop_duck(app: AppHandle, id: String) -> Result<serde_json::Value, String> {
 
 /// Keep the latch and what each device answered. The hardware was told before this; without a service only the
 /// record is missing.
-fn record_stop(local: &Local, source: &str, devices: &[serde_json::Value]) -> serde_json::Value {
+fn record_stop(local: &Local, source: &str, devices: &[serde_json::Value], ducks: Vec<serde_json::Value>) -> serde_json::Value {
     match &local.0 {
-        Ok(s) => s.stop_all(source, devices),
+        Ok(s) => s.keep_stop(source, devices, ducks),
         Err(_) => serde_json::json!({ "latched": !devices.is_empty(), "results": devices }),
     }
 }
 
 #[tauri::command]
 fn stop_all(app: AppHandle, source: Option<String>) -> Result<serde_json::Value, String> {
-    // Arms first, straight from here (the service is told after): each stops, comes down slowly and lets go.
+    // Ducks first: that only sends, and what they confirm follows. Then the arms, straight from here: each stops,
+    // comes down slowly and lets go.
+    let linked = app.state::<Local>().0.as_ref().map(geas_service::Service::stop_ducks).unwrap_or_default();
     let arms = app.state::<arms::Arms>().stop_all();
     let ducks = stop_duck_windows(&app);
     #[cfg(unix)]
     app.state::<operate::Operate>().stop();
     let source = source.unwrap_or_else(|| "button".into());
     let devices: Vec<serde_json::Value> = ducks.into_iter().chain(arms).collect();
-    Ok(record_stop(&app.state::<Local>(), &source, &devices))
+    Ok(record_stop(&app.state::<Local>(), &source, &devices, linked))
 }
 
 #[tauri::command]
@@ -394,13 +396,13 @@ mod tests {
         o.fetch = std::sync::Arc::new(|| Ok("[]".into()));
         let local = super::Local(geas_service::start(o));
         let arm = [serde_json::json!({ "id": "sim-1", "name": "Amber", "ok": true, "result": "coming down slowly" })];
-        assert_eq!(super::record_stop(&local, "Esc", &[])["latched"], false);
-        let st = super::record_stop(&local, "Esc", &arm);
+        assert_eq!(super::record_stop(&local, "Esc", &[], vec![])["latched"], false);
+        let st = super::record_stop(&local, "Esc", &arm, vec![]);
         assert_eq!((&st["latched"], &st["results"][0]["name"]), (&true.into(), &"Amber".into()));
         assert_eq!(local.0.as_ref().unwrap().estop()["latched"], true);
         let none = super::Local(Err("port in use".into()));
-        assert_eq!(super::record_stop(&none, "Esc", &arm)["latched"], true);
-        assert_eq!(super::record_stop(&none, "Esc", &[])["latched"], false);
+        assert_eq!(super::record_stop(&none, "Esc", &arm, vec![])["latched"], true);
+        assert_eq!(super::record_stop(&none, "Esc", &[], vec![])["latched"], false);
         std::fs::remove_dir_all(data).unwrap();
     }
 
