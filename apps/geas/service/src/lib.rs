@@ -11,6 +11,7 @@
 
 mod computer;
 mod ducks;
+mod guide;
 mod version;
 
 use std::collections::VecDeque;
@@ -33,6 +34,7 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
 pub use ducks::valid_host;
+pub use guide::link as guide_link;
 pub use version::Build;
 
 const KEEP: usize = 2000;
@@ -44,7 +46,7 @@ pub type Probe = Arc<dyn Fn(&str, Duration) -> Value + Send + Sync>;
 pub type Fetch = Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
 
 pub struct Options {
-    /// Where the user's files are: ducks.json, duck-checks/, settings.json, studio-log.jsonl.
+    /// Where the user's files are: ducks.json, duck-checks/, duck-build.json, settings.json, studio-log.jsonl.
     pub data: PathBuf,
     /// The app's screens.
     pub ui: PathBuf,
@@ -99,6 +101,7 @@ struct Inner {
     estop: Mutex<EStop>,
     ducks: Mutex<ducks::Ducks>,
     checks: computer::Checks,
+    building: Mutex<guide::Build>,
     check_updates: Mutex<bool>,
     update: Mutex<Option<Value>>,
     checking: tokio::sync::Mutex<()>,
@@ -170,6 +173,7 @@ pub fn start(o: Options) -> Result<Service, String> {
         estop: Mutex::default(),
         ducks: Mutex::new(ducks::Ducks::load(ducks::file(&o.data))),
         checks: computer::Checks::new(o.data.join("duck-checks"), o.duck_port),
+        building: Mutex::new(guide::Build::load(o.data.join("duck-build.json"))),
         check_updates: Mutex::new(settings.and_then(|v| v["check_updates"].as_bool()).unwrap_or(true)),
         update: Mutex::default(),
         checking: tokio::sync::Mutex::default(),
@@ -374,6 +378,8 @@ impl Service {
             .route("/api/ducks/{id}/computer", get(duck_computer))
             .route("/api/ducks/{id}/computer/check", post(duck_check_start))
             .route("/api/ducks/{id}/computer/stop", post(duck_check_stop))
+            .route("/api/ducks/{id}/ready", get(duck_ready))
+            .route("/api/build", get(build_get).post(build_post))
             .route("/api/estop", get(estop_get).post(estop_post))
             .route("/api/estop/reset", post(estop_reset))
             .route("/api/logs", get(logs).post(log_post))
@@ -622,6 +628,38 @@ async fn duck_check_stop(State(s): S, Param(id): Param<String>) -> Response {
         return no_duck();
     }
     reply(StatusCode::OK, &json!({ "ok": s.0.checks.stop(&id).await }))
+}
+
+/// What the duck says about itself before a first walk. Reads only, like the computer check.
+async fn duck_ready(State(s): S, Param(id): Param<String>) -> Response {
+    let Some(d) = lock(&s.0.ducks).get(&id).cloned() else { return no_duck() };
+    match computer::look(d["host"].as_str().unwrap_or(""), s.0.o.duck_port).await {
+        Ok(state) => ok(json!({ "ready": guide::ready(&state) })),
+        Err(e) => fail(StatusCode::BAD_GATEWAY, &e),
+    }
+}
+
+/// The guide to building a duck, with how far this person is.
+async fn build_get(State(s): S) -> Response {
+    ok(lock(&s.0.building).view())
+}
+
+async fn build_post(State(s): S, body: Bytes) -> Response {
+    let v = match object(&body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let (changed, view) = {
+        let mut b = lock(&s.0.building);
+        (b.change(&v), b.view())
+    };
+    match changed {
+        Ok(()) => {
+            s.tell(json!({ "type": "build" }));
+            ok(view)
+        }
+        Err(e) => fail(BAD, &e),
+    }
 }
 
 async fn estop_get(State(s): S) -> Response {

@@ -248,8 +248,15 @@ fn session(host: &str, port: u16) -> Result<(), String> {
     }
 }
 
-/// Follow a duck's state for `length`. `Err` says why it stopped early.
-async fn read(host: &str, port: u16, length: Duration, keep: impl Fn(Sample)) -> Result<(), String> {
+type Stream = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// What a page sends to keep the stream going. It is all that Geas sends.
+fn heartbeat() -> Message {
+    Message::text(json!({ "t": "hb", "route": "/geas", "visible": true, "pad_visible": false }).to_string())
+}
+
+/// Open the state stream of a duck's Studio, as its own page does.
+async fn connect(host: &str, port: u16) -> Result<Stream, String> {
     let lost = || format!("Can't reach {host}.");
     let h = host.to_string();
     tokio::task::spawn_blocking(move || session(&h, port)).await.map_err(|_| lost())??;
@@ -260,12 +267,37 @@ async fn read(host: &str, port: u16, length: Duration, keep: impl Fn(Sample)) ->
     let limits = WebSocketConfig::default().max_message_size(Some(1 << 22));
     let connect = tokio_tungstenite::connect_async_with_config(ask, Some(limits), true);
     let (ws, _) = timeout(ANSWER, connect).await.map_err(|_| lost())?.map_err(|_| lost())?;
-    let (mut out, mut inp) = ws.split();
+    Ok(ws)
+}
+
+/// The duck's state, once. Just after it starts some numbers are still missing: wait a few seconds for them.
+pub async fn look(host: &str, port: u16) -> Result<Value, String> {
+    let (mut out, mut inp) = connect(host, port).await?.split();
+    let until = Instant::now() + ANSWER;
+    let mut state = None;
+    let _ = timeout(ANSWER, out.send(heartbeat())).await;
+    while let Ok(Some(Ok(m))) = tokio::time::timeout_at(until, inp.next()).await {
+        let Message::Text(t) = m else { continue };
+        let v: Value = serde_json::from_str(&t).unwrap_or_default();
+        if v["t"] != "state" {
+            continue;
+        }
+        let whole = v["robotd_ok"] == true && v["servos"]["online"].is_number() && v["battery"]["volts"].is_number() && v["imu"]["status"].is_string();
+        state = Some(v);
+        if whole {
+            break;
+        }
+    }
+    state.ok_or_else(|| "The duck did not send its state.".into())
+}
+
+/// Follow a duck's state for `length`. `Err` says why it stopped early.
+async fn read(host: &str, port: u16, length: Duration, keep: impl Fn(Sample)) -> Result<(), String> {
+    let (mut out, mut inp) = connect(host, port).await?.split();
 
     let start = Instant::now();
     let mut last: Option<Instant> = None;
     let mut beat = interval(Duration::from_secs(2));
-    let heartbeat = json!({ "t": "hb", "route": "/geas", "visible": true, "pad_visible": false }).to_string();
     loop {
         let msg = tokio::select! {
             biased;
@@ -274,7 +306,7 @@ async fn read(host: &str, port: u16, length: Duration, keep: impl Fn(Sample)) ->
                 return Err("The duck stopped reporting its step rate. Is its control program running?".into());
             }
             _ = beat.tick() => {
-                let sent = timeout(ANSWER, out.send(Message::text(heartbeat.as_str()))).await;
+                let sent = timeout(ANSWER, out.send(heartbeat())).await;
                 if !matches!(sent, Ok(Ok(()))) {
                     return Err("Lost the connection to the duck.".into());
                 }

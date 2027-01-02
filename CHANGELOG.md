@@ -8,6 +8,11 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 ## [Unreleased]
 
 ### Added
+- Build a duck, in the app: from a box of parts to the check before a first walk. A battery check first, because the two
+  batteries (NP-F550, or a pack of two 18650 cells) are wired differently; then the parts list, 35 steps with a turnable
+  sketch, and a power test. Wiring steps wait for a right reading on your meter. Before the walk, Geas reads from the duck
+  which servos answer, its balance sensor and its battery, and sends it no commands: the walk starts in the duck's own
+  Studio. The original manual, 3D model and videos are not in Geas; it links to their authors. See docs/build-a-duck.md.
 - Operate: type to a simulated microDuck, in the app or with `geas operate` in a terminal. A language model on this
   computer (Ollama, LM Studio, or any server with OpenAI's chat format) or in the cloud with your own key
   (Anthropic, OpenAI, Google, OpenRouter) picks from seven skills; Geas runs each one, measures what really

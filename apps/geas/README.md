@@ -14,6 +14,8 @@ Hiwonder SO-101 arms, and, as they arrive, the SO-102 and the I2RT YAM. Mac, Win
 - **microDuck:** add a duck by its address (a read-only check first: nothing on the duck changes), give it a
   nickname, see whether it answers and which Studio version it runs, and open its own Studio in a window of the app.
   Several ducks at once.
+- **Build a duck:** battery check, parts list, 35 steps, wiring for two kinds of battery, a power test and the check
+  before a first walk ([docs/build-a-duck.md](../../docs/build-a-duck.md)).
 - **Stopping:** an E-STOP for each duck whose Studio is open, and Stop all for everything (details under Safety).
 - **Models** (desktop app): which AI model would handle a robot's request, where it runs (on the robot, an edge box,
   the cloud or the browser), the expected latency, the fallback chain and why every other model was ruled out.

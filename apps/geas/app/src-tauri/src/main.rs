@@ -103,6 +103,15 @@ fn open_releases(app: AppHandle, tag: Option<String>) -> Result<(), String> {
     app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
 }
 
+/// Open a page of the building guide's authors (videos, manual, 3D model) in the default browser. Only the pages the
+/// guide itself lists; the page hands over a name, never a URL.
+#[tauri::command]
+fn open_guide_link(app: AppHandle, name: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let url = geas_service::guide_link(&name).ok_or("The guide has no such page")?;
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
 fn valid_tag(t: &str) -> bool {
     let rest = t.strip_prefix('v').unwrap_or("");
     let (core, pre) = match rest.split_once('-') {
@@ -242,7 +251,7 @@ fn arms_release(arms: tauri::State<arms::Arms>) {
 #[cfg(unix)]
 fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
-        stop_all, stop_duck, open_ducks, open_duck, app_info, open_releases,
+        stop_all, stop_duck, open_ducks, open_duck, app_info, open_releases, open_guide_link,
         arms_scan, arms_list, arm_torque, arm_lower, arm_nudge, arm_measure, arm_calibrate, arm_rename, arm_role, arms_release,
         models::models_overview, models::models_route, models::models_key_set, models::models_key_clear,
         models::models_config_edit, models::models_config_check,
@@ -253,7 +262,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
 #[cfg(not(unix))]
 fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
-        stop_all, stop_duck, open_ducks, open_duck, app_info, open_releases,
+        stop_all, stop_duck, open_ducks, open_duck, app_info, open_releases, open_guide_link,
         arms_scan, arms_list, arm_torque, arm_lower, arm_nudge, arm_measure, arm_calibrate, arm_rename, arm_role, arms_release,
         models::models_overview, models::models_route, models::models_key_set, models::models_key_clear,
         models::models_config_edit, models::models_config_check
