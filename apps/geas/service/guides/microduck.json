@@ -302,7 +302,7 @@
    "id": "standoff",
    "name": "Brass standoff, M2, about 10 mm",
    "qty": 1,
-   "source": "check",
+   "source": "kit",
    "about": "Under the hub",
    "group": "Bearings and screws"
   },
@@ -550,7 +550,7 @@
    "id": "threadlocker",
    "name": "Threadlocker, medium strength",
    "qty": 1,
-   "source": "check",
+   "source": "kit",
    "about": "Such as Loctite 243",
    "group": "Cables and tools"
   },
@@ -574,7 +574,7 @@
    "id": "wire18",
    "name": "Silicone wire, 18 AWG, red and black",
    "qty": 1,
-   "source": "check",
+   "source": "kit",
    "about": "Battery, fuse, switch",
    "group": "Cables and tools"
   },
@@ -582,7 +582,7 @@
    "id": "shrink",
    "name": "Heat-shrink tube and polyimide tape",
    "qty": 1,
-   "source": "check",
+   "source": "kit",
    "about": "For every bare joint",
    "group": "Cables and tools"
   },
@@ -590,7 +590,7 @@
    "id": "urt",
    "name": "Feetech URT-2 board and its cable",
    "qty": 1,
-   "source": "check",
+   "source": "kit",
    "about": "Sets the servo IDs from your computer",
    "group": "Cables and tools"
   },
@@ -638,7 +638,7 @@
    "id": "wire26",
    "name": "Thin wire, 26 to 28 AWG",
    "qty": 1,
-   "source": "check",
+   "source": "kit",
    "about": "Three wires for the slide switch",
    "group": "Cables and tools",
    "battery": "np-f550"
