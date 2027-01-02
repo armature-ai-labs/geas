@@ -9,8 +9,9 @@
   their feature is used: SAM2 masking, writing LeRobot datasets in LeRobot's exact format, ROS 2 for the YAM. The
   local service (device list, nicknames, stop latch, log, update check) is Rust too since 31 Dec 2026 and runs
   inside the app, so it ends when the app does, also when the app is forced to close.
-- **microDuck:** its Studio keeps running on the duck and keeps working in a browser. The app opens it in its own
-  window; while it is open, the app can press its E-STOP.
+- **microDuck:** its Studio program keeps running on the duck, decides what is allowed there and keeps working in a
+  browser. Geas has its own screens for it (2 Jan 2027) and one connection per duck (`service/src/link.rs`): state, E-STOP,
+  stand, walk, drive, walks. What they do not have yet opens in the duck's own window.
 - **Arms:** several at once, also of the same type, one worker per device. Every arm gets a nickname, tied to its USB
   adapter's serial number, not its port. On arms Armature owns, the name is also stored on the arm; on anyone
   else's, the user chooses.

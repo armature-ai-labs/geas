@@ -805,7 +805,7 @@ function App() {
   else if (route === '/models') page = html`<${ModelsPage} devices=${devices} estop=${estop} />`;
   else if (route === '/settings') page = html`<${Settings} about=${about} update=${update} setUpdate=${setUpdate} setAbout=${setAbout} />`;
   else if (route === '/operate') page = html`<${Operate} />`;
-  else if (route === '/build' || route.startsWith('/build/')) page = html`<${BuildPage} route=${route} build=${build} ducks=${devices?.ducks || []} api=${api} openDuck=${openDuck} refreshOpen=${refreshOpen} StopDuck=${StopDuck} openIds=${openIds} />`;
+  else if (route === '/build' || route.startsWith('/build/')) page = html`<${BuildPage} route=${route} build=${build} ducks=${devices?.ducks || []} api=${api} StopDuck=${StopDuck} openIds=${openIds} />`;
   else if (armId) page = html`<${ArmPage} id=${armId} arms=${arms} />`;
   else if (isGeasRoute(route)) page = html`<${GeasView} route=${route} />`;
   else if (duckId) page = html`<${DuckPage} id=${duckId} tab=${duckTab} devices=${devices} openIds=${openIds} refreshOpen=${refreshOpen} stopped=${estop?.latched} />`;

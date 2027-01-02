@@ -43,8 +43,8 @@ Download button. Every change is listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Safety
 
-- **Each device has its own stop** on its card and page: the E-STOP for a microDuck (while its Studio is open in
-  the app) and Stop for an arm. A stopped SO-101 comes down slowly, then its torque goes off; a second stop on the
+- **Each device has its own stop** on its card and page: the E-STOP for a microDuck (once Geas is
+  connected to it) and Stop for an arm. A stopped SO-101 comes down slowly, then its torque goes off; a second stop on the
   way down cuts the power at once, and it drops.
 - **Stop all** stops every connected device at once: Esc (unless a dialog is open), Cmd/Ctrl+. or Armature Studio ›
   Stop All Hardware, and a small "Stop all" in the top bar while two or more devices are connected. It stays on
@@ -62,8 +62,8 @@ Armature Studio (Tauri app)
 │                                                            ├── models: Commutator's router (library)
 │                                                            └── 3D: depth fusion, robot kinematics (from lerobot_3d)
 ├── main window ── http://127.0.0.1:<port>/ ── local service: device list, nicknames, stop-all latch, one log,
-│                                              update check (inside the app)
-└── one window per microDuck ── http://<duck>:8000/   (the duck's own Studio: setup, IMU, gamepad, chat)
+│                                              update check, the connection to each duck (inside the app)
+└── one window per microDuck ── http://<duck>:8000/   (what Geas's own duck screens do not have yet: servo setup, IMU, gamepad, chat)
 ```
 
 - `app/`: the Tauri shell (Rust). Starts the local service, opens duck windows, stops one device or all of them,

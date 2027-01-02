@@ -226,7 +226,7 @@ export function DuckWalks({ duck, live, api }) {
   };
   const straight = (i) => /zero-?pose|straight/i.test(i.task || '');
   return html`<section class="panel"><h2>Walks on this duck</h2>
-      <p class="muted" style="margin:0">For the first real walk, use the one that came on the card. If the duck walks with it, its servos and balance sensor are good, and a new walk is worth trying.</p>
+      <p class="muted" style="margin:0">For the first real walk, use one that other ducks already walk with. If yours walks too, its servos and balance sensor are good, and a new walk is worth trying. The one on the original SD card is by kissqy: free for personal use, and a company needs the author's permission.</p>
       ${w ? html`<ul class="d-walks">${w.items.map((i) => html`<li><span class="two grow"><b>${i.name}</b>
           <small>${[i.on_card ? 'Came on the card' : 'Added later', straight(i) ? 'stands with straight legs' : null, i.installed ? null : 'its file is missing'].filter(Boolean).join(' · ')}</small></span>
           ${i.in_use ? html`<span class="chip ok">In use</span>` : html`<button type="button" class="btn" disabled=${!w.can_change || !!busy || !i.installed} onClick=${() => use(i)}>${busy === i.id ? 'Changing…' : 'Use this walk'}</button>`}</li>`)}</ul>
