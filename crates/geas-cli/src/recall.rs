@@ -15,9 +15,10 @@ use base64::prelude::{Engine as _, BASE64_STANDARD};
 use clap::{Args, Subcommand};
 use serde_json::{json, Value};
 
+use crate::map;
 use crate::operate::{llm::Fail, own};
 
-type R<T> = Result<T, String>;
+pub type R<T> = Result<T, String>;
 
 /// Pictures of one moment count once: this many seconds apart, they show much the same.
 const SAME: f64 = 3.0;
@@ -31,6 +32,10 @@ const NEARLY: f64 = 0.8;
 /// Pictures read for one detail, at most, and for a count, which must come out the same in two.
 const TELL: usize = 3;
 const COUNT: usize = 5;
+/// Pictures that are opened because the map says so, at most.
+const HINTS: usize = 2;
+/// Things on the map that are looked at for one count.
+const ALL: usize = 20;
 /// Steps to follow a thing back to when it came into view, or on to when it left.
 const FOLLOW: usize = 12;
 
@@ -60,6 +65,24 @@ pub enum Cmd {
         json: bool,
         #[command(flatten)]
         with: With,
+    },
+    /// Read what is in the pictures, for `geas memory things`. Slow, about 8 seconds a view; it can be stopped and goes on later
+    Map {
+        #[command(flatten)]
+        with: With,
+    },
+    /// List the things on the map: what, where, and when it was first and last seen. Needs no model
+    Things {
+        /// Only these, such as "chair"
+        name: Option<String>,
+        /// Also what was seen only once, from afar: often a mistake
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+        /// The memory's folder
+        #[arg(long = "in", value_name = "MEMORY")]
+        memory: PathBuf,
     },
     /// Ask a whole question, for example: geas memory ask "What colour was the sofa?" --in my-memory
     Ask {
@@ -140,6 +163,8 @@ pub trait Sight {
     fn tell(&mut self, picture: &str, question: &str) -> R<String>;
     /// How many, in the picture. None if it does not show all of them.
     fn count(&mut self, picture: &str, question: &str) -> R<Option<u64>>;
+    /// Which of these names can mean `what`: a couch is a sofa.
+    fn named(&mut self, what: &str, names: &[String]) -> R<Vec<String>>;
 }
 
 /// What a question is after.
@@ -148,8 +173,10 @@ pub enum Wants {
     Whether,
     Where,
     When,
-    /// How many.
+    /// How many, in one place: drawers in a cabinet.
     Count,
+    /// How many in all, in different places: robots in a building.
+    All,
     /// Something only the picture can tell.
     Detail,
 }
@@ -161,6 +188,7 @@ pub struct Search {
 }
 
 pub struct Engine {
+    name: String,
     url: String,
     agent: ureq::Agent,
 }
@@ -174,9 +202,9 @@ impl Engine {
         }
     }
     /// What the language model says about a picture.
-    fn read(&self, picture: &str, ask: &str) -> R<String> {
+    fn read(&self, picture: &str, ask: &str, most: u32) -> R<String> {
         let parts = json!([{ "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{picture}") } }, { "type": "text", "text": ask }]);
-        let v = self.post("chat/completions", json!({ "messages": [{ "role": "user", "content": parts }], "temperature": 0, "max_tokens": 80 }))?;
+        let v = self.post("chat/completions", json!({ "messages": [{ "role": "user", "content": parts }], "temperature": 0, "max_tokens": most }))?;
         v["choices"][0]["message"]["content"].as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or_else(|| "the model gave no answer".into())
     }
     fn vector(&self, kind: &str, x: &str) -> R<(String, Vec<f32>)> {
@@ -197,7 +225,7 @@ impl Sight for Engine {
             "parameters": { "type": "object", "properties": {
                 "what": { "type": "string", "description": "The thing to find, as somebody would describe it who sees the picture, with a or an: \"a green bicycle next to a wall\". Keep what the question says about how it looks and what is near it. Leave out what the question wants to know. If it asks about a part or a row of something, name the larger thing with it." },
                 "which": { "type": "string", "enum": ["best", "first", "last"], "description": "first or last only if the question asks for the first or the last time, or when something began, appeared, ended or was last there. Otherwise best." },
-                "wants": { "type": "string", "enum": ["whether", "where", "when", "count", "detail"], "description": "whether: only if it was seen at all. where: the place. when: the time. count: how many. detail: anything else, such as its colour, what kind, open or closed." } },
+                "wants": { "type": "string", "enum": ["whether", "where", "when", "count", "count_all", "detail"], "description": "whether: only if it was seen at all. where: the place. when: the time. count: how many in one spot, such as on one shelf or in one cabinet. count_all: how many there were in all, when the question names no spot. detail: anything else, such as its colour, what kind, open or closed." } },
                 "required": ["what", "which", "wants"] } } });
         let m = [json!({ "role": "system", "content": "A robot took pictures on its way. A person asks the robot about them. Turn the question into one search: call search_memory once. Do not answer the question." }), json!({ "role": "user", "content": question })];
         let v = self.post("chat/completions", json!({ "messages": m, "tools": [tool], "temperature": 0, "max_tokens": 200 }))?;
@@ -208,15 +236,22 @@ impl Sight for Engine {
             return Ok(None);
         }
         let which = match a["which"].as_str() { Some("first") => Which::First, Some("last") => Which::Last, _ => Which::Best };
-        let wants = match a["wants"].as_str() { Some("whether") => Wants::Whether, Some("where") => Wants::Where, Some("when") => Wants::When, Some("count") => Wants::Count, _ => Wants::Detail };
+        let wants = match a["wants"].as_str() { Some("whether") => Wants::Whether, Some("where") => Wants::Where, Some("when") => Wants::When, Some("count") => Wants::Count, Some("count_all") => Wants::All, _ => Wants::Detail };
         Ok(Some(Search { what, which, wants }))
     }
     fn tell(&mut self, picture: &str, question: &str) -> R<String> {
-        self.read(picture, &format!("You are a robot and took this picture. A person asks you: {question}\nAnswer in one short sentence, from what can be seen in the picture. Only if the picture does not show it at all, say: I can't tell."))
+        self.read(picture, &format!("You are a robot and took this picture. A person asks you: {question}\nAnswer in one short sentence, from what can be seen in the picture. Only if the picture does not show it at all, say: I can't tell."), 80)
+    }
+    fn named(&mut self, what: &str, names: &[String]) -> R<Vec<String>> {
+        let ask = format!("A robot wrote down the names of things it saw:\n{}\n\nA person asks about: {what}\nWhich of these names can be that thing? Another word for the same thing counts, something that is only near it does not. Answer with those names as they are written above, one on each line, at most 8. If there are none, say: none", names.join("\n"));
+        let v = self.post("chat/completions", json!({ "messages": [{ "role": "user", "content": ask }], "temperature": 0, "max_tokens": 80 }))?;
+        let said: Vec<String> = v["choices"][0]["message"]["content"].as_str().unwrap_or("").lines().map(|l| l.trim().trim_start_matches(['-', '*', ' ']).to_lowercase()).collect();
+        Ok(names.iter().filter(|n| said.contains(n)).cloned().collect())
     }
     fn count(&mut self, picture: &str, question: &str) -> R<Option<u64>> {
-        let s = self.read(picture, &format!("You are a robot and took this picture. A person asks you: {question}\nCount them one by one in the picture. If some are cut off by the edge of the picture, or hidden, or it does not show them, say: I can't tell. Otherwise answer with the number alone, in digits."))?;
-        Ok(s.split(|c: char| !c.is_ascii_digit()).find_map(|n| n.parse().ok()))
+        let s = self.read(picture, &format!("You are a robot and took this picture. A person asks you: {question}\nCount them one by one in the picture. If some are cut off by the edge of the picture, or hidden, or it does not show them, say: I can't tell. Otherwise answer with the number alone, in digits."), 80)?;
+        // It was seen in this moment, so none means that this picture does not show it.
+        Ok(s.split(|c: char| !c.is_ascii_digit()).find_map(|n| n.parse().ok()).filter(|n| *n > 0))
     }
 }
 
@@ -230,6 +265,11 @@ pub enum Which {
 
 /// `{"seen": true, "maybe": false, "moment": {...}, "sure": 0.97, "looked": 2, "of": 411}`, or `seen` false.
 pub fn recall(store: &mut Store, sight: &mut dyn Sight, what: &str, which: Which, looks: usize) -> R<Value> {
+    recall_from(store, sight, what, which, looks, &[])
+}
+/// As `recall`, and it also opens these moments, where the map says that there is one: for the best one after all others, and
+/// for the first or last in the order of time.
+fn recall_from(store: &mut Store, sight: &mut dyn Sight, what: &str, which: Which, looks: usize, hints: &[Value]) -> R<Value> {
     let what = what.trim();
     if what.is_empty() {
         return Err("say what to look for".into());
@@ -240,14 +280,14 @@ pub fn recall(store: &mut Store, sight: &mut dyn Sight, what: &str, which: Which
     let found = store.ask(json!({ "do": "recall", "vector": v, "limit": 50 * looks.max(1) }))?["found"].take();
     let time = |m: &Value| m["time"].as_f64().unwrap_or(0.0);
     let mut tried: Vec<Value> = Vec::new();
-    for m in found.as_array().into_iter().flatten().filter(|m| m["picture_bytes"].as_u64() > Some(0)) {
-        if tried.len() < looks && tried.iter().all(|t| (time(t) - time(m)).abs() > SAME || t["map"] != m["map"]) {
+    for (i, m) in found.as_array().into_iter().flatten().map(|m| (looks, m)).chain(hints.iter().map(|m| (looks + HINTS, m))).filter(|(_, m)| m["picture_bytes"].as_u64() > Some(0)) {
+        if tried.len() < i && tried.iter().all(|t| (time(t) - time(m)).abs() > SAME || t["map"] != m["map"]) {
             tried.push(m.clone());
         }
     }
     // Of the same moment, the sharpest. A memory made before pictures were measured has no numbers: then the best match.
     let (score, sharp) = (|m: &Value| m["score"].as_f64().unwrap_or(0.0), |m: &Value| m["facts"]["sharp"].as_f64().unwrap_or(0.0));
-    for m in tried.iter_mut() {
+    for m in tried.iter_mut().filter(|m| hints.iter().all(|h| h["id"] != m["id"])) {
         let near = found.as_array().into_iter().flatten().filter(|n| n["map"] == m["map"] && n["picture_bytes"].as_u64() > Some(0) && (time(n) - time(m)).abs() <= AROUND && score(n) >= NEARLY * score(m));
         if let Some(n) = near.max_by(|a, b| sharp(a).total_cmp(&sharp(b))).filter(|n| sharp(n) > sharp(m)) {
             *m = n.clone();
@@ -354,8 +394,53 @@ fn counted(store: &mut Store, sight: &mut dyn Sight, question: &str, m: &Value) 
     Ok((told, counts.into_iter().map(|c| c.1).collect()))
 }
 
+/// What the map adds to a question: its things, and the moments they were seen in.
+pub struct Map {
+    things: Vec<map::Thing>,
+    moments: std::collections::HashMap<u64, Value>,
+}
+impl Map {
+    pub fn of(store: &mut Store) -> R<Map> {
+        let all = map::moments(store)?;
+        let things = map::things(&all).into_iter().filter(map::Thing::sure).collect();
+        Ok(Map { things, moments: all.into_iter().filter_map(|m| Some((m["id"].as_u64()?, m))).collect() })
+    }
+    fn called(&self, sight: &mut dyn Sight, what: &str) -> R<Vec<&map::Thing>> {
+        let names: std::collections::BTreeSet<String> = self.things.iter().map(|t| t.name.clone()).collect();
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let names = sight.named(what, &names.into_iter().collect::<Vec<_>>())?;
+        let mut t: Vec<&map::Thing> = self.things.iter().filter(|t| names.contains(&t.name)).collect();
+        t.sort_by_key(|t| std::cmp::Reverse(t.seen.len()));
+        Ok(t)
+    }
+}
+
+/// How many there are in different places: each on the map is looked at once, in the picture that shows it best.
+fn over_all(store: &mut Store, sight: &mut dyn Sight, what: &str, map: &Map, things: &[&map::Thing]) -> R<Option<Value>> {
+    let mut is: Vec<(f64, &map::Thing)> = Vec::new();
+    for t in things.iter().take(ALL) {
+        let p = store.ask(json!({ "do": "picture", "id": t.best() }))?;
+        let sure = sight.look(p["picture"].as_str().unwrap_or(""), what)?;
+        if sure >= SURE {
+            is.push((sure, t));
+        }
+    }
+    // In one place only, or nowhere: then a picture of it says more.
+    if is.len() < 2 {
+        return Ok(None);
+    }
+    let n: u64 = is.iter().map(|t| t.1.n).sum();
+    let places: Vec<String> = is.iter().map(|(_, t)| { let a = t.at.map(|a| format!("{:.1}, {:.1} m", a.at[0], a.at[1])).unwrap_or_default(); if t.n > 1 { format!("{} at {a}", t.n) } else { a } }).collect();
+    let more = if things.len() > ALL { " There may be more: I did not check all of them." } else { "" };
+    let answer = format!("I know of {n}, in {} places: {}.{more}", is.len(), places.join("; "));
+    Ok(Some(json!({ "seen": true, "maybe": false, "what": what, "moment": map.moments.get(&is[0].1.best()), "sure": is.iter().map(|t| t.0).fold(1.0, f64::min), "looked": things.len().min(ALL), "of": map.moments.len(), "n": n,
+        "places": is.iter().map(|t| t.1.at.map(|a| a.at)).collect::<Vec<_>>(), "told": answer, "told_from": is.iter().map(|t| t.1.best()).collect::<Vec<_>>(), "answer": answer })))
+}
+
 /// As `recall`, with `question`, `wants`, `told` (a detail or a count), `told_from` (the moments it was read from) and `answer`, a sentence.
-pub fn answer(store: &mut Store, sight: &mut dyn Sight, question: &str, looks: usize) -> R<Value> {
+pub fn answer(store: &mut Store, sight: &mut dyn Sight, map: &Map, question: &str, looks: usize) -> R<Value> {
     let question: String = question.trim().chars().take(1000).collect();
     if question.is_empty() {
         return Err("ask something".into());
@@ -363,12 +448,32 @@ pub fn answer(store: &mut Store, sight: &mut dyn Sight, question: &str, looks: u
     let Some(s) = sight.search(&question)? else {
         return Ok(json!({ "seen": false, "question": question, "looked": 0, "answer": "I could not turn this into something to look for. Ask about a thing I may have seen." }));
     };
-    let mut v = recall(store, sight, &s.what, s.which, looks)?;
+    let things = map.called(sight, &s.what)?;
+    if s.wants == Wants::All && things.len() > 1 {
+        if let Some(mut v) = over_all(store, sight, &s.what, map, &things)? {
+            v["question"] = json!(question);
+            v["which"] = json!("best");
+            v["wants"] = json!("all");
+            return Ok(v);
+        }
+    }
+    let hints: Vec<Value> = things
+        .iter()
+        .filter_map(|t| {
+            let id = match s.which { Which::Best => t.best(), Which::First => t.seen[0].0, Which::Last => t.seen.last().unwrap().0 };
+            map.moments.get(&id).cloned()
+        })
+        .collect();
+    let mut v = recall_from(store, sight, &s.what, s.which, looks, &hints)?;
     // Place and time are what was measured. The model never says them.
     let mut a = said(&v);
-    if matches!(s.wants, Wants::Detail | Wants::Count) && v["seen"] == true {
-        let read = if s.wants == Wants::Count { counted } else { told };
-        let (told, from) = read(store, sight, &question, &v["moment"])?;
+    if matches!(s.wants, Wants::Detail | Wants::Count | Wants::All) && v["seen"] == true {
+        let read = if s.wants == Wants::Detail { told } else { counted };
+        let (mut told, from) = read(store, sight, &question, &v["moment"])?;
+        if let (None, Wants::All, true) = (&told, s.wants, v["maybe"] == false) {
+            v["n"] = json!(1);
+            told = Some("I know of one.".into());
+        }
         a = match &told {
             None => format!("{a} I can't tell more from the pictures."),
             // Asked for the colour of a piano, a model names one, whatever it looks at.
@@ -378,11 +483,27 @@ pub fn answer(store: &mut Store, sight: &mut dyn Sight, question: &str, looks: u
         v["told"] = json!(told);
         v["told_from"] = json!(from);
     }
+    // Where the robot was is measured. Where the thing was is worked out, and only known if the map has it.
+    let id = v["moment"]["id"].as_u64().unwrap_or(0);
+    let on: Vec<_> = things.iter().filter(|t| t.seen.iter().any(|s| s.0 == id)).collect();
+    if let (true, [t]) = (v["seen"] == true, on.as_slice()) {
+        if let Some(p) = t.at {
+            v["place"] = json!(p.at);
+            v["off"] = json!(p.off());
+            if s.wants == Wants::Where {
+                a = format!("It was at about {:.1}, {:.1} m, give or take {:.1}. {a}", p.at[0], p.at[1], p.off());
+            }
+        }
+    }
     v["question"] = json!(question);
     v["which"] = json!(format!("{:?}", s.which).to_lowercase());
     v["wants"] = json!(format!("{:?}", s.wants).to_lowercase());
     v["answer"] = json!(a);
     Ok(v)
+}
+
+fn clock(time: f64) -> String {
+    chrono::DateTime::from_timestamp_millis((time * 1e3) as i64).map(|t| t.with_timezone(&chrono::Local).format("%H:%M:%S").to_string()).unwrap_or_default()
 }
 
 fn said(v: &Value) -> String {
@@ -400,7 +521,7 @@ fn said(v: &Value) -> String {
 }
 
 /// What to start: the language model, its picture part, and the model that finds pictures.
-fn models(root: &Path, w: &With) -> R<(PathBuf, PathBuf, PathBuf)> {
+fn models(root: &Path, w: &With, largest: bool) -> R<(PathBuf, PathBuf, PathBuf)> {
     let folder = root.join("models");
     let inside = |d: &Path| -> Vec<PathBuf> { std::fs::read_dir(d).into_iter().flatten().flatten().map(|f| f.path()).collect() };
     let eyes = |m: &Path| {
@@ -410,7 +531,13 @@ fn models(root: &Path, w: &With) -> R<(PathBuf, PathBuf, PathBuf)> {
     let (model, eyes) = match &w.model {
         Some(m) => (m.clone(), w.eyes.clone().or_else(|| eyes(m)).ok_or("name its picture part with --eyes")?),
         // The list begins with the largest.
-        None => own::files(&folder).into_iter().rev().map(|f| folder.join(f)).find_map(|m| eyes(&m).map(|e| (m, e))).ok_or("there is no model that can see in models/: put a Qwen3.5 .gguf file and its mmproj .gguf file in one folder there")?,
+        None => {
+            let mut all = own::files(&folder);
+            if !largest {
+                all.reverse();
+            }
+            all.into_iter().map(|f| folder.join(f)).find_map(|m| eyes(&m).map(|e| (m, e))).ok_or("there is no model that can see in models/: put a Qwen3.5 .gguf file and its mmproj .gguf file in one folder there")?
+        }
     };
     let is = |d: &PathBuf| d.join("model.safetensors").is_file() && d.join("tokenizer.model").is_file();
     let find = match &w.find {
@@ -420,22 +547,43 @@ fn models(root: &Path, w: &With) -> R<(PathBuf, PathBuf, PathBuf)> {
     Ok((model, eyes, find))
 }
 
-fn engine(root: &Path, w: &With) -> R<Engine> {
-    let (model, eyes, find) = models(root, w)?;
+fn engine(root: &Path, w: &With, largest: bool) -> R<Engine> {
+    let (model, eyes, find) = models(root, w, largest)?;
     let with = [("--eyes", eyes), ("--find", find)];
     let url = own::url_with(&model, &with, &AtomicBool::new(false)).map_err(|e| match e {
         Fail::Unreachable(w) | Fail::Refused(w) => w,
         Fail::Cancelled => "stopped".into(),
     })?;
-    Ok(Engine { url, agent: ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).build().into() })
+    let name = model.file_stem().unwrap_or_default().to_string_lossy().to_string();
+    Ok(Engine { name, url, agent: ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).build().into() })
 }
 
 pub fn run(root: &Path, cmd: Cmd) -> R<bool> {
     match cmd {
+        Cmd::Things { name, all, json, memory } => {
+            let mut t = map::things(&map::moments(&mut Store::open(&memory)?)?);
+            t.retain(|t| (all || t.sure()) && name.as_ref().is_none_or(|n| map::kind(&t.name) == map::kind(&n.to_lowercase())));
+            t.sort_by(|a, b| (&a.map, map::kind(&a.name), b.seen.len()).cmp(&(&b.map, map::kind(&b.name), a.seen.len())));
+            for t in &t {
+                let (first, last) = (t.seen[0].1, t.seen.last().unwrap().1);
+                if json {
+                    println!("{}", json!({ "name": t.name, "names": t.names.iter().collect::<std::collections::BTreeSet<_>>(), "colour": t.colour, "n": t.n, "map": t.map, "place": t.at.map(|a| a.at), "off": t.at.map(|a| a.off()), "first": first, "last": last, "moments": t.seen.iter().map(|s| s.0).collect::<Vec<_>>(), "boxes": t.seen.iter().map(|s| s.2).collect::<Vec<_>>() }));
+                } else {
+                    let at = t.at.map(|a| format!("at {:.1}, {:.1} m (give or take {:.1})", a.at[0], a.at[1], a.off())).unwrap_or_default();
+                    println!("{:<28} {:<12} {} {at}, {} to {}, in {} pictures", t.name, t.colour, t.n, clock(first), clock(last), t.seen.len());
+                }
+            }
+            Ok(!t.is_empty())
+        }
+        Cmd::Map { with } => {
+            let mut store = Store::open(&with.memory)?;
+            let e = engine(root, &with, true)?;
+            map::build(&mut store, &e.name, |p| e.read(p, map::ASK, 320)).map(|_| true)
+        }
         Cmd::Import { recording, with } => import(root, &recording, &with).map(|_| true),
         Cmd::Recall { what, first, last, looks, json, with } => {
             let mut store = Store::open(&with.memory)?;
-            let mut e = engine(root, &with)?;
+            let mut e = engine(root, &with, false)?;
             let which = if first { Which::First } else if last { Which::Last } else { Which::Best };
             let mut one = |what: &str, which| -> R<bool> {
                 let t = Instant::now();
@@ -454,10 +602,11 @@ pub fn run(root: &Path, cmd: Cmd) -> R<bool> {
         }
         Cmd::Ask { question, looks, json, with } => {
             let mut store = Store::open(&with.memory)?;
-            let mut e = engine(root, &with)?;
+            let mut e = engine(root, &with, false)?;
+            let map = Map::of(&mut store)?;
             each(question, |q| {
                 let t = Instant::now();
-                let mut v = answer(&mut store, &mut e, q, looks)?;
+                let mut v = answer(&mut store, &mut e, &map, q, looks)?;
                 v["ms"] = json!(t.elapsed().as_millis() as u64);
                 if json { println!("{v}") } else { println!("{}", v["answer"].as_str().unwrap_or("")) }
                 Ok(v["seen"] == true)
@@ -486,13 +635,19 @@ fn import(root: &Path, recording: &Path, with: &With) -> R<()> {
     let begin = chrono::Utc::now().timestamp() as f64 - end;
     let name = recording.canonicalize().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or_default();
     let mut store = Store::open(&with.memory)?;
-    let e = engine(root, with)?;
+    let e = engine(root, with, false)?;
+    let lens: Option<serde_json::Map<String, Value>> = std::fs::read(recording.join("camera.json")).ok().map(|b| serde_json::from_slice(&b).map_err(|e| format!("camera.json: {e}"))).transpose()?;
     let (begun, mut n) = (Instant::now(), 0);
     for v in &all {
         let Some(p) = v["picture"].as_str() else { continue };
         let p = BASE64_STANDARD.encode(std::fs::read(recording.join(p)).map_err(|e| format!("{p}: {e}"))?);
         let r = e.post("vectors", json!({ "pictures": [p] }))?;
-        let mut m = json!({ "do": "add", "time": begin + t(v)?, "map": name, "kind": "view", "facts": { "t": t(v)?, "sharp": r["sharp"][0] }, "picture": p, "vector": r["pictures"][0], "vector_model": r["model"] });
+        let mut facts = json!({ "t": t(v)?, "sharp": r["sharp"][0] });
+        // Where the camera was and how it was turned, with what holds for every picture: its lens.
+        if let (Some(c), Some(l)) = (v["camera"].as_object(), &lens) {
+            facts["camera"] = json!(l.iter().chain(c).collect::<std::collections::BTreeMap<_, _>>());
+        }
+        let mut m = json!({ "do": "add", "time": begin + t(v)?, "map": name, "kind": "view", "facts": facts, "picture": p, "vector": r["pictures"][0], "vector_model": r["model"] });
         if let (Some(x), Some(y)) = (v["x"].as_f64(), v["y"].as_f64()) {
             m["place"] = json!([x, y, 0.0]);
         }
@@ -520,11 +675,14 @@ mod tests {
         }
         fn search(&mut self, question: &str) -> R<Option<Search>> {
             let what = if question.contains("cup") { "cup" } else { "piano" };
-            let wants = if question.starts_with("How many") { Wants::Count } else { Wants::Detail };
+            let wants = if question.contains("did you see") { Wants::All } else if question.starts_with("How many") { Wants::Count } else { Wants::Detail };
             Ok((question != "Why?").then(|| Search { what: what.into(), which: Which::First, wants }))
         }
         fn tell(&mut self, picture: &str, _: &str) -> R<String> {
             Ok(format!("It is in {}.", String::from_utf8(BASE64_STANDARD.decode(picture).unwrap()).unwrap()))
+        }
+        fn named(&mut self, what: &str, names: &[String]) -> R<Vec<String>> {
+            Ok(names.iter().filter(|n| *n == what).cloned().collect())
         }
         fn count(&mut self, picture: &str, _: &str) -> R<Option<u64>> {
             Ok(String::from_utf8(BASE64_STANDARD.decode(picture).unwrap()).unwrap().split(' ').find_map(|n| n.parse().ok()))
@@ -563,12 +721,13 @@ mod tests {
         assert_eq!(recall(&mut s, &mut w, "cup", Which::Best, 6).unwrap()["looked"], 2);
         assert!(recall(&mut s, &mut w, "  ", Which::Best, 6).is_err());
         assert!(said(&json!({ "seen": true, "maybe": true, "what": "a bed", "moment": { "time": t0 } })).starts_with("I may have seen a bed on"));
+        let none = Map { things: Vec::new(), moments: Default::default() };
         // A whole question: told from the picture that was found, and never told when nothing was.
-        let v = answer(&mut s, &mut w, "What colour was the cup?", 6).unwrap();
+        let v = answer(&mut s, &mut w, &none, "What colour was the cup?", 6).unwrap();
         assert!(v["answer"].as_str().unwrap().starts_with("It is in cup. I saw cup on"), "{v}");
-        let v = answer(&mut s, &mut w, "What colour was the piano?", 6).unwrap();
+        let v = answer(&mut s, &mut w, &none, "What colour was the piano?", 6).unwrap();
         assert!(v["told"].is_null() && v["answer"].as_str().unwrap().starts_with("I don't remember seeing piano"));
-        assert!(answer(&mut s, &mut w, "Why?", 6).unwrap()["answer"].as_str().unwrap().starts_with("I could not turn"));
+        assert!(answer(&mut s, &mut w, &none, "Why?", 6).unwrap()["answer"].as_str().unwrap().starts_with("I could not turn"));
         // Two pictures of one moment: the sharp one is opened, although the other fits a little better.
         for (t, like, sharp, p) in [(100.0, 0.99, 5.0, "blur"), (100.5, 0.97, 50.0, "cup sharp"), (101.5, 0.3, 90.0, "wall")] {
             s.ask(json!({ "do": "add", "time": t0 + t, "map": "room", "vector": [like, 1.0 - like], "vector_model": "test", "facts": { "sharp": sharp }, "picture": BASE64_STANDARD.encode(p) })).unwrap();
@@ -583,9 +742,22 @@ mod tests {
                 let sharp = 9.0 - k as f64;
                 s.ask(json!({ "do": "add", "time": t0 + at + k as f64, "vector": [1.0, 0.0], "vector_model": "test", "facts": { "sharp": sharp }, "picture": BASE64_STANDARD.encode(p) })).unwrap();
             }
-            let v = answer(&mut s, &mut w, "How many dots had the cup?", 6).unwrap();
+            let v = answer(&mut s, &mut w, &none, "How many dots had the cup?", 6).unwrap();
             assert!(v["answer"].as_str().unwrap().starts_with(want), "{v}");
         }
+        // Cups in two rooms, and something that is called a cup and is none: counted from the map, each looked at.
+        std::fs::remove_dir_all(&d).unwrap();
+        let mut s = Store::open(&d).unwrap();
+        let cam = |x: f64| json!({ "at": [x, 0.0, 0.3], "turn": [-0.5, 0.5, -0.5, 0.5], "f": [800, 800], "c": [640, 360], "size": [1280, 720] });
+        for (k, (x, p)) in [(0.0, "cup"), (0.1, "cup"), (20.0, "cup"), (20.1, "cup"), (40.0, "bowl"), (40.1, "bowl")].into_iter().enumerate() {
+            let id = s.ask(json!({ "do": "add", "time": t0 + 10.0 * k as f64, "map": "room", "vector": [1.0, 0.0], "vector_model": "test", "facts": { "camera": cam(x), "sharp": 1.0 }, "picture": BASE64_STANDARD.encode(p) })).unwrap()["id"].clone();
+            s.ask(json!({ "do": "note", "id": id, "note": { "things": [{ "name": "cup", "colour": "red", "at": [480, 400, 520, 800], "n": 1 }] } })).unwrap();
+        }
+        let m = Map::of(&mut s).unwrap();
+        assert_eq!(m.things.len(), 3);
+        let v = answer(&mut s, &mut w, &m, "How many cups did you see?", 6).unwrap();
+        assert_eq!((&v["n"], v["places"].as_array().unwrap().len()), (&json!(2), 2), "{v}");
+        drop(s);
         std::fs::remove_dir_all(d).unwrap();
     }
 }

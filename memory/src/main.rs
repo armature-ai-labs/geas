@@ -20,6 +20,7 @@ enum Ask {
     Add(Box<Add>),
     Recall(Box<Look>),
     Picture { id: u64, to: Option<String> },
+    Note { id: u64, note: Value },
     Forget(Forget),
     Tidy {},
     Stats {},
@@ -82,6 +83,10 @@ fn answer(m: &mut Memory, line: &[u8]) -> Result<Value> {
                 json!({ "bytes": p.len(), "file": f })
             }
         },
+        Ask::Note { id, note } => {
+            m.note(id, note)?;
+            json!({})
+        }
         Ask::Forget(f) => json!({ "forgotten": match (f.ids, f.before, f.everything) {
             (Some(i), None, false) => m.forget(&i)?,
             (None, Some(t), false) => m.forget_before(t)?,
