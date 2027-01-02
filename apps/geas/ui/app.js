@@ -5,6 +5,7 @@ import { html, render, useState, useEffect, useRef, useCallback } from './vendor
 import { isGeasRoute, geasRoute, geasLeave } from './geas.js';
 import { Operate } from './operate.js';
 import { DuckControl, DuckGate, DuckStop, DuckWalks, useDuckLive } from './duckctl.js';
+import { DuckElectronics } from './electronics.js';
 import { BuildPage, buildState, useBuild } from './build.js';
 
 const tauri = window.__TAURI__?.core;
@@ -494,7 +495,7 @@ function DuckPage({ id, tab, devices, openIds, refreshOpen, stopped }) {
       <p class="lede">microDuck at ${duck.host}</p></div>
       <span class=${`chip ${chip[0]}`}>${chip[1]}</span>
       ${live?.was_on ? html`<${DuckStop} duck=${duck} api=${api} big=${true} />` : null}</div>
-    <nav class="tabs" aria-label=${duck.nickname}><${Tab} id="control" name="Control" /><${Tab} id="walks" name="Walks" /><${Tab} id="computer" name="Computer" /><${Tab} id="settings" name="Settings" /></nav>
+    <nav class="tabs" aria-label=${duck.nickname}><${Tab} id="control" name="Control" /><${Tab} id="walks" name="Walks" /><${Tab} id="electronics" name="Electronics" /><${Tab} id="computer" name="Computer" /><${Tab} id="settings" name="Settings" /></nav>
     ${at === 'settings' ? html`
       <section class="panel"><h2>Nickname</h2>
         <form class="row" onSubmit=${rename}><div class="field"><label for="nick">Shown everywhere in Geas</label>
@@ -506,6 +507,7 @@ function DuckPage({ id, tab, devices, openIds, refreshOpen, stopped }) {
       <section class="panel"><h2>Not in Geas yet</h2>
         <p class="muted" style="margin:0">Servo setup, the balance sensor, Wi-Fi, the gamepad, the chat and the duck's own logs are still on the duck's own pages. They move into Geas next, and then this goes away.</p>
         <div class="row"><button type="button" class="btn" onClick=${async () => { await openDuck(duck); refreshOpen(); }} data-armature-id="duck.open">${openIds.includes(duck.id) ? 'Show' : 'Open'} the duck's own pages</button></div></section>`
+    : at === 'electronics' ? html`<${DuckElectronics} key=${duck.id} live=${live} />`
     : at === 'computer' && on ? html`<${DuckComputer} key=${duck.id} duck=${duck} />`
     : on ? (at === 'walks' ? html`<${DuckWalks} key=${duck.id} duck=${duck} live=${live} api=${api} />` : html`<${DuckControl} key=${duck.id} duck=${duck} live=${live} api=${api} stopped=${!!stopped} />`)
     : html`<${DuckGate} duck=${duck} api=${api} link=${link} />`}

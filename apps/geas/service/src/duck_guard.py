@@ -174,7 +174,7 @@ class Slow(threading.Thread):
                      "settings": [b.get(k) for k in ("action_scale", "head_lowpass", "legs_lowpass")]},
             # Motor current as the servo reports it, in its usual steps of 6.5 mA, and how hard it drives in percent. Not
             # checked against a meter. What a servo takes from the battery is about one times the other.
-            "power": {j["name"]: [j.get("volts"), abs(j.get("current_raw") or 0) * 6.5, abs(j.get("load_raw") or 0) / 10] for j in rows},
+            "power": {j["name"]: [j.get("volts"), abs(j.get("current_raw") or 0) * 6.5, abs(j.get("load_raw") or 0) / 10, warm.get(j["name"])] for j in rows},
             "sitting": p.get("sitting") is True or self.woke_up_sitting(),
         }
         self.at = now
@@ -597,7 +597,7 @@ class Guard:
         if why:
             return why
         warm = self.heat(0)
-        if warm and self.warned != warm[0]:
+        if warm and not hot and self.warned != warm[0]:
             self.warned = warm[0]
             event("Its %s servo is at %.0f °C. It may go on: %.0f °C is the limit." % (nice(warm[0]), warm[1], HOT.get(warm[0], HOT_REST)[1]), False)
         elif not warm:

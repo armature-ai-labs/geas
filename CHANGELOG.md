@@ -26,6 +26,11 @@ covers all of them. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1
 - Starting position: Geas shows whether the duck is sitting, neutral or standing, and leads from there to standing. A duck
   that was switched on with folded legs thinks it is sitting; Geas notices, and restarts its control program once the legs
   are straight.
+- Electronics, a page of its own for each duck: a 3D drawing of the whole duck's wiring and of every board, to turn and take
+  apart. Click a part to see what it does, how it fails and where to measure; follow battery power, 5 V, the servo signal
+  or any other wire through the duck and along the HAT's real copper; go through a list of checks for nine usual faults;
+  find any part by its printed name. With a duck connected, its servos show their volts, heat and work, and the page says
+  how many volts are lost on the way to the head. It works without a duck too. See docs/duck-electronics.md.
 - Voltage, motor current and drive of each servo, as the servos report them.
 - Builds between releases have their own version, such as 0.3.0-dev.64, in the sidebar, About and Finder.
   `scripts/mac-app.sh` builds, signs and installs one in place of the Geas before it. See docs/releasing.md.

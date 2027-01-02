@@ -4,7 +4,7 @@
 // connection stops the duck.
 import { html, useState, useEffect, useRef, useCallback } from './vendor/preact-htm.module.js';
 
-const POSE = { limp: 'Motors off', homing: 'Standing up', holding: 'Standing', policy: 'Ready to walk', walking: 'Walking', sitting: 'Sitting',
+const POSE = { limp: 'Motors off', homing: 'Standing up', holding: 'Standing', policy: 'Balancing', walking: 'Walking', sitting: 'Sitting',
   starting: 'Starting', commissioning: 'Setup mode', absent: 'Control program off', servo_session: 'Servo tuning', unknown: 'Not known' };
 const IMU = { ok: 'Working', unverified: 'Not checked yet', missing: 'Not found', frozen: 'Stuck' };
 const SPEEDS = [['Slow', 0.1], ['Normal', 0.2], ['Full', 9]]; // m/s, up to the duck's own limit
@@ -279,7 +279,7 @@ export function DuckControl({ duck, live, api, stopped }) {
           onClick=${() => go(what, sec)}>${label}${key ? html`<kbd>${key}</kbd>` : null}</button>`)}
         <button type="button" class="btn" disabled=${off || !g.on || busy === 'off'} onClick=${() => go('off')}>Motors off</button></div>
       <div class="row d-now" role="status"><button type="button" class="btn d-halt" disabled=${!up} onClick=${() => go('stop')}>Stop walking<kbd>Space</kbd></button>
-        <span class="grow">${busyNow ? html`<b>${DOING[ph]}</b>` : up ? html`<b>${d.posture === 'walking' ? 'Walking' : 'Balancing'}</b>. ${d.posture === 'walking' ? '' : 'It stays up by itself, feet on the ground. Ready for the next button.'}`
+        <span class="grow">${busyNow ? html`<b>${DOING[ph]}</b>` : up ? html`<b>${live.stepping ? 'Walking' : 'Balancing'}</b>. ${live.stepping ? '' : 'It stays up by itself, feet on the ground. Ready for the next button.'}`
           : reason || (!holding ? 'Tick the box, then press a command or its key.' : off ? 'Ready to stand up. Hold it in the air or in its stand.' : 'Its legs are straight, and it does not balance yet: keep holding it, put its feet down, then press Balance.')}</span></div>
       ${sees.low && !off ? html`<p class="muted" style="margin:0">The battery is at ${sees.volts?.toFixed(1)} V. It goes on, but charge it soon.</p>` : null}
       ${msg ? html`<div class="msg bad" role="status">${msg}</div>` : null}

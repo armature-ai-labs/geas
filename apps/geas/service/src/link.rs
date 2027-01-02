@@ -572,6 +572,7 @@ impl Link {
     /// Everything the duck's page shows. Also how the service knows that somebody is looking.
     pub fn view(&self) -> Value {
         self.look(LOOKING);
+        let stepping = lock(&self.held).is_some_and(|h| h.at.elapsed() < HELD && (h.forward != 0.0 || h.left != 0.0 || h.turn != 0.0));
         let x = lock(&self.shown);
         let (st, pad) = (&x.state, &x.pad);
         let m = &pad["motion"];
@@ -584,7 +585,7 @@ impl Link {
                 "start_error": st["start_error"],
             },
             "buttons": m["buttons"], "posture": m["posture_cn"], "block": m["block"], "skills": m["skills"], "last": m["last"],
-            "driving": m["driving"], "driver": pad["virtual"]["driver"], "gamepad": pad["virtual"]["mirror"], "limits": pad["virtual"]["limits"],
+            "driving": m["driving"], "stepping": stepping, "driver": pad["virtual"]["driver"], "gamepad": pad["virtual"]["mirror"], "limits": pad["virtual"]["limits"],
         })
     }
 }

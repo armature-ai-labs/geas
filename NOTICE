@@ -46,6 +46,12 @@ microduck_rl
   Pollen Robotics
   https://github.com/pollen-robotics/microduck_rl
 
+elec_RPI_Robot_HAT
+  Pollen Robotics
+  https://github.com/pollen-robotics/elec_RPI_Robot_HAT
+  apps/geas/ui/boards/hat.json holds its board outline, parts, copper and printed text, taken from
+  its KiCad project by apps/geas/scripts/hat_board.py and rounded.
+
 Not under the Apache License but under the MIT License:
 
 llama.cpp

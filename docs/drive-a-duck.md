@@ -58,7 +58,7 @@ a move. Recordings of the last 50 moves are in `~/duck-logs`.
 
 ### Why these limits
 
-From a few hundred simulated ducks with the zero-pose walk v2, pushed from random sides (MuJoCo, with the measured servo
+From 1,200 simulated runs with the zero-pose walk v2, pushed from random sides (MuJoCo, with the measured servo
 model). Not measured on a real duck yet.
 
 - Undisturbed, the lean stays under 4°. Of the ducks that passed 20° about 1 in 20 came back; of those past 30°, none. From

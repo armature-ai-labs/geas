@@ -99,6 +99,8 @@ config, the exact command and the workspace commit to `<run>/geas.toml`.
 | `geas serve` | [docs/geas-serve.md](docs/geas-serve.md) |
 | MLX learner | [docs/mlx-learner.md](docs/mlx-learner.md) |
 | Deploying to the HD-1910 duck | [docs/duck-deploy.md](docs/duck-deploy.md) |
+| Driving a duck, and what stops it by itself | [docs/drive-a-duck.md](docs/drive-a-duck.md) |
+| A duck's electronics in 3D | [docs/duck-electronics.md](docs/duck-electronics.md) |
 | Walking task spec and parity with the replica | [docs/velocity-hd1910-spec.md](docs/velocity-hd1910-spec.md) |
 | CPU benchmarks and the six-run comparison | [docs/benchmark-log.md](docs/benchmark-log.md), [docs/six-run-benchmark.md](docs/six-run-benchmark.md) |
 | GPU physics vs MuJoCo: neighbour and paired transfer checks (`geas transfer`) | [docs/physics-agreement-checks.md](docs/physics-agreement-checks.md) |
