@@ -402,3 +402,38 @@ fn opens_old_files() {
         h.iter().rev().enumerate().for_each(|(i, h)| same(&m, h.moment.id, i));
     }
 }
+
+#[test]
+fn a_note_is_forgotten_at_the_second_try() {
+    both("retry", |d, k| {
+        let mut m = Memory::open(d, k).unwrap();
+        let ids: Vec<u64> = (0..3).map(|i| add(&mut m, i)).collect();
+        m.note(ids[1], "NOTED".into()).unwrap();
+        // The notes cannot be written just now.
+        let block = d.join("notes.jsonl.half");
+        fs::create_dir_all(block.join("x")).unwrap();
+        assert!(m.forget(&[ids[1]]).is_err());
+        fs::remove_dir_all(&block).unwrap();
+        assert_eq!((m.forget(&[ids[1]]).unwrap(), holding(d, "NOTED")), (1, 0));
+    });
+}
+
+#[test]
+fn notes_go_with_a_damaged_file() {
+    both("damaged-notes", |d, k| {
+        let mut m = Memory::open(d, k).unwrap();
+        let id = add(&mut m, 1);
+        m.note(id, "NOTED".into()).unwrap();
+        m.tidy().unwrap();
+        drop(m);
+        let day = fs::read_dir(d.join("moments")).unwrap().next().unwrap().unwrap().path();
+        let group = fs::read_dir(day).unwrap().next().unwrap().unwrap().path();
+        let inside = if group.is_dir() { fs::read_dir(&group).unwrap().map(|f| f.unwrap().path()).collect() } else { vec![group] };
+        inside.iter().for_each(|f| fs::write(f, "broken").unwrap());
+        let mut m = Memory::open(d, k).unwrap();
+        // Kept as long as the file may still be mended.
+        assert_eq!((m.stats().damaged.len(), holding(d, "NOTED")), (1, 1));
+        m.forget_before(DAY + 2.0 * 86_400.0).unwrap();
+        assert_eq!((m.stats().damaged.len(), holding(d, "NOTED")), (0, 0));
+    });
+}

@@ -261,27 +261,27 @@ impl Memory {
             self.notes.retain(|id, _| self.known.binary_search_by_key(id, |m| m.id).is_ok());
         }
         if !whole || self.notes.len() < n {
-            self.put_notes()
+            self.put_notes(&self.notes)
         } else {
             Ok(())
         }
     }
-    fn put_notes(&self) -> Result<()> {
+    fn put_notes(&self, notes: &BTreeMap<u64, serde_json::Value>) -> Result<()> {
         let mut b = Vec::new();
-        for n in &self.notes {
+        for n in notes {
             serde_json::to_writer(&mut b, &n).during("could not write the notes")?;
             b.push(b'\n');
         }
         put(&self.top.join("notes.jsonl"), &b)
     }
     fn drop_notes(&mut self, gone: impl Fn(u64) -> bool) -> Result<()> {
-        let n = self.notes.len();
-        self.notes.retain(|id, _| !gone(*id));
-        if self.notes.len() < n {
-            self.put_notes()
-        } else {
-            Ok(())
+        let keep: BTreeMap<_, _> = self.notes.iter().filter(|(id, _)| !gone(**id)).map(|(id, n)| (*id, n.clone())).collect();
+        if keep.len() < self.notes.len() {
+            // The file first: if that fails, they are still known here, and go when it is tried again.
+            self.put_notes(&keep)?;
+            self.notes = keep;
         }
+        Ok(())
     }
 
     /// Notes something about a stored moment, such as what is in its picture, in place of what was noted before. It
@@ -545,16 +545,22 @@ impl Memory {
 
     /// Forgets everything from before this time. Damaged files from earlier days go too.
     pub fn forget_before(&mut self, time: f64) -> Result<usize> {
-        let (all, first) = (self.top.join("moments"), day(time));
+        let (all, first, mut lost) = (self.top.join("moments"), day(time), false);
         for d in fs::read_dir(&all).during("could not read the memory")?.flatten().filter(|d| *d.file_name().to_string_lossy() < *first) {
             for f in fs::read_dir(d.path()).during("could not read the memory")?.flatten().map(|f| f.path()) {
                 if !self.groups.iter().any(|g| g.at == f) {
                     if f.is_dir() { fs::remove_dir_all(&f) } else { fs::remove_file(&f) }.during("could not delete a damaged file")?;
+                    lost = true;
                     let n = f.display().to_string();
                     self.damaged.retain(|d| !d.contains(&n));
                 }
             }
             let _ = fs::remove_dir(d.path());
+        }
+        if lost {
+            // Nobody can say which notes were about the moments in those files: all without a moment go.
+            let known: HashSet<u64> = self.known.iter().map(|m| m.id).collect();
+            self.drop_notes(|id| !known.contains(&id))?;
         }
         let ids: Vec<u64> = self.known.iter().filter(|m| m.time < time).map(|m| m.id).collect();
         self.forget(&ids)
